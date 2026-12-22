@@ -128,11 +128,6 @@ impl Sockets {
         Ok(sockets)
     }
 
-    #[cfg(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "riscv64"
-    ))]
     fn lock(&self, packet: &PacketSocket) -> io::Result<()> {
         crate::lockdown::ProvidedSockets {
             udp: self.udp.as_raw_fd(),
@@ -143,17 +138,6 @@ impl Sockets {
                 .map(|arp| arp.socket().as_fd().as_raw_fd()),
         }
         .lock()
-    }
-
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "riscv64"
-    )))]
-    fn lock(&self, _: &PacketSocket) -> io::Result<()> {
-        Err(io::Error::other(
-            "this architecture has no seccomp lock for provided sockets",
-        ))
     }
 
     pub(super) fn begin_acquisition(&mut self) -> io::Result<()> {

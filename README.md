@@ -48,6 +48,7 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 ## Build
 
 - Linux 5.18 or later
+- 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 - [Rust 1.100.1 or later](Cargo.toml)
 
 ```sh
