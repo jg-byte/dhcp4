@@ -1,0 +1,52 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: [/, /fuzz]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      rust-deps:
+        patterns:
+          - "*"
+
+  # The Rust version that CI and releases use. Nix must know it: update the flake first.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      flake-inputs:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  # Base images of the Kani and fuzzing containers. Their tools are updated by hand.
+  - package-ecosystem: docker
+    directory: /scripts
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      container-images:
+        patterns:
+          - "*"

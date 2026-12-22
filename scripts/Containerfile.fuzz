@@ -6,7 +6,7 @@
 # Built once by fuzz.sh. cargo-fuzz needs a nightly toolchain (for the
 # address sanitizer) and a C++ compiler (libfuzzer-sys compiles the libFuzzer
 # runtime). Bump the base digest and versions deliberately, like the Kani image.
-FROM docker.io/library/rust@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
+FROM docker.io/library/rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
 
 ARG CARGO_FUZZ_VERSION=0.12.0
 ARG RUST_NIGHTLY=nightly-2026-12-11
