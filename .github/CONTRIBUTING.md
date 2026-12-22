@@ -60,14 +60,11 @@ prerequisites fail these tests instead of skipping them.
 
 ## Continuous integration
 
-Pull requests and pushes to `main` run the [CI checks](workflows/ci.yml).
-Rust changes run formatting, Clippy, tests and example validation, each as its
-own check. The run's summary page lists failed and skipped tests, and failures
-are marked on the changed files. Compiled
-dependencies are reused between runs.
-Changes to the daemons or network fixtures also run the virtual Ethernet
-tests using the same Cargo build. Documentation-only PRs keep the required
-status without compiling. Preview a branch with `bash scripts/ci-scope.sh origin/main`.
+Every pull request runs the [CI checks](workflows/ci.yml): formatting, Clippy,
+documentation, tests, example configurations, network tests, and the scripts and
+workflows themselves. So does every push to `main` that changes more than
+documentation. The run's summary page lists failed and skipped tests, and failures
+are marked on the changed files. Compiled dependencies are reused between runs.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and
 before releases. They add Nix, Kani and fuzz target compilation. Container jobs require
