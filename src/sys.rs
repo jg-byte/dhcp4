@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! `unsafe` clock, signal and socket shims for `dhcp4` (`SO_BINDTODEVICE` and `AF_PACKET`
-//! `sockaddr_ll` binding, which `rustix` does not expose safe wrappers for).
-//! Every other module in `dhcp4` denies `unsafe_code`.
+//! The system calls that need `unsafe`: clocks, random numbers, sockets and
+//! their options, credentials, signals and seccomp. Every other module in
+//! `dhcp4` denies `unsafe_code`.
 #![expect(unsafe_code)]
 
 use std::io;
@@ -38,8 +38,8 @@ pub(crate) fn random_u32() -> io::Result<u32> {
 }
 
 /// A shared time base for the client, helper and lease store. Includes suspend.
-/// Use libc's typed entry point. The rustix vDSO dispatch traps under the
-/// router's ARM64 control-flow integrity checks.
+/// Use libc's typed entry point. The rustix vDSO dispatch traps on
+/// ARM64 kernels that enforce control-flow integrity.
 pub(crate) fn boot_time() -> io::Result<std::time::Duration> {
     let mut ts = MaybeUninit::uninit();
     // SAFETY: clock_gettime writes one complete timespec on success.
@@ -247,38 +247,6 @@ pub(crate) fn take_inherited_fds(count: usize) -> io::Result<Vec<OwnedFd>> {
     Ok(fds)
 }
 
-fn build_sockaddr_ll(
-    ifindex: u32,
-    protocol_be: u16,
-    dst_mac: Option<[u8; 6]>,
-) -> io::Result<libc::sockaddr_ll> {
-    if ifindex == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid interface index 0",
-        ));
-    }
-    let sll_ifindex = i32::try_from(ifindex)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ifindex exceeds i32::MAX"))?;
-    let sll_family = libc::sa_family_t::try_from(libc::AF_PACKET)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "AF_PACKET out of range"))?;
-
-    // SAFETY: `MaybeUninit::zeroed()` produces an all-zero `libc::sockaddr_ll`
-    // (all integer fields and padding zeroed), and we initialize only valid fields.
-    Ok(unsafe {
-        let mut uninit = MaybeUninit::<libc::sockaddr_ll>::zeroed();
-        let ptr = uninit.as_mut_ptr();
-        (*ptr).sll_family = sll_family;
-        (*ptr).sll_protocol = protocol_be;
-        (*ptr).sll_ifindex = sll_ifindex;
-        if let Some(mac) = dst_mac {
-            (*ptr).sll_halen = 6;
-            (*ptr).sll_addr = [mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], 0, 0];
-        }
-        uninit.assume_init()
-    })
-}
-
 /// Enable packet delivery only on the selected interface and protocol.
 pub(crate) fn bind_packet_iface(
     fd: BorrowedFd<'_>,
@@ -287,7 +255,19 @@ pub(crate) fn bind_packet_iface(
 ) -> io::Result<()> {
     let len = libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sockaddr_ll too large"))?;
-    let sll = build_sockaddr_ll(ifindex, protocol_be, None)?;
+    if ifindex == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid interface index 0",
+        ));
+    }
+    // SAFETY: an all-zero `sockaddr_ll` is valid: it has only integer fields.
+    let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+    sll.sll_family = libc::sa_family_t::try_from(libc::AF_PACKET)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "AF_PACKET out of range"))?;
+    sll.sll_protocol = protocol_be;
+    sll.sll_ifindex = i32::try_from(ifindex)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ifindex exceeds i32::MAX"))?;
     // SAFETY: `fd` is an open `AF_PACKET` socket; `&raw const sll` points to a
     // valid initialized `libc::sockaddr_ll` of size `len`.
     let rc = unsafe { libc::bind(fd.as_raw_fd(), (&raw const sll).cast(), len) };
@@ -728,9 +708,6 @@ impl Drop for Shutdown {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Install `program` as a seccomp filter on every thread of the process
 /// (`SECCOMP_FILTER_FLAG_TSYNC`). The caller must already have set
 /// `no_new_privs`.
@@ -768,3 +745,6 @@ pub(crate) fn install_seccomp(program: &[crate::raw::FilterInsn]) -> io::Result<
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests;
