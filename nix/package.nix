@@ -77,7 +77,13 @@ else
   craneLib.buildPackage (
     common
     // {
-      cargoArtifacts = craneLib.buildDepsOnly common;
+      cargoArtifacts = craneLib.buildDepsOnly (
+        common
+        // {
+          # Skip the default `cargo check`: the package build does not use its output.
+          buildPhaseCargoCommand = "cargoWithProfile build --locked";
+        }
+      );
       cargoTestExtraArgs = lib.escapeShellArgs testFlags;
     }
   )
