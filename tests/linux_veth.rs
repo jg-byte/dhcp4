@@ -20,6 +20,8 @@
 
 mod common;
 
+use common::output::show;
+
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -113,11 +115,15 @@ fn enter_netns_or_reexec(test_name: &str) -> bool {
         .expect("spawn unshare");
     assert!(
         out.status.success(),
-        "netns test `{test_name}` failed ({:?}):\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
+        "`{test_name}` failed in its network namespace: {}",
+        show(&out)
     );
+    // Report what the test skipped inside the namespace.
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        if line.starts_with("skipped: ") {
+            eprintln!("{line}");
+        }
+    }
     false
 }
 
@@ -163,7 +169,7 @@ fn peer_and_message_uids_survive_pid_namespaces() {
         .stdin(listener)
         .output()
         .unwrap();
-    assert!(result.status.success(), "{result:?}");
+    assert!(result.status.success(), "{}", show(&result));
 }
 
 struct TempDirGuard(PathBuf);
@@ -268,10 +274,9 @@ fn run_ip(args: &[&str]) -> String {
     let out = Command::new("ip").args(args).output().expect("run ip");
     assert!(
         out.status.success(),
-        "ip {} failed ({:?}): {}",
+        "ip {} failed: {}",
         args.join(" "),
-        out.status,
-        String::from_utf8_lossy(&out.stderr),
+        show(&out)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

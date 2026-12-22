@@ -2,6 +2,8 @@
 
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub mod output;
+
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
