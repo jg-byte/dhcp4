@@ -17,22 +17,27 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: setpriv --no-new-privs bash --noprofile --norc -eo pipefail {0}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Optimize exhaustive lease tests while keeping debug assertions.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+
 jobs:
-  # Keep the required status even when a documentation change needs no build.
-  check:
+  select:
+    name: Select checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: setpriv --no-new-privs bash --noprofile --norc -eo pipefail {0}
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      # Optimize exhaustive lease tests while keeping debug assertions.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.select.outputs.checks }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
@@ -50,56 +55,138 @@ jobs:
           fi
           checks=$(bash scripts/ci-scope.sh "$BASE" | paste -sd, -)
           echo "checks=$checks" >> "$GITHUB_OUTPUT"
-      - name: Validate automation
-        if: contains(steps.select.outputs.checks, 'tooling')
+
+  scripts:
+    name: Scripts and workflows
+    needs: select
+    if: contains(needs.select.outputs.checks, 'tooling')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check scripts and workflows
         run: |
           shellcheck scripts/*.sh
           python3 -m py_compile scripts/*.py
           bash scripts/test-ci-scope.sh
           python3 scripts/test-test-report.py
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: contains(steps.select.outputs.checks, 'rust')
+
+  format:
+    name: Format
+    needs: select
+    if: contains(needs.select.outputs.checks, 'rust')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cargo/registry/cache
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
-      - name: Prepare a shared target directory for the test users
-        if: contains(steps.select.outputs.checks, 'veth')
-        run: |
-          target=$(mktemp -d /tmp/dhcp4-target.XXXXXXXX)
-          chmod 755 "$target"
-          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-      # Each check runs even if an earlier one failed, to report every problem at once.
+          persist-credentials: false
       - name: Format
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
         run: |
           cargo fmt --all -- --check || {
             echo "::error title=Formatting::Run 'cargo fmt --all' and commit the result."
             exit 1
           }
+
+  lint:
+    name: Lint
+    needs: select
+    if: contains(needs.select.outputs.checks, 'rust')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reuse compiled dependencies
+        uses: ./.github/actions/cargo-cache
       - name: Lint
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
         run: make lint
       - name: Lint for musl
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+
+  docs:
+    name: Documentation
+    needs: select
+    if: contains(needs.select.outputs.checks, 'rust')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reuse compiled dependencies
+        uses: ./.github/actions/cargo-cache
       - name: Documentation
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
         run: make doc
+
+  tests:
+    name: Tests and examples
+    needs: select
+    if: contains(needs.select.outputs.checks, 'rust')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reuse compiled dependencies
+        uses: ./.github/actions/cargo-cache
       - name: Tests
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
         run: make test
       - name: Example configurations
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        if: ${{ !cancelled() }}
         run: make check-configs
-      - uses: ./.github/actions/rootless
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'veth') }}
-      - name: Test on virtual Ethernet links
-        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'veth') }}
+
+  network:
+    name: Network tests
+    needs: select
+    if: contains(needs.select.outputs.checks, 'veth')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: /srv/dhcp4-target
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare a target directory that service accounts can reach
+        shell: bash
+        run: sudo install -d -m 755 -o "$USER" "$CARGO_TARGET_DIR"
+      - name: Reuse compiled dependencies
+        uses: ./.github/actions/cargo-cache
+        with:
+          target: /srv/dhcp4-target
+      - name: Set up rootless Podman
+        uses: ./.github/actions/rootless
+      - name: Network tests
         # Podman maps the service IDs before setpriv locks down the test process.
         shell: bash
         run: make test-veth
+
+  # The required status. Checks that a change does not need are skipped.
+  check:
+    if: always()
+    needs: [select, scripts, format, lint, docs, tests, network]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected check to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [[ " $RESULTS " != *" failure "* && " $RESULTS " != *" cancelled "* ]]
 
   full:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

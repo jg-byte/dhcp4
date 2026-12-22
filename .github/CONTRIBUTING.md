@@ -60,10 +60,11 @@ prerequisites fail these tests instead of skipping them.
 
 ## Continuous integration
 
-Pull requests and pushes to `main` run one [CI check](workflows/ci.yml).
+Pull requests and pushes to `main` run the [CI checks](workflows/ci.yml).
 Rust changes run formatting, Clippy, tests and example validation, each as its
-own step. The run's summary page lists failed and skipped tests, and failures
-are marked on the changed files.
+own check. The run's summary page lists failed and skipped tests, and failures
+are marked on the changed files. Compiled
+dependencies are reused between runs.
 Changes to the daemons or network fixtures also run the virtual Ethernet
 tests using the same Cargo build. Documentation-only PRs keep the required
 status without compiling. Preview a branch with `bash scripts/ci-scope.sh origin/main`.
