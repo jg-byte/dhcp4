@@ -186,6 +186,7 @@ jobs:
 
   # The required status. Checks that a change does not need are skipped.
   check:
+    name: All required checks passed
     if: always()
     needs: [select, scripts, format, lint, docs, tests, network]
     runs-on: ubuntu-24.04
