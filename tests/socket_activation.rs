@@ -9,6 +9,8 @@
 
 mod common;
 
+use common::output::show;
+
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::os::fd::OwnedFd;
@@ -217,7 +219,7 @@ fn dhcp4d_refuses_inherited_sockets_that_do_not_match_its_pools() {
     ] {
         let out = launch(name);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", show(&out));
         assert!(stderr.contains(expected), "{name}: {stderr}");
     }
 }
@@ -237,7 +239,7 @@ fn the_arp_helper_refuses_sockets_it_does_not_use_or_lacks_one_it_needs() {
     ] {
         let out = launch_program("dhcp4arp", name);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", show(&out));
         assert!(stderr.contains(expected), "{name}: {stderr}");
     }
 }
@@ -262,7 +264,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
     assert!(
         stderr.contains("needs its sockets from a launcher"),
         "{stderr}"
@@ -274,7 +276,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
     assert!(
         stderr.contains("ARP probing needs the ARP helper's channel, inherited as arp-ipc"),
         "{stderr}"
@@ -286,7 +288,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
     assert!(
         stderr.contains("listening at /run/dhcp4d/control: /run/dhcp4d: No such file"),
         "{stderr}"
