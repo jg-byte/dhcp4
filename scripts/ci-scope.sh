@@ -28,7 +28,7 @@ if [[ "$base" != --all ]]; then
     manifest=()
   fi
 fi
-rust=("${manifest[@]}" Cargo.lock build.rs .cargo/ rust-toolchain.toml src/ Makefile scripts/ci-scope.sh .github/workflows/ci.yml)
+rust=("${manifest[@]}" Cargo.lock build.rs .cargo/ rust-toolchain.toml src/ Makefile scripts/ci-scope.sh scripts/test-report.py .github/workflows/ci.yml)
 select_job rust "${rust[@]}" tests/ examples/ .github/actions/rootless/
 select_job veth "${rust[@]}" tests/linux_veth.rs tests/common/ .github/actions/rootless/ \
   ':(exclude,glob)src/**/tests.rs' ':(exclude,glob)src/**/proofs.rs'

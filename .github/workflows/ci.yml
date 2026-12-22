@@ -56,6 +56,7 @@ jobs:
           shellcheck scripts/*.sh
           python3 -m py_compile scripts/*.py
           bash scripts/test-ci-scope.sh
+          python3 scripts/test-test-report.py
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: contains(steps.select.outputs.checks, 'rust')
@@ -69,25 +70,36 @@ jobs:
           target=$(mktemp -d /tmp/dhcp4-target.XXXXXXXX)
           chmod 755 "$target"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-      - name: Check Rust and examples
-        if: contains(steps.select.outputs.checks, 'rust')
+      # Each check runs even if an earlier one failed, to report every problem at once.
+      - name: Format
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
         run: |
-          cargo fmt --all -- --check
-          make check
-          cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
-          make test check-configs
+          cargo fmt --all -- --check || {
+            echo "::error title=Formatting::Run 'cargo fmt --all' and commit the result."
+            exit 1
+          }
+      - name: Lint
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        run: make lint
+      - name: Lint for musl
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        run: cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+      - name: Documentation
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        run: make doc
+      - name: Tests
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        run: make test
+      - name: Example configurations
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'rust') }}
+        run: make check-configs
       - uses: ./.github/actions/rootless
-        if: contains(steps.select.outputs.checks, 'veth')
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'veth') }}
       - name: Test on virtual Ethernet links
-        if: contains(steps.select.outputs.checks, 'veth')
+        if: ${{ !cancelled() && contains(steps.select.outputs.checks, 'veth') }}
         # Podman maps the service IDs before setpriv locks down the test process.
         shell: bash
-        env:
-          DHCP4_REQUIRE_PRIVILEGED_TESTS: "1"
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: >-
-            podman unshare unshare --net --mount --pid --fork --mount-proc
-            setpriv --no-new-privs
-        run: cargo test --locked --test linux_veth
+        run: make test-veth
 
   full:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

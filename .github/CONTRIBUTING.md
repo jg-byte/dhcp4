@@ -8,6 +8,10 @@ All contributions require signing the [Contributor License Agreement](../docs/CL
 before they can be merged. This keeps the project available under
 [GPL-3.0-only](../LICENSE) as well as commercial licensing.
 
+## Commits
+
+Sign your commits. `main` accepts only signed commits.
+
 ## Local Checks
 
 Run the following from the repository root before opening a pull request:
@@ -30,20 +34,17 @@ make fuzz
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
 
+`make test` lists what it skipped, shows each failure with the command to run it
+again, and ends with a table. To run one test, use `cargo test NAME`. A test that
+lacks privileges prints `ok` there: add `-- --show-output` to see why it was
+skipped.
+
 The [Linux network tests](workflows/ci.yml) run the real client, server
-and helpers on virtual Ethernet links. On x86-64 Linux with rootless Podman,
-`iproute2` and `util-linux`, run them from a directory the mapped users can
-traverse. The runner needs subordinate user and group IDs for the helpers.
-
-```sh
-DHCP4_REQUIRE_PRIVILEGED_TESTS=1 \
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='podman unshare unshare --net --mount --pid --fork --mount-proc setpriv --no-new-privs' \
-cargo test --locked --test linux_veth
-```
-
-UID 0 in the test namespace maps to your ordinary host account. The
-`DHCP4_REQUIRE_PRIVILEGED_TESTS` flag makes missing prerequisites fail
-the test instead of silently skipping it.
+and helpers on virtual Ethernet links. On Linux with rootless Podman, `iproute2`
+and `util-linux`, run them with `make test-veth` from a directory the mapped
+users can traverse. The runner needs subordinate user and group IDs for the
+helpers. UID 0 in the test namespace maps to your ordinary host account. Missing
+prerequisites fail these tests instead of skipping them.
 
 ## Code Conventions
 
@@ -60,7 +61,9 @@ the test instead of silently skipping it.
 ## Continuous integration
 
 Pull requests and pushes to `main` run one [CI check](workflows/ci.yml).
-Rust changes run formatting, Clippy, tests and example validation.
+Rust changes run formatting, Clippy, tests and example validation, each as its
+own step. The run's summary page lists failed and skipped tests, and failures
+are marked on the changed files.
 Changes to the daemons or network fixtures also run the virtual Ethernet
 tests using the same Cargo build. Documentation-only PRs keep the required
 status without compiling. Preview a branch with `bash scripts/ci-scope.sh origin/main`.
