@@ -94,7 +94,7 @@ files in a pull request. Refresh the separate fuzz lockfile with
 `cargo check --manifest-path fuzz/Cargo.toml --bins` and include
 `fuzz/Cargo.lock` too. Leave the version unchanged for ordinary changes.
 
-After the merge, a maintainer runs the GitHub Release workflow on `main` from
+After the merge, a maintainer runs the Release workflow on `main` from
 the Actions menu or with `gh workflow run release.yml --ref main`. The workflow
 runs the full CI suite on that commit before tagging it as `vX.Y.Z`. It can
 reuse a matching tag and never moves an existing tag.
