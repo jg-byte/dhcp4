@@ -49,12 +49,9 @@ let
     };
   };
 
-  # Native builds exercise the non-privileged test suites.
-  # Cross builds keep the existing library-only check where executable.
+  # The test suites that need no privileges, run on the build that ships.
   testFlags = [
     "--lib"
-  ]
-  ++ lib.optionals (stdenv.buildPlatform == stdenv.hostPlatform) [
     "--test"
     "config"
     "--test"
