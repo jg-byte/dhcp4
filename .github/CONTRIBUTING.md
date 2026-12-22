@@ -69,7 +69,7 @@ Changes to the daemons or network fixtures also run the virtual Ethernet
 tests using the same Cargo build. Documentation-only PRs keep the required
 status without compiling. Preview a branch with `bash scripts/ci-scope.sh origin/main`.
 
-[Full checks](workflows/full.yml) run every Monday, on manual CI runs and
+[Full checks](workflows/full.yml) run every Monday, on manual runs and
 before releases. They add Nix, Kani and fuzz target compilation. Container jobs require
 rootless Podman. Only `main` caches the Nix store and verifier image.
 
