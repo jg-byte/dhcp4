@@ -1,0 +1,57 @@
+[package]
+name = "dhcp4-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Keep libFuzzer and its lockfile separate from the production binaries.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+
+[dependencies.dhcp4]
+path = ".."
+features = ["fuzz-support"]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reply_roundtrip"
+path = "fuzz_targets/reply_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server"
+path = "fuzz_targets/server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wan_receive"
+path = "fuzz_targets/wan_receive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "arp_ipc"
+path = "fuzz_targets/arp_ipc.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

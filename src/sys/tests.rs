@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+
+#[test]
+fn checksum_offload_requires_a_complete_packet_and_control_message() {
+    let mut control = PacketControl::empty();
+    let len = PacketControl::LENGTH;
+    let space = size_of::<PacketControl>();
+    assert!(!control.checksum_pending(0, 0).unwrap());
+    control.header.cmsg_level = libc::SOL_PACKET;
+    control.header.cmsg_type = libc::PACKET_AUXDATA;
+    #[allow(clippy::useless_conversion)]
+    {
+        control.header.cmsg_len = len.try_into().unwrap();
+    }
+    assert!(!control.checksum_pending(0, space).unwrap());
+    control.data.tp_status = libc::TP_STATUS_CSUMNOTREADY;
+    assert!(control.checksum_pending(0, space).unwrap());
+    assert!(control.checksum_pending(0, len).unwrap());
+    assert_eq!(
+        control
+            .checksum_pending(libc::MSG_TRUNC, space)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(!control.checksum_pending(libc::MSG_CTRUNC, space).unwrap());
+    assert!(!control.checksum_pending(0, len - 1).unwrap());
+    assert!(!control.checksum_pending(0, space + 1).unwrap());
+    control.header.cmsg_len -= 1;
+    assert!(!control.checksum_pending(0, space).unwrap());
+    control.header.cmsg_len += 1;
+    control.header.cmsg_level = libc::SOL_SOCKET;
+    assert!(!control.checksum_pending(0, space).unwrap());
+    control.header.cmsg_level = libc::SOL_PACKET;
+    control.header.cmsg_type = 0;
+    assert!(!control.checksum_pending(0, space).unwrap());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support recvmsg")]
+fn packet_receive_discards_truncated_payload_before_reading_auxdata() {
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixDatagram;
+
+    let (sender, receiver) = UnixDatagram::pair().unwrap();
+    let mut buffer = [0u8; 4];
+    sender.send(&[1; 5]).unwrap();
+    let error = recv_packet(receiver.as_fd(), &mut buffer).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+    sender.send(&[2; 4]).unwrap();
+    assert_eq!(
+        recv_packet(receiver.as_fd(), &mut buffer).unwrap(),
+        (4, false)
+    );
+    assert_eq!(buffer, [2; 4]);
+}
+
+fn blocked(signal: i32) -> bool {
+    // SAFETY: query only the calling thread's mask into initialized storage.
+    unsafe {
+        let mut mask = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut mask),
+            0
+        );
+        libc::sigismember(&raw const mask, signal) == 1
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support pthread_sigmask and signalfd")]
+fn shutdown_is_pollable_until_cleanup_then_restores_the_mask() {
+    let before = [libc::SIGINT, libc::SIGTERM].map(blocked);
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let stop = Shutdown::new().unwrap();
+        assert!(!stop.requested());
+        assert!(blocked(signal));
+        assert!(
+            rustix::io::fcntl_getfd(&stop)
+                .unwrap()
+                .contains(rustix::io::FdFlags::CLOEXEC)
+        );
+        // SAFETY: raise targets this thread only, with the signal blocked.
+        assert_eq!(unsafe { libc::raise(signal) }, 0);
+        assert!(stop.requested());
+        assert!(stop.requested());
+        drop(stop);
+        assert_eq!([libc::SIGINT, libc::SIGTERM].map(blocked), before);
+    }
+}
+
+/// The saved mask belongs to the thread that created [`Shutdown`], so it must
+/// not move to, or be shared with, another thread. This fails to compile (the
+/// call is ambiguous) if `Shutdown` becomes `Send` or `Sync`.
+#[test]
+fn shutdown_stays_on_the_thread_that_created_it() {
+    trait AmbiguousIf<Marker> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIf<()> for T {}
+    struct IsSend;
+    struct IsSync;
+    impl<T: ?Sized + Send> AmbiguousIf<IsSend> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIf<IsSync> for T {}
+    <Shutdown as AmbiguousIf<_>>::check();
+}

@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a non-sensitive bug in a DHCP tool or the library
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Report vulnerabilities through the [security policy](https://github.com/jg-byte/dhcp4/security/policy). Use synthetic packets and remove client IDs, private addresses and secrets."
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - dhcp4c (client)
+        - dhcp4d (server)
+        - dhcp4arp (server's ARP helper)
+        - dhcp4net (client's network helper)
+        - dhcp4ctl (management queries)
+        - library / wire codec
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Kernel & architecture
+      placeholder: "Linux 6.12.x, aarch64 / x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Config & reproduction
+      description: Minimal config, command line, and logs or packet capture details.
+      render: sh
+    validations:
+      required: true

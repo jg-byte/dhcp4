@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn pool_new_validates_config_invariants() {
+    let Some(server_id) = UnicastIpv4::new(Ipv4Addr::from(kani::any::<[u8; 4]>())) else {
+        return;
+    };
+    let Some(subnet_mask) = PrefixLen::from_mask(Ipv4Addr::from(kani::any::<[u8; 4]>())) else {
+        return;
+    };
+    let Some(pool_start) = UnicastIpv4::new(Ipv4Addr::from(kani::any::<[u8; 4]>())) else {
+        return;
+    };
+    let Some(pool_end) = UnicastIpv4::new(Ipv4Addr::from(kani::any::<[u8; 4]>())) else {
+        return;
+    };
+    // Bound symbolic span for CBMC allocation tractability while still covering
+    // both valid spans and > MAX_POOL_SIZE rejection paths.
+    let s = u32::from(pool_start.get());
+    let e = u32::from(pool_end.get());
+    kani::assume(e < s || e - s <= 4 || e - s > MAX_POOL_SIZE as u32);
+
+    let cfg = PoolConfig {
+        server_id,
+        subnet_mask,
+        pool_start,
+        pool_end,
+        lease_secs: NonZeroU32::new(3600).unwrap(),
+        router: None,
+        dns_servers: vec![],
+        ntp_servers: vec![],
+        domain_name: None,
+        mtu: None,
+        dnr: None,
+        relays: vec![],
+        relay_hops: crate::server::DEFAULT_RELAY_HOPS,
+        reservations: vec![],
+    };
+    let built = Pool::new(cfg);
+    kani::cover!(built.is_some(), "valid PoolConfig is accepted");
+    kani::cover!(built.is_none(), "invalid PoolConfig is rejected");
+    if let Some(pool) = built {
+        let prefix = subnet_mask.get();
+        let mask_u32 = u32::from(subnet_mask.to_mask());
+        let srv_u32 = u32::from(server_id.get());
+        let net = srv_u32 & mask_u32;
+        assert_eq!(pool.slots.len() as u64, u64::from(e) + 1 - u64::from(s));
+        assert_eq!(s & mask_u32, net);
+        assert_eq!(e & mask_u32, net);
+        if prefix < 31 {
+            let bcast = net | !mask_u32;
+            assert!(s != net && s != bcast);
+            assert!(e != net && e != bcast);
+        }
+
+        assert!(s <= e);
+        assert!(srv_u32 < s || srv_u32 > e);
+        assert!(pool.slots.len() <= MAX_POOL_SIZE);
+    }
+}

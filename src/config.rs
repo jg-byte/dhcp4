@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Standalone DHCPv4 service settings. Parsing and validation require no network access.
+
+use crate::lease::{Ipv4Cidr, UnicastIpv4};
+use crate::netlink::{DEFAULT_ROUTE_METRIC, IfaceName};
+use crate::server::{LocalRateLimiter, Pool, PoolConfig, PoolError, PoolSpec, RateLimiter};
+use crate::wire::{ClientId, DomainName, Hostname, UnicastMac, VendorClass};
+use serde::Deserialize;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+
+// Keep the wire types' FromStr implementations as the single source of validation.
+macro_rules! deserialize_text {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D: serde::Deserializer<'de>>(
+                    deserializer: D,
+                ) -> Result<Self, D::Error> {
+                    String::deserialize(deserializer)?
+                        .parse()
+                        .map_err(serde::de::Error::custom)
+                }
+            }
+        )+
+    };
+}
+
+deserialize_text!(
+    IfaceName,
+    Ipv4Cidr,
+    UnicastIpv4,
+    UnicastMac,
+    ClientId,
+    DomainName,
+    Hostname,
+    VendorClass,
+);
+
+/// Configuration errors occur before the service accesses any network interfaces.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// The JSON is malformed or has an unknown or invalid field.
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    /// The named setting is not a usable path.
+    #[error("invalid {0} path")]
+    Path(&'static str),
+    /// No pool is configured.
+    #[error("at least one pool is required")]
+    Empty,
+    /// Two pools on this interface serve directly attached clients.
+    #[error("a second pool for interface {0} must serve relayed clients: list its relays")]
+    Duplicate(IfaceName),
+    /// Pools on this interface have overlapping subnets.
+    #[error("overlapping subnets on interface {0}")]
+    Overlap(IfaceName),
+    /// A pool's settings are invalid.
+    #[error("pool {index}: {reason}")]
+    Spec {
+        /// Position of the pool in the list.
+        index: usize,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A pool cannot be created.
+    #[error("pool for {iface}: {source}")]
+    Pool {
+        /// The pool's interface.
+        iface: IfaceName,
+        /// Why it cannot.
+        source: PoolError,
+    },
+    /// `dhcp4c` and `dhcp4net` are configured with the same user.
+    #[error(
+        "netHelper.clientUid and netHelper.helperUid must differ: dhcp4net runs as its own user"
+    )]
+    NetHelperSameUser,
+    /// The users of the named helper are the same or include root.
+    #[error("{0} requires distinct, non-root service UIDs")]
+    HelperUsers(&'static str),
+    /// `arpHelper` is set without `arpProbe`.
+    #[error("arpHelper requires arpProbe to be enabled")]
+    ArpHelperDisabled,
+    /// `inventoryUid` is root or another service's user, or `control` is off.
+    #[error("inventoryUid requires control and a dedicated non-root UID")]
+    InventoryUid,
+}
+
+fn check_path(path: Option<&Path>, field: &'static str) -> Result<(), ConfigError> {
+    if path
+        .is_some_and(|p| p.as_os_str().is_empty() || p.as_os_str().as_encoded_bytes().contains(&0))
+    {
+        return Err(ConfigError::Path(field));
+    }
+    Ok(())
+}
+
+fn check_helper(
+    socket: &Path,
+    path_field: &'static str,
+    service: u32,
+    helper: u32,
+    name: &'static str,
+) -> Result<(), ConfigError> {
+    check_path(Some(socket), path_field)?;
+    // Linux sockaddr_un.sun_path includes room for the terminating NUL.
+    if !socket.is_absolute() || socket.as_os_str().len() >= 108 || socket.file_name().is_none() {
+        return Err(ConfigError::Path(path_field));
+    }
+    if service == helper
+        || [service, helper]
+            .iter()
+            .any(|uid| matches!(*uid, 0 | u32::MAX))
+    {
+        return Err(ConfigError::HelperUsers(name));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_state_paths(state: &Path, lease: &Path) -> Result<(), ConfigError> {
+    let temporary = |path: &Path| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".tmp");
+        PathBuf::from(name)
+    };
+    if state == lease || temporary(state) == lease {
+        return Err(ConfigError::Path(
+            "leaseFile and stateFile must have distinct paths and temporary files",
+        ));
+    }
+    Ok(())
+}
+
+const fn default_route_metric() -> NonZeroU32 {
+    DEFAULT_ROUTE_METRIC
+}
+
+/// Settings for one DHCPv4 client. Identity options are omitted by default.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each flag maps to an independent JSON setting"
+)]
+pub struct ClientOptions {
+    /// Interface to lease an address for.
+    pub iface: IfaceName,
+    /// Set the interface MAC before DHCP. Omit to keep its current address.
+    pub mac: Option<UnicastMac>,
+    /// Host name to send. Omitted by default.
+    pub hostname: Option<Hostname>,
+    /// Vendor class to send. Omitted by default.
+    pub vendor_class: Option<VendorClass>,
+    /// Client identifier to send. Omitted by default.
+    pub client_id: Option<ClientId>,
+    /// Check that no other host uses the address, before and while using it.
+    #[serde(default)]
+    pub acd: bool,
+    /// Apply the MTU the server suggests, if it is safe for a WAN.
+    #[serde(default)]
+    pub accept_mtu: bool,
+    /// Require a default gateway in the effective lease.
+    #[serde(default)]
+    pub require_gateway: bool,
+    /// Networks a lease must not overlap.
+    #[serde(default)]
+    pub deny_cidrs: Vec<Ipv4Cidr>,
+    /// Metric of the default route: lower is preferred, so an administrator's
+    /// lower-metric default route wins over the lease's.
+    #[serde(default = "default_route_metric")]
+    pub route_metric: NonZeroU32,
+    /// File that lets a restarted client recover its lease.
+    pub state_file: Option<PathBuf>,
+    /// File the current lease is published to, as JSON.
+    pub lease_file: Option<PathBuf>,
+    /// Accept replies that carry options in the `file` and `sname` fields
+    /// (Option 52).
+    #[serde(default)]
+    pub accept_overload: bool,
+    /// Make every netlink change through `dhcp4net`, so `dhcp4c` needs no
+    /// `CAP_NET_ADMIN`.
+    pub net_helper: Option<NetHelper>,
+}
+
+/// Where `dhcp4c` reaches `dhcp4net`, and who each must be.
+///
+/// The two run as different users: `dhcp4net` accepts only `client_uid`, and
+/// `dhcp4c` only a helper running as `helper_uid`, as the kernel records each
+/// end of the connection.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetHelper {
+    /// The listener `dhcp4net` inherits as `netcfg`.
+    pub socket: PathBuf,
+    /// The user `dhcp4c` runs as.
+    pub client_uid: u32,
+    /// The user `dhcp4net` runs as.
+    pub helper_uid: u32,
+}
+
+impl ClientOptions {
+    /// Use the interface MAC and keep all lease state in memory.
+    #[must_use]
+    pub fn new(iface: IfaceName) -> Self {
+        Self {
+            iface,
+            mac: None,
+            hostname: None,
+            vendor_class: None,
+            client_id: None,
+            acd: false,
+            accept_mtu: false,
+            require_gateway: false,
+            deny_cidrs: Vec::new(),
+            route_metric: DEFAULT_ROUTE_METRIC,
+            state_file: None,
+            lease_file: None,
+            accept_overload: false,
+            net_helper: None,
+        }
+    }
+
+    /// Parse a JSON document and check all options offline.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let options: Self = serde_json::from_slice(bytes)?;
+        options.validate()?;
+        Ok(options)
+    }
+
+    /// Check that the options are usable together.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        check_path(self.state_file.as_deref(), "stateFile")?;
+        check_path(self.lease_file.as_deref(), "leaseFile")?;
+        if let (Some(state), Some(lease)) = (&self.state_file, &self.lease_file) {
+            check_state_paths(state, lease)?;
+        }
+        if let Some(helper) = &self.net_helper {
+            if helper.client_uid == helper.helper_uid {
+                return Err(ConfigError::NetHelperSameUser);
+            }
+            check_helper(
+                &helper.socket,
+                "netHelper.socket",
+                helper.client_uid,
+                helper.helper_uid,
+                "netHelper",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A restartable ARP helper connects to the server's activated Unix listener.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArpHelper {
+    /// Path of the Unix socket `dhcp4d` listens on.
+    pub socket: PathBuf,
+    /// User ID of `dhcp4d`.
+    pub server_uid: u32,
+    /// User ID of `dhcp4arp`.
+    pub helper_uid: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ServerFile {
+    pools: Vec<PoolSpec>,
+    lease_dir: Option<PathBuf>,
+    #[serde(default)]
+    arp_probe: bool,
+    arp_helper: Option<ArpHelper>,
+    #[serde(default)]
+    control: bool,
+    inventory_uid: Option<u32>,
+}
+
+/// A validated set of per-interface lease pools, ready to serve.
+pub struct ServerOptions<L = LocalRateLimiter> {
+    pub(crate) pools: Vec<(IfaceName, Pool<L>)>,
+    pub(crate) lease_dir: Option<PathBuf>,
+    pub(crate) arp_probe: bool,
+    pub(crate) arp_helper: Option<ArpHelper>,
+    pub(crate) control: bool,
+    inventory_uid: Option<u32>,
+}
+
+#[cfg(target_os = "linux")]
+/// What a server does besides answering DHCP, and so which inherited
+/// sockets it needs.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Features {
+    pub arp_probe: bool,
+    pub control: bool,
+    pub inventory_uid: Option<u32>,
+}
+
+impl ServerOptions {
+    /// Build one direct pool per interface, with optional additional relay
+    /// subnets, each pacing requests in this process. Each configuration
+    /// controls its own relay policy.
+    pub fn new(
+        pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
+        lease_dir: Option<PathBuf>,
+    ) -> Result<Self, ConfigError> {
+        Self::with_rate_limiters(pools, lease_dir, |_, _| LocalRateLimiter::default())
+    }
+
+    /// Parse a JSON document and check all pools offline.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let file: ServerFile = serde_json::from_slice(bytes)?;
+        let pools = file
+            .pools
+            .into_iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                spec.resolve().map_err(|reason| ConfigError::Spec {
+                    index: i + 1,
+                    reason,
+                })
+            })
+            .collect::<Result<Vec<_>, ConfigError>>()?;
+        if let Some(uid) = file.inventory_uid
+            && (!file.control || uid == 0 || uid == u32::MAX)
+        {
+            return Err(ConfigError::InventoryUid);
+        }
+        let mut config = Self::new(pools, file.lease_dir)?
+            .with_arp_probe(file.arp_probe)
+            .with_control(file.control);
+        config.inventory_uid = file.inventory_uid;
+        config.with_arp_channel(file.arp_helper)
+    }
+}
+
+impl<L: RateLimiter> ServerOptions<L> {
+    /// [`ServerOptions::new`] with each pool admitting requests through the
+    /// limiter `limiter` returns for its interface and configuration.
+    pub fn with_rate_limiters(
+        pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
+        lease_dir: Option<PathBuf>,
+        mut limiter: impl FnMut(&IfaceName, &PoolConfig) -> L,
+    ) -> Result<Self, ConfigError> {
+        check_path(lease_dir.as_deref(), "leaseDir")?;
+        let mut checked: Vec<(IfaceName, Pool<L>)> = Vec::new();
+        for (iface, cfg) in pools {
+            // The first pool on an interface serves its directly attached
+            // clients; any other serves only the relays it lists, on networks
+            // apart from every other pool's there.
+            for (_, pool) in checked.iter().filter(|(existing, _)| *existing == iface) {
+                if cfg.relays.is_empty() {
+                    return Err(ConfigError::Duplicate(iface));
+                }
+                let other = pool.config();
+                let mask =
+                    u32::from(cfg.subnet_mask.to_mask()) & u32::from(other.subnet_mask.to_mask());
+                if u32::from(cfg.server_id.get()) & mask == u32::from(other.server_id.get()) & mask
+                {
+                    return Err(ConfigError::Overlap(iface));
+                }
+            }
+            let limiter = limiter(&iface, &cfg);
+            let pool = Pool::try_with_rate_limiter(cfg, limiter)
+                .map_err(|source| ConfigError::Pool { iface, source })?;
+            checked.push((iface, pool));
+        }
+        if checked.is_empty() {
+            return Err(ConfigError::Empty);
+        }
+        Ok(Self {
+            pools: checked,
+            lease_dir,
+            arp_probe: false,
+            arp_helper: None,
+            control: false,
+            inventory_uid: None,
+        })
+    }
+}
+
+impl<L> ServerOptions<L> {
+    /// Probe each fresh address for conflicts through the ARP helper,
+    /// `dhcp4arp`, before offering it to a directly attached client. The
+    /// server inherits the `arp-ipc` channel or listener. See
+    /// [`crate::server::Pool::handle_probed`].
+    #[must_use]
+    pub fn with_arp_probe(mut self, arp_probe: bool) -> Self {
+        self.arp_probe = arp_probe;
+        if !arp_probe {
+            self.arp_helper = None;
+        }
+        self
+    }
+
+    /// Select the named listener for supervised helpers, or an inherited
+    /// socket pair when no endpoint is configured.
+    pub fn with_arp_channel(mut self, helper: Option<ArpHelper>) -> Result<Self, ConfigError> {
+        if let Some(endpoint) = &helper {
+            if !self.arp_probe {
+                return Err(ConfigError::ArpHelperDisabled);
+            }
+            if self
+                .inventory_uid
+                .is_some_and(|uid| uid == endpoint.server_uid || uid == endpoint.helper_uid)
+            {
+                return Err(ConfigError::InventoryUid);
+            }
+            check_helper(
+                &endpoint.socket,
+                "arpHelper.socket",
+                endpoint.server_uid,
+                endpoint.helper_uid,
+                "arpHelper",
+            )?;
+        }
+        self.arp_helper = helper;
+        Ok(self)
+    }
+
+    /// The separate ARP helper's settings, if it has its own socket.
+    #[must_use]
+    pub fn arp_helper(&self) -> Option<&ArpHelper> {
+        self.arp_helper.as_ref()
+    }
+
+    /// Whether new addresses are probed before they are offered.
+    #[must_use]
+    pub fn arp_probe(&self) -> bool {
+        self.arp_probe
+    }
+
+    /// Answer read-only management queries from `dhcp4ctl` on a listener
+    /// inherited as `control`.
+    #[must_use]
+    pub fn with_control(mut self, control: bool) -> Self {
+        self.control = control;
+        if !control {
+            self.inventory_uid = None;
+        }
+        self
+    }
+
+    /// Whether the server answers `dhcp4ctl`.
+    #[must_use]
+    pub fn control(&self) -> bool {
+        self.control
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn features(&self) -> Features {
+        Features {
+            arp_probe: self.arp_probe,
+            control: self.control,
+            inventory_uid: self.inventory_uid,
+        }
+    }
+
+    /// Inspect resolved defaults without opening sockets.
+    pub fn pools(&self) -> impl Iterator<Item = (&IfaceName, &PoolConfig)> {
+        self.pools
+            .iter()
+            .map(|(iface, pool)| (iface, pool.config()))
+    }
+
+    /// Directory leases are saved in, if any.
+    #[must_use]
+    pub fn lease_dir(&self) -> Option<&Path> {
+        self.lease_dir.as_deref()
+    }
+}

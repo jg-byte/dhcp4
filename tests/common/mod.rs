@@ -1,0 +1,83 @@
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use dhcp4::lease::{PrefixLen, UnicastIpv4};
+use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
+use dhcp4::wire::{DnrOption, DomainName, Mtu};
+
+pub const LOOPBACKS: [Ipv4Addr; 6] = [
+    Ipv4Addr::LOCALHOST,         // 127.0.0.1
+    Ipv4Addr::new(127, 0, 0, 0), // network
+    Ipv4Addr::new(127, 0, 0, 2), // non-default localhost
+    Ipv4Addr::new(127, 1, 2, 3), // arbitrary /8 host
+    Ipv4Addr::new(127, 255, 255, 254),
+    Ipv4Addr::new(127, 255, 255, 255),
+];
+
+/// The point `n` seconds after the server clock's origin.
+pub fn secs(n: u64) -> MonoTime {
+    MonoTime::new(Duration::from_secs(n))
+}
+
+/// The point `n` milliseconds after the server clock's origin.
+pub fn millis(n: u64) -> MonoTime {
+    MonoTime::new(Duration::from_millis(n))
+}
+
+pub fn uip(a: u8, b: u8, c: u8, d: u8) -> UnicastIpv4 {
+    UnicastIpv4::new(Ipv4Addr::new(a, b, c, d)).unwrap()
+}
+
+pub fn base_pool_cfg() -> PoolConfig {
+    let adn = DomainName::parse("dns.lan.arpa").unwrap();
+    PoolConfig {
+        server_id: uip(10, 0, 40, 1),
+        subnet_mask: PrefixLen::new(24).unwrap(),
+        pool_start: uip(10, 0, 40, 10),
+        pool_end: uip(10, 0, 40, 14),
+        lease_secs: NonZeroU32::new(3600).unwrap(),
+        router: Some(uip(10, 0, 40, 1)),
+        dns_servers: vec![uip(10, 0, 40, 1)],
+        ntp_servers: vec![uip(10, 0, 40, 1)],
+        domain_name: DomainName::parse("lan.arpa"),
+        mtu: Mtu::new(1500),
+        dnr: DnrOption::encode(1, &adn, &[Ipv4Addr::new(10, 0, 40, 1)], &[]),
+        relays: vec![Relay {
+            source: uip(10, 0, 40, 2),
+            gateway: uip(10, 0, 40, 2),
+        }],
+        relay_hops: DEFAULT_RELAY_HOPS,
+        reservations: vec![([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))],
+    }
+}
+
+/// Exec `cmd` with `sockets` as descriptors 3, 4, ... and set
+/// `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` for socket activation.
+/// Returns only if the exec fails.
+#[cfg(target_os = "linux")]
+pub fn exec_activated(
+    mut cmd: std::process::Command,
+    sockets: &[(&str, std::os::fd::OwnedFd)],
+) -> std::io::Error {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    for (i, (_, fd)) in sockets.iter().enumerate() {
+        let expected = 3 + i32::try_from(i).unwrap();
+        assert_eq!(
+            fd.as_raw_fd(),
+            expected,
+            "descriptors must be contiguous from 3"
+        );
+        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty()).unwrap();
+    }
+    let names: Vec<&str> = sockets.iter().map(|(name, _)| *name).collect();
+    cmd.env("LISTEN_PID", std::process::id().to_string())
+        .env("LISTEN_FDS", sockets.len().to_string())
+        .env("LISTEN_FDNAMES", names.join(":"))
+        .exec()
+}

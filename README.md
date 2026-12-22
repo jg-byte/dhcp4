@@ -1,0 +1,81 @@
+# dhcp4
+
+[![CI on main](https://github.com/jg-byte/dhcp4/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/jg-byte/dhcp4/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Weekly full checks](https://img.shields.io/github/actions/workflow/status/jg-byte/dhcp4/ci.yml?branch=main&event=schedule&label=full%20checks)](https://github.com/jg-byte/dhcp4/actions/workflows/ci.yml?query=event%3Aschedule)
+[![Dependencies](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml?query=branch%3Amain)
+[![CodeQL](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/jg-byte/dhcp4)](https://github.com/jg-byte/dhcp4/releases/latest)
+
+DHCPv4 client and server for Linux, written in Rust.
+
+> [!IMPORTANT]
+> **Use at your own risk.** dhcp4 is pre-1.0 and has not been audited. No claims are
+> made about its security, correctness or completeness. Expect breaking changes
+> before 1.0.
+
+## Programs
+
+| Program | Role | Function |
+| --- | --- | --- |
+| `dhcp4c` | Client | Leases an address for one interface; sets the address and default route |
+| `dhcp4net` | Client helper, optional | Makes network changes for `dhcp4c`; never reads packets |
+| `dhcp4d` | Server | Leases addresses on one or more interfaces; supports reservations, DNS, NTP and relays |
+| `dhcp4arp` | Server helper, optional | Checks that an address is unused before `dhcp4d` offers it |
+| `dhcp4ctl` | Server query tool | Prints status, pools and leases as JSON |
+
+The crate also provides a [Rust library](src/lib.rs).
+
+## Privileges
+
+Capabilities each daemon needs. The rest are dropped before any packet is read.
+
+| Daemon | To start | While running |
+| --- | --- | --- |
+| `dhcp4c` with `dhcp4net` | `CAP_NET_BIND_SERVICE`, `CAP_NET_RAW` | None |
+| `dhcp4c` alone | `CAP_NET_BIND_SERVICE`, `CAP_NET_RAW`, `CAP_NET_ADMIN` | `CAP_NET_RAW`, `CAP_NET_ADMIN` |
+| `dhcp4net` | `CAP_NET_ADMIN` | `CAP_NET_ADMIN` |
+| `dhcp4d` | `CAP_NET_BIND_SERVICE` | None |
+| `dhcp4arp` | `CAP_NET_RAW` | None |
+
+| Started as | Result |
+| --- | --- |
+| Unprivileged account with these capabilities | Runs as that account |
+| Root, with an account in the settings or `--run-as` | Switches to that account |
+| Root, with no account | Refuses to start, unless given `--allow-root` |
+
+Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
+
+## Build
+
+- Linux 5.18 or later
+- [Rust 1.100.1 or later](Cargo.toml)
+
+```sh
+cargo build --release --locked
+```
+
+## Configuration
+
+| Daemon option | Effect |
+| --- | --- |
+| `--config FILE` | Reads settings from a JSON file |
+| `--check-config FILE` | Validates the file and exits; needs no privileges |
+| `--run-as UID` | Account to switch to when started as root |
+| `--allow-root` | Keeps running as root |
+
+| Example settings | Daemons | Use |
+| --- | --- | --- |
+| [client-wan.json](examples/client-wan.json) | `dhcp4c`, `dhcp4net` | Router's ISP connection |
+| [server-lan.json](examples/server-lan.json) | `dhcp4d`, `dhcp4arp` | LAN and guest network |
+
+Installation and start commands: [examples](examples/README.md).
+
+## Documentation
+
+- [Examples](examples/README.md)
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Deployment guide](docs/DEPLOYMENT.md)
+- [RFC conformance tracker](docs/RFC-CONFORMANCE.md): protocol support and limitations
+- [Compare with udhcp and dnsmasq](docs/COMPARISON.md)
+- Contributions are welcome: see [Contributing](.github/CONTRIBUTING.md)
+- [Report a vulnerability](.github/SECURITY.md) · [GPL-3.0-only](LICENSE)

@@ -1,0 +1,77 @@
+# Configuration
+
+Both daemons read one JSON file passed with `--config`. Check it first with
+`--check-config`, which needs no root access and changes nothing. Unknown
+settings are errors. The [examples](../examples/README.md) show complete files.
+
+## Client (`dhcp4c`)
+
+Only `iface` is required. The settings also have command-line flags, such as
+`--require-gateway` for `requireGateway`. `dhcp4c --help` lists them.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `iface` | required | The interface to configure. |
+| `requireGateway` | `false` | Accepts a new lease only if it names a router. Without this, a lease that names none still sets the address but adds no default route, so the host cannot reach the internet through it. Turn it on for an internet connection. Leave it off on an isolated network. |
+| `denyCidrs` | `[]` | Refuses a lease that conflicts with any of these networks. List your LAN networks so that an address from the ISP cannot clash with them. |
+| `acd` | `false` | Asks the network whether another host already uses the address before taking it, and keeps watching while the lease lasts. Adds four to seven seconds to startup. |
+| `routeMetric` | `1024` | Priority of the default route. Linux prefers the route with the lowest metric. |
+| `acceptMtu` | `false` | Applies the packet size (MTU) the server suggests, if it is between 1280 and 1500. |
+| `stateFile` | none | Saves the lease so a restarted client can recover it. Valid until the next reboot, so keep it under `/run`. |
+| `leaseFile` | none | Writes the current lease as JSON, including DNS servers and domain, for other programs to read. |
+| `mac` | unchanged | Sets the interface's MAC address before requesting a lease. |
+| `hostname` | not sent | Host name to send to the server. |
+| `vendorClass` | not sent | Vendor class to send. Some ISPs require a particular value. |
+| `clientId` | not sent | Client identifier to send, in hex. |
+| `acceptOverload` | `false` | Accepts replies that carry extra options in the server name and boot file fields (option 52). Turn it on only if your server does this. |
+| `netHelper` | none | Makes network changes through [`dhcp4net`](DEPLOYMENT.md#netlink-helper). Takes the `socket` that joins them and the user IDs they run as, `clientUid` and `helperUid`. |
+
+Started as root, `dhcp4c` creates the directories for `stateFile` and `leaseFile`
+for its account if they are missing. Otherwise they must already exist.
+
+## Server (`dhcp4d`)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `pools` | required | The networks to serve, described below. |
+| `leaseDir` | none | Directory for saved leases. Without it, a restart forgets them. Created if missing when `dhcp4d` starts as root. |
+| `arpProbe` | `false` | Checks through [`dhcp4arp`](DEPLOYMENT.md#conflict-probing) that an address is unused before offering it. |
+| `arpHelper` | none | The `socket` that joins `dhcp4d` and `dhcp4arp`, and the user IDs they run as, `serverUid` and `helperUid`. |
+| `control` | `false` | Answers [`dhcp4ctl`](DEPLOYMENT.md#lease-inventory) queries at `/run/dhcp4d/control`, or on a socket passed by a launcher. |
+| `inventoryUid` | none | A non-root account that may also list current leases. Requires `control`. |
+
+### Pools
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `iface` | required | The interface to serve. |
+| `server` | required | This host's own address on the clients' network. |
+| `cidr` | required | The clients' network, such as `192.168.50.0/24`. You can give `mask` instead. |
+| `lease` | required | How long a lease lasts, from `60s` to `7d`. Units are `s`, `m`, `h` and `d`. |
+| `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. |
+| `router` | not sent | Default gateway for clients. Without it, they get no route to other networks. |
+| `dns` | not sent | DNS servers for clients. |
+| `ntp` | not sent | Time servers for clients. |
+| `domain` | not sent | Domain name for clients. |
+| `mtu` | not sent | Packet size (MTU) for clients, from 576 to 9000. |
+| `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
+| `reservations` | `[]` | Devices that always get the same address, each with a `mac` and an `ip`. |
+| `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
+| `hops` | `4` | The most relays a request may pass through, up to 16. |
+
+The first pool on an interface serves clients connected to it directly. Any
+further pool on the same interface must list relays.
+
+### Relays
+
+A relay forwards requests from a network the server isn't connected to. In a
+pool for that network, set `source` to the address the relay sends from and
+`gateway` to its address on the clients' network. A request must match both.
+
+```json
+"relays": [{ "source": "192.168.50.2", "gateway": "192.168.70.1" }]
+```
+
+The pool's `server` address must also be on the clients' network, and clients
+must be able to reach the server there to renew. A relay is authorized by
+address only, so filter the link to stop other hosts using its address.

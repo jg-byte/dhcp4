@@ -1,0 +1,49 @@
+[package]
+name = "dhcp4"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "GPL-3.0-only"
+repository = "https://github.com/jg-byte/dhcp4"
+readme = "README.md"
+description = "DHCPv4 client (dhcp4c) and server (dhcp4d) for Linux"
+keywords = ["dhcp", "dhcpv4", "rfc2131", "linux", "networking"]
+categories = ["network-programming", "os::linux-apis"]
+
+[features]
+# Enabled only by the detached fuzz workspace.
+fuzz-support = []
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+zerocopy = { version = "0.8.66", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "rand", "thread"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1.6", features = ["mount"] }
+
+[lints.rust]
+nonstandard_style = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+mod_module_files = "deny"
+upper_case_acronyms = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"

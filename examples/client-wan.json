@@ -1,0 +1,13 @@
+{
+  "iface": "eth0",
+  "acd": true,
+  "requireGateway": true,
+  "denyCidrs": ["192.168.50.0/24", "192.168.60.0/24"],
+  "stateFile": "/run/dhcp4c/state",
+  "leaseFile": "/run/dhcp4c/lease.json",
+  "netHelper": {
+    "socket": "/run/dhcp4net/socket",
+    "clientUid": 990,
+    "helperUid": 991
+  }
+}

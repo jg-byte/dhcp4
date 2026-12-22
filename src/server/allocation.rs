@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Lease transitions, reservations and next-fit allocation within one pool.
+
+use std::net::Ipv4Addr;
+
+use super::{
+    Allocation, Assign, Binding, Client, DECLINE_QUARANTINE, Lease, LeaseEvent, Lifetime, MonoTime,
+    OFFER_HOLD, PROBE_HOLD, Pool, Probe, ProbeId, ProbeOutcome, Slot,
+};
+
+impl Slot {
+    pub(super) const FREE: Self = Self {
+        lease: Lease::Free,
+        reserved_for: None,
+    };
+
+    pub(super) fn active(&self, now: MonoTime) -> Lease {
+        match self.lease {
+            Lease::Probing(Probe { binding: b, .. }) | Lease::Offered(b) | Lease::Bound(b)
+                if b.lifetime.passed(now) =>
+            {
+                Lease::Free
+            }
+            Lease::Quarantined(lifetime) if lifetime.passed(now) => Lease::Free,
+            lease => lease,
+        }
+    }
+
+    pub(super) fn is_reserved_owner(&self, client: &Client) -> bool {
+        self.reserved_for == Some(client.mac)
+    }
+
+    /// Whether the slot was offered or bound to `client`: an address the client
+    /// has been told about.
+    pub(super) fn held_by(&self, client: &Client, now: MonoTime) -> bool {
+        matches!(self.active(now), Lease::Offered(b) | Lease::Bound(b) if b.is(client))
+    }
+
+    /// Whether `client` has the slot in any way: held, or being probed for it.
+    /// A client claims at most one slot.
+    pub(super) fn claimed_by(&self, client: &Client, now: MonoTime) -> bool {
+        matches!(
+            self.active(now),
+            Lease::Probing(Probe { binding: b, .. }) | Lease::Offered(b) | Lease::Bound(b)
+                if b.is(client)
+        )
+    }
+
+    /// Guard: the slot's reservation, if any, is `client`'s hardware address.
+    fn open_to(&self, client: &Client) -> bool {
+        self.reserved_for.is_none_or(|mac| mac == client.mac)
+    }
+
+    /// Guard: `client` may take over or extend the slot `holder` has: it is the
+    /// holder, or reclaims the slot reserved for its hardware address.
+    fn may_take(&self, holder: &Binding, client: &Client) -> bool {
+        self.open_to(client) && (holder.is(client) || self.is_reserved_owner(client))
+    }
+
+    /// Apply `event` at `now` atomically. Success returns the state reached; an
+    /// event with no transition from the current state, or whose guard fails,
+    /// is refused and changes nothing.
+    pub(super) fn on(&mut self, event: LeaseEvent<'_>, now: MonoTime) -> Option<Lease> {
+        use Lease::{Bound, Free, Offered, Probing, Quarantined};
+        // `LeaseEvent::Probe` is spelled out: `Probe` is what `Probing` holds.
+        use LeaseEvent::{Bind, Decline, Offer, ProbeFinished, Release, Restore, Supersede};
+
+        let current = self.active(now);
+        let bind = |client: &Client, lifetime| Binding {
+            client: *client,
+            lifetime,
+        };
+        let offer_hold = Lifetime::new(now, OFFER_HOLD);
+        self.lease = match (current, event) {
+            (Free, Offer(c)) if self.open_to(c) => Offered(bind(c, offer_hold)),
+            (Free, LeaseEvent::Probe { client: c, id }) if self.open_to(c) => Probing(Probe {
+                binding: bind(c, Lifetime::new(now, PROBE_HOLD)),
+                id,
+            }),
+            (Free, Bind(c, lifetime) | Restore(c, lifetime)) if self.open_to(c) => {
+                Bound(bind(c, lifetime))
+            }
+            (Offered(b) | Bound(b), Bind(c, lifetime)) if self.may_take(&b, c) => {
+                Bound(bind(c, lifetime))
+            }
+            // A held address needs no probe: it is offered again as it is.
+            (Offered(b) | Bound(b), Offer(c) | LeaseEvent::Probe { client: c, .. })
+                if self.may_take(&b, c) =>
+            {
+                current
+            }
+            // An outcome counts only for the probe it names.
+            (Probing(p), ProbeFinished { id, outcome }) if p.id == id => match outcome {
+                ProbeOutcome::NoConflict => Offered(bind(&p.binding.client, offer_hold)),
+                ProbeOutcome::Conflict => Quarantined(Lifetime::new(now, DECLINE_QUARANTINE)),
+                ProbeOutcome::Failed => Free,
+            },
+            (Offered(b) | Bound(b), Decline(c)) if b.is(c) => {
+                Quarantined(Lifetime::new(now, DECLINE_QUARANTINE))
+            }
+            (Probing(Probe { binding: b, .. }) | Offered(b) | Bound(b), Supersede(c))
+            | (Bound(b), Release(c))
+                if b.is(c) =>
+            {
+                Free
+            }
+            _ => return None,
+        };
+        Some(self.lease)
+    }
+}
+
+impl Assign {
+    /// The event that claims an address for `client`, naming the probe it
+    /// would start `id`.
+    fn event(self, client: &Client, id: ProbeId) -> LeaseEvent<'_> {
+        match self {
+            Self::Directly => LeaseEvent::Offer(client),
+            Self::AfterProbe => LeaseEvent::Probe { client, id },
+        }
+    }
+}
+
+impl<L> Pool<L> {
+    pub(super) fn ip_of(&self, index: usize) -> Ipv4Addr {
+        if let Some(i) = index.checked_sub(self.slots.len() - self.extra_reserved.len()) {
+            return self.extra_reserved[i];
+        }
+        let offset = u32::try_from(index).unwrap_or(0);
+        Ipv4Addr::from(self.start_u32.saturating_add(offset))
+    }
+
+    pub(super) fn index_of(&self, ip: Ipv4Addr) -> Option<usize> {
+        let v = u32::from(ip);
+        if (self.start_u32..=u32::from(self.cfg.pool_end.get())).contains(&v) {
+            return usize::try_from(v - self.start_u32).ok();
+        }
+        self.extra_reserved
+            .iter()
+            .position(|&addr| addr == ip)
+            .map(|i| self.slots.len() - self.extra_reserved.len() + i)
+    }
+
+    pub(super) fn reserved_ip_for_mac(&self, mac: [u8; 6]) -> Option<Ipv4Addr> {
+        self.cfg
+            .reservations
+            .iter()
+            .find_map(|&(m, ip)| (m == mac).then_some(ip.get()))
+    }
+
+    pub(super) fn find_client(&self, client: &Client, now: MonoTime) -> Option<usize> {
+        self.slots.iter().position(|s| s.claimed_by(client, now))
+    }
+
+    /// Claim slot `idx` for `client` as `assign` says. The state reached says
+    /// how to answer: probe a slot now held for probing, under a fresh ID;
+    /// offer one offered or bound. `None` if the transition is refused,
+    /// including for a slot already being probed (a repeated DISCOVER waits
+    /// for that probe).
+    fn claim_slot(
+        &mut self,
+        idx: usize,
+        client: &Client,
+        now: MonoTime,
+        assign: Assign,
+    ) -> Option<Allocation> {
+        let ip = self.ip_of(idx);
+        let id = self.next_probe;
+        Some(match self.slots[idx].on(assign.event(client, id), now)? {
+            Lease::Probing(_) => {
+                // A 64-bit probe ID cannot realistically wrap within one run.
+                self.next_probe = ProbeId(id.0.saturating_add(1));
+                Allocation::Probe(ip, id)
+            }
+            _ => Allocation::Offer(ip),
+        })
+    }
+
+    pub(super) fn allocate_offer(
+        &mut self,
+        client: &Client,
+        requested: Option<Ipv4Addr>,
+        now: MonoTime,
+        assign: Assign,
+    ) -> Option<Allocation> {
+        let mac = client.mac;
+        if let Some(ip) = self.reserved_ip_for_mac(mac) {
+            let idx = self.index_of(ip)?;
+            if self
+                .find_client(client, now)
+                .is_some_and(|other| other != idx)
+            {
+                return None;
+            }
+            return self.claim_slot(idx, client, now, assign);
+        }
+        if let Some(idx) = self.find_client(client, now) {
+            return self.claim_slot(idx, client, now, assign);
+        }
+        if let Some(req_ip) = requested
+            && let Some(idx) = self.index_of(req_ip)
+            && let Some(allocation) = self.claim_slot(idx, client, now, assign)
+        {
+            return Some(allocation);
+        }
+        // Next fit. In an exhausted pool each slot is examined once.
+        let n = self.slots.len();
+        for step in 0..n {
+            let idx = (self.next_free + step) % n;
+            if let Some(allocation) = self.claim_slot(idx, client, now, assign) {
+                self.next_free = (idx + 1) % n;
+                return Some(allocation);
+            }
+        }
+        None
+    }
+
+    pub(super) fn commit(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) -> bool {
+        let mac = client.mac;
+        if self
+            .reserved_ip_for_mac(mac)
+            .is_some_and(|reserved| reserved != ip)
+        {
+            return false;
+        }
+        let Some(idx) = self.index_of(ip) else {
+            return false;
+        };
+        let lifetime = Lifetime::new(now, self.cfg.lease_duration());
+        if self.slots[idx]
+            .on(LeaseEvent::Bind(client, lifetime), now)
+            .is_none()
+        {
+            return false;
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if i != idx {
+                slot.on(LeaseEvent::Supersede(client), now);
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub(super) fn release(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) {
+        let Some(idx) = self.index_of(ip) else { return };
+        self.dirty |= self.slots[idx]
+            .on(LeaseEvent::Release(client), now)
+            .is_some();
+    }
+
+    /// Quarantine a declined IP only if `client` currently holds a live `Offered`
+    /// or `Bound` slot for it (RFC 2131 Section 4.3.3). A host cannot quarantine
+    /// addresses it was never given, so it cannot drain the pool this way under
+    /// its own identity. Client identities are not authenticated, though: a
+    /// host that impersonates a client's identifier or hardware address can
+    /// still decline that client's lease.
+    pub(super) fn decline(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) -> bool {
+        let Some(idx) = self.index_of(ip) else {
+            return false;
+        };
+        let declined = self.slots[idx]
+            .on(LeaseEvent::Decline(client), now)
+            .is_some();
+        self.dirty |= declined;
+        declined
+    }
+}
