@@ -22,6 +22,16 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+#[cfg(not(all(
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+)))]
+compile_error!("dhcp4 is 64-bit only: build for x86_64, aarch64 or riscv64");
+
 pub mod arp;
 pub mod cli;
 pub mod client;
@@ -30,14 +40,7 @@ pub mod control;
 #[cfg(target_os = "linux")]
 pub mod dir;
 pub mod lease;
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "riscv64"
-    )
-))]
+#[cfg(target_os = "linux")]
 pub mod lockdown;
 pub mod netcfg;
 pub mod netlink;

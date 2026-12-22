@@ -225,8 +225,7 @@ to constrain the sockets for the lifetime of the process.
 | SOCK-08 | Nothing in its life needs more | sockets are provided once and kept; a lost `dhcp4net` stops it rather than reconnecting |
 
 The rules match the low 32 bits of each descriptor. A system call using
-another architecture's table stops the process. Activated packet sockets
-are supported on x86_64, aarch64 and riscv64.
+another architecture's table stops the process.
 
 The client writes Ethernet headers directly so its initial DHCP broadcasts
 can use 0.0.0.0 as the source before an address is assigned. The packet

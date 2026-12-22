@@ -58,10 +58,7 @@ pub(crate) fn boot_time() -> io::Result<std::time::Duration> {
 }
 
 /// `SO_BINDTOIFINDEX` (Linux 5.0), which `libc` does not define.
-#[cfg(not(any(target_arch = "sparc", target_arch = "sparc64")))]
 const SO_BINDTOIFINDEX: libc::c_int = 62;
-#[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
-const SO_BINDTOIFINDEX: libc::c_int = 0x0041;
 
 /// Bind `fd` to the network interface `ifindex` via `SO_BINDTOIFINDEX`.
 pub(crate) fn bind_to_ifindex(fd: BorrowedFd<'_>, ifindex: IfIndex) -> io::Result<()> {
