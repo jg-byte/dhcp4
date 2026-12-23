@@ -22,3 +22,18 @@ fn encodes_valid_rfc9463_dnr_and_rejects_bad_adn() {
     let opt = DnrOption::encode(1, &adn, &[Ipv4Addr::new(10, 0, 10, 1)], &[]).unwrap();
     assert_eq!(opt.as_bytes(), buf.as_slice());
 }
+
+#[test]
+fn labels_and_the_whole_option_stop_at_their_length_limits() {
+    const MAX_LABEL_LEN: usize = 63;
+    let addr = [Ipv4Addr::new(10, 0, 10, 1)];
+    let encode = |name: &str, svc_params: &[u8]| encode_dnr_option(1, name, &addr, svc_params);
+
+    assert!(encode(&"a".repeat(MAX_LABEL_LEN), &[]).is_some());
+    assert!(encode(&"a".repeat(MAX_LABEL_LEN + 1), &[]).is_none());
+
+    let room = MAX_TLV_LEN - encode("a", &[]).unwrap().len();
+    let params = [0; MAX_TLV_LEN];
+    assert_eq!(encode("a", &params[..room]).unwrap().len(), MAX_TLV_LEN);
+    assert!(encode("a", &params[..=room]).is_none());
+}

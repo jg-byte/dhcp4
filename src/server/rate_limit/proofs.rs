@@ -10,9 +10,9 @@ fn any_duration() -> Duration {
     Duration::new(kani::any(), kani::any_where(|n: &u32| *n < NANOS_PER_SEC))
 }
 
-/// From any start time, including the end of the clock, exactly `BURST`
-/// back-to-back packets conform, and the next conforms once one emission
-/// interval has passed.
+/// With a burst of two, from any start time including the end of the clock,
+/// exactly two back-to-back packets conform, and the next conforms once one
+/// emission interval has passed.
 #[kani::proof]
 fn gcra_enforces_burst() {
     const EMISSION: Duration = Duration::from_millis(15);
@@ -32,8 +32,8 @@ fn gcra_enforces_burst() {
     kani::cover!(t0 == Duration::MAX, "burst at the end of the clock");
 }
 
-/// No arithmetic overflow for any emission interval, burst, or arrival
-/// sequence, including arrivals at the end of the clock and out of order.
+/// No arithmetic overflow for any emission interval and burst over any three
+/// arrivals, including arrivals at the end of the clock and out of order.
 #[kani::proof]
 fn gcra_never_overflows() {
     let Some(mut g) = Gcra::new(any_duration(), kani::any()) else {
