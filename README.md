@@ -9,9 +9,8 @@
 DHCPv4 client and server for Linux, written in Rust.
 
 > [!IMPORTANT]
-> **Use at your own risk.** dhcp4 is pre-1.0 and has not been audited. No claims are
-> made about its security, correctness or completeness. Expect breaking changes
-> before 1.0.
+> **dhcp4 is pre-1.0 and has not had a security audit.** It may have bugs or missing
+> features, and breaking changes are expected before 1.0. Use it at your own risk.
 
 ## Programs
 
@@ -45,14 +44,16 @@ Capabilities each daemon needs. The rest are dropped before any packet is read.
 
 Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 
-## Build
+## Install
 
 - Linux 5.18 or later
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
-- [Rust 1.100.1 or later](Cargo.toml)
+
+Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
+or install from source with [Rust 1.100.1 or later](Cargo.toml):
 
 ```sh
-cargo build --release --locked
+cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
 ## Configuration

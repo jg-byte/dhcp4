@@ -112,12 +112,44 @@ fn rejects_sub_minute_wire_leases_instead_of_extending_them() {
     );
 }
 
+/// The server's T1 and T2 are used where they are in order, and replaced by the
+/// defaults, half and seven eighths of the lease, where they are not.
 #[test]
-fn validate_lease_ignores_out_of_range_mtu() {
+fn server_renewal_times_are_used_when_in_order() {
+    const LEASE: u32 = 3600;
+    const T1: u32 = 1800;
+    const T2: u32 = 3150;
+    for (hint_t1, hint_t2, t1, t2) in [
+        (Some(600), Some(1200), 600, 1200),
+        (Some(600), None, 600, T2),
+        (None, Some(2000), T1, 2000),
+        (Some(1200), Some(600), T1, T2),
+        (Some(0), Some(1200), T1, T2),
+        (Some(600), Some(LEASE), T1, T2),
+    ] {
+        let reply = Packet {
+            lease_time: Some(LEASE),
+            renewal_time: hint_t1,
+            rebinding_time: hint_t2,
+            ..reply()
+        };
+        let timers = validate_lease(&reply, reply.xid, reply.mac, None)
+            .unwrap()
+            .timers;
+        assert_eq!(
+            (timers.t1_secs(), timers.t2_secs()),
+            (t1, t2),
+            "T1 {hint_t1:?}, T2 {hint_t2:?}"
+        );
+    }
+}
+
+/// A valid reply that grants a lease.
+fn reply() -> Packet {
     use crate::wire::MessageType;
 
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
-    let base = Packet {
+    Packet {
         op: OP_BOOTREPLY,
         xid: 0x42,
         secs: 0,
@@ -139,14 +171,18 @@ fn validate_lease_ignores_out_of_range_mtu() {
         client_id: None,
         param_req_list: None,
         relay_agent_info: None,
-    };
+    }
+}
 
+#[test]
+fn validate_lease_ignores_out_of_range_mtu() {
+    let base = reply();
     for bad_mtu in [0, 500, 9001] {
         let pkt = Packet {
             mtu: Some(bad_mtu),
             ..base
         };
-        let lease = validate_lease(&pkt, 0x42, mac, None).unwrap();
+        let lease = validate_lease(&pkt, base.xid, base.mac, None).unwrap();
         assert_eq!(lease.mtu, None, "bad MTU {bad_mtu} should be ignored");
     }
 
@@ -154,6 +190,6 @@ fn validate_lease_ignores_out_of_range_mtu() {
         mtu: Some(1492),
         ..base
     };
-    let lease = validate_lease(&good, 0x42, mac, None).unwrap();
+    let lease = validate_lease(&good, base.xid, base.mac, None).unwrap();
     assert_eq!(lease.mtu, Mtu::new(1492));
 }

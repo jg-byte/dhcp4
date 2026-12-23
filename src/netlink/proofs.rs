@@ -19,7 +19,8 @@ fn off_subnet_compares_exactly_the_prefix_bits() {
     );
 }
 
-/// Walking any datagram of packed netlink messages stays in bounds.
+/// Walking any datagram of up to 40 bytes, room for one link message, never
+/// panics. Unit tests check the carrier state it reports.
 #[kani::proof]
 #[kani::unwind(4)]
 fn netlink_carrier_parser_never_panics() {

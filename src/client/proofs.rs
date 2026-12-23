@@ -15,6 +15,10 @@ fn dummy_lease() -> Lease {
     }
 }
 
+/// One tick at any time deconfigures an expired lease in every phase, moves
+/// `Bound` to `Renewing` at T1 and to `Rebinding` at T2, and returns `Requesting`
+/// and `Rebooting` to `Init` at their retry limits. Unit tests check the other
+/// retransmissions.
 #[kani::proof]
 fn on_tick_enforces_rfc2131_lease_expiry_and_retry_bounds() {
     let mut lease = dummy_lease();
@@ -109,6 +113,8 @@ fn on_tick_enforces_rfc2131_lease_expiry_and_retry_bounds() {
     }
 }
 
+/// Each phase of a lease wakes at its deadline, or earlier when a retransmission
+/// is due while renewing or rebinding, and at once when the deadline has passed.
 #[kani::proof]
 fn leased_timeout_respects_phase_deadline_and_pacing() {
     let mut lease = dummy_lease();
@@ -157,6 +163,8 @@ fn leased_timeout_respects_phase_deadline_and_pacing() {
     kani::cover!(elapsed == u64::from(timers.lease_secs()));
 }
 
+/// The pacer is due before the first transmission, then not until exactly the
+/// backoff has passed, for every time, attempt and jitter, without overflow.
 #[kani::proof]
 fn pacer_enforces_backoff_and_never_overflows() {
     let mut p = PacerState::new();

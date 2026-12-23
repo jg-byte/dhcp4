@@ -1,6 +1,6 @@
 # dhcp4 fuzz targets
 
-The [Kani harnesses](../docs/KANI.md) check bounded inputs. These libFuzzer
+The Kani harnesses (`src/**/proofs.rs`) check bounded inputs. These libFuzzer
 targets explore larger packets, pool layouts and event sequences.
 
 | Target | What it checks |

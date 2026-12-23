@@ -73,6 +73,20 @@ fn checksums_match_known_answers() {
     assert_eq!(unwrap_ipv4_udp(&expected, 68), Some(b"offer".as_slice()));
 }
 
+/// RFC 768: a computed checksum of zero is sent as all ones, because zero
+/// means that the sender computed none.
+#[test]
+fn a_zero_udp_checksum_is_sent_as_all_ones() {
+    let checksum_of = |payload: [u8; 2]| {
+        let frame =
+            wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67, &payload).unwrap();
+        [frame[IPV4_HEADER_LEN + 6], frame[IPV4_HEADER_LEN + 7]]
+    };
+    // Adding a message's own checksum to it makes the new checksum zero.
+    let payload = checksum_of([0, 0]);
+    assert_eq!(checksum_of(payload), [0xff, 0xff]);
+}
+
 #[test]
 fn wrap_unwrap_and_corrupted_checksum_rejection() {
     let payload = b"dhcp-test-payload";

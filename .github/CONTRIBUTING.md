@@ -4,9 +4,9 @@ Thank you for your interest in contributing to `dhcp4`.
 
 ## Contributor License Agreement
 
-All contributions require signing the [Contributor License Agreement](../docs/CLA.md)
-before they can be merged. This keeps the project available under
-[GPL-3.0-only](../LICENSE) as well as commercial licensing.
+To sign the [Contributor License Agreement](../docs/CLA.md), tick its box in your pull
+request. A maintainer checks this before merging. The agreement keeps the project
+available under [GPL-3.0-only](../LICENSE) as well as commercial licensing.
 
 ## Commits
 
@@ -29,6 +29,11 @@ When modifying wire parsing, state transitions, timers, or pool logic, also run:
 make kani
 make fuzz
 ```
+
+`make kani` needs Podman and runs one solver at a time to limit memory use. Set
+`CONTAINER_ENGINE=docker` to use Docker, `KANI_JOBS` to run more solvers and
+`KANI_MEMORY_LIMIT` to cap the container's memory. To run one proof, use
+`./scripts/kani.sh --harness NAME`. The comment on each proof states its limits.
 
 `make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/RFC-CONFORMANCE.md),
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
