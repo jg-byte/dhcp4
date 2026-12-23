@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// An accepted pool has its range in order, inside the subnet, without the network
+/// or broadcast address or the server's own. Covers ranges of up to five addresses
+/// and those more than one over `MAX_POOL_SIZE`, without a router, relays or
+/// reservations. Unit tests check those and the exact size limit.
 #[kani::proof]
 #[kani::unwind(8)]
 fn pool_new_validates_config_invariants() {

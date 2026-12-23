@@ -70,5 +70,5 @@ NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE.
 
 ## 6. How to Sign
 
-When opening a pull request, sign this Agreement via the repository's CLA check
-(or by commenting `I have read the CLA Document and I hereby sign the CLA`).
+Tick the Contributor License Agreement box in the description of your pull
+request.

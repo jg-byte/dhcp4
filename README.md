@@ -44,14 +44,16 @@ Capabilities each daemon needs. The rest are dropped before any packet is read.
 
 Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 
-## Build
+## Install
 
 - Linux 5.18 or later
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
-- [Rust 1.100.1 or later](Cargo.toml)
+
+Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
+or install from source with [Rust 1.100.1 or later](Cargo.toml):
 
 ```sh
-cargo build --release --locked
+cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
 ## Configuration

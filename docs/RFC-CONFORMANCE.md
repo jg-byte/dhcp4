@@ -46,7 +46,7 @@ proof or exhaustive test enforcing it, and what lies outside that check's scope.
 
 ## Proof Boundaries
 
-Kani harnesses check bounded symbolic models (see [KANI.md](KANI.md)); the following remain outside symbolic proof scope and are covered by integration tests, fuzzing ([fuzz/README.md](../fuzz/README.md)), or deployment policy:
+Kani harnesses check bounded symbolic models, with their limits stated on each harness; the following remain outside symbolic proof scope and are covered by integration tests, fuzzing ([fuzz/README.md](../fuzz/README.md)), or deployment policy:
 
 - **Unauthenticated DHCPv4 origin ([RFC 3118 §1.1](https://www.rfc-editor.org/rfc/rfc3118.html#section-1.1)):** XID, MAC, Option 61, and `server_id` correlate replies but do not cryptographically authenticate servers, clients, or relays.
 - When snapshot storage is configured, the [runner](../src/server/runner.rs) waits for a successful save before sending a binding ACK. [Restart tests](../src/server/runner/tests.rs) cover failed saves, quarantine, same-boot aging and address reuse. Across boots the server retains each saved remaining lifetime because the device may lack a trusted clock. Power-loss durability depends on the underlying filesystem.
