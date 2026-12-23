@@ -9,9 +9,8 @@
 DHCPv4 client and server for Linux, written in Rust.
 
 > [!IMPORTANT]
-> **Use at your own risk.** dhcp4 is pre-1.0 and has not been audited. No claims are
-> made about its security, correctness or completeness. Expect breaking changes
-> before 1.0.
+> **dhcp4 is pre-1.0 and has not had a security audit.** It may have bugs or missing
+> features, and breaking changes are expected before 1.0. Use it at your own risk.
 
 ## Programs
 
