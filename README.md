@@ -2,7 +2,7 @@
 
 [![CI on main](https://github.com/jg-byte/dhcp4/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/jg-byte/dhcp4/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
 [![Weekly full checks](https://img.shields.io/github/actions/workflow/status/jg-byte/dhcp4/full.yml?branch=main&event=schedule&label=full%20checks)](https://github.com/jg-byte/dhcp4/actions/workflows/full.yml?query=event%3Aschedule)
-[![Dependencies](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml?query=branch%3Amain)
+[![Dependency security (cargo-deny)](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/deny.yml?query=branch%3Amain)
 [![CodeQL](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/jg-byte/dhcp4)](https://github.com/jg-byte/dhcp4/releases/latest)
 
