@@ -2,6 +2,8 @@
 
 use super::*;
 
+/// `Option82::from_bytes` accepts exactly the well-formed sub-option lists of
+/// up to eight bytes, and keeps them verbatim.
 #[kani::proof]
 #[kani::unwind(10)]
 fn option82_suboptions_are_validated_and_echoed_verbatim() {

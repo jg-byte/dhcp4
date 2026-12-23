@@ -4,6 +4,10 @@
 
 use super::*;
 
+/// For every input: `mask_to_prefix` accepts exactly the contiguous masks of 8 to
+/// 32 bits; `compute_timers` rejects leases below the minimum, clamps those above
+/// the maximum and keeps the timers in order; and retry delays stay in range and
+/// round as documented. Unit tests check that the server's T1 and T2 are used.
 #[kani::proof]
 fn accepted_lease_is_valid_and_timers_ordered() {
     let mask = Ipv4Addr::from(kani::any::<[u8; 4]>());
@@ -59,6 +63,10 @@ fn accepted_lease_is_valid_and_timers_ordered() {
     kani::cover!(renew > MIN_RENEW_RETRY_SECS && remaining % 2 == 1);
 }
 
+/// Every lease `validate_lease` accepts comes from a `BOOTREPLY` with the expected
+/// transaction, hardware address and server, and has usable unicast addresses, a
+/// valid mask, ordered timers and an in-range MTU or none. This does not prove
+/// that every valid lease is accepted.
 #[kani::proof]
 fn validate_lease_enforces_all_invariants_end_to_end() {
     let expected_xid: u32 = kani::any();

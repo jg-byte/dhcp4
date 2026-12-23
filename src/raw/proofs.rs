@@ -22,7 +22,8 @@ fn symbolic_frame() -> (Vec<u8>, u16, [u8; PROOF_PAYLOAD_LEN]) {
 }
 
 /// Completeness: a frame from `wrap_ipv4_udp` unwraps to exactly its payload, and
-/// the same frame is rejected for any other destination port.
+/// the same frame is rejected for the next destination port. Unit tests check
+/// odd-length payloads and known checksums.
 #[kani::proof]
 #[kani::unwind(24)]
 fn wrap_then_unwrap_recovers_the_payload() {
@@ -31,8 +32,10 @@ fn wrap_then_unwrap_recovers_the_payload() {
     assert_eq!(unwrap_ipv4_udp(&frame, dst_port.wrapping_add(1)), None);
 }
 
-/// Verify framing independently of checksum arithmetic. All bytes, including
-/// the header lengths and the expected destination port, remain symbolic.
+/// For any packet of up to 36 bytes and any destination port, an accepted packet
+/// is unfragmented IPv4 and UDP to that port, and the header and segment returned
+/// lie where its length fields say. Checksums and the source port are not
+/// checked here.
 #[kani::proof]
 fn acceptance_implies_a_well_formed_frame() {
     let buf: [u8; 36] = kani::any();

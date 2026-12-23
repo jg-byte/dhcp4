@@ -4,6 +4,10 @@
 
 use super::*;
 
+/// For names of up to five bytes, one address and no service parameters, the
+/// encoder never panics, and accepted names give exact length fields, the
+/// priority, a null-terminated name and the address. Unit tests check the label
+/// and option length limits.
 #[kani::proof]
 #[kani::unwind(8)]
 fn dnr_encode_respects_rfc9463_lengths_and_never_panics() {
