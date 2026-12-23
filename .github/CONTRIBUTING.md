@@ -66,9 +66,14 @@ workflows themselves. So does every push to `main` that changes more than
 documentation. The run's summary page lists failed and skipped tests, and failures
 are marked on the changed files. Compiled dependencies are reused between runs.
 
+Pull requests that change the flake, `nix/`, the Rust version or the dependencies
+also run the [Nix build](workflows/nix.yml). Check it before merging: it is not
+part of the required status.
+
 [Full checks](workflows/full.yml) run every Monday, on manual runs and
 before releases. They add Nix, Kani and fuzz target compilation. Container jobs require
-rootless Podman. Only `main` caches the Nix store and verifier image.
+rootless Podman. Only `main` saves the Nix store and verifier image; the
+Nix build of a pull request starts from the store that `main` saved.
 
 [Dependency checks](workflows/deny.yml) run daily and on dependency changes.
 In public repositories, [CodeQL](workflows/codeql.yml) scans Rust and GitHub
@@ -90,7 +95,7 @@ files in a pull request. Refresh the separate fuzz lockfile with
 `cargo check --manifest-path fuzz/Cargo.toml --bins` and include
 `fuzz/Cargo.lock` too. Leave the version unchanged for ordinary changes.
 
-After the merge, a maintainer runs the GitHub Release workflow on `main` from
+After the merge, a maintainer runs the Release workflow on `main` from
 the Actions menu or with `gh workflow run release.yml --ref main`. The workflow
 runs the full CI suite on that commit before tagging it as `vX.Y.Z`. It can
 reuse a matching tag and never moves an existing tag.

@@ -87,7 +87,7 @@
           packages.dhcp4 = package;
           packages.static = staticPackage;
 
-          checks.default = package;
+          # CI builds and tests the glibc build with Cargo; check only what releases ship.
           checks.static = staticPackage;
 
           devShells.miri = pkgs.mkShell {

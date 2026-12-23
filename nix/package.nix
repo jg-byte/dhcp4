@@ -49,12 +49,9 @@ let
     };
   };
 
-  # Native builds exercise the non-privileged test suites.
-  # Cross builds keep the existing library-only check where executable.
+  # The test suites that need no privileges, run on the build that ships.
   testFlags = [
     "--lib"
-  ]
-  ++ lib.optionals (stdenv.buildPlatform == stdenv.hostPlatform) [
     "--test"
     "config"
     "--test"
@@ -80,7 +77,13 @@ else
   craneLib.buildPackage (
     common
     // {
-      cargoArtifacts = craneLib.buildDepsOnly common;
+      cargoArtifacts = craneLib.buildDepsOnly (
+        common
+        // {
+          # Skip the default `cargo check`: the package build does not use its output.
+          buildPhaseCargoCommand = "cargoWithProfile build --locked";
+        }
+      );
       cargoTestExtraArgs = lib.escapeShellArgs testFlags;
     }
   )

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Emit a GitHub Actions tag output only when the package version increases."""
+"""Reject a package version that is not MAJOR.MINOR.PATCH or is lower than the base's."""
 
 import re
 import sys
@@ -19,5 +19,3 @@ previous = version(sys.argv[1])
 current = version("Cargo.toml")
 if current < previous:
     raise SystemExit("Package version cannot decrease")
-if current > previous:
-    print("tag=v" + ".".join(map(str, current)))
