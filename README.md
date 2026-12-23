@@ -49,19 +49,11 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 - Linux 5.18 or later
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 
-Download the programs you need for your architecture from the
-[latest release](https://github.com/jg-byte/dhcp4/releases/latest), then verify
-and install each one. For `dhcp4d` on x86-64:
+Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
+or install from source with [Rust 1.100.1 or later](Cargo.toml):
 
 ```sh
-gh attestation verify dhcp4d-x86_64-linux --repo jg-byte/dhcp4
-sudo install -m 755 dhcp4d-x86_64-linux /usr/local/bin/dhcp4d
-```
-
-Or build from source with [Rust 1.100.1 or later](Cargo.toml):
-
-```sh
-cargo build --release --locked
+cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
 ## Configuration
