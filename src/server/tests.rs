@@ -844,6 +844,34 @@ fn relays_are_admitted_only_as_listed() {
     assert!(!none.admits_relay(from(source, 67), gateway, 1));
 }
 
+/// A pool may hold `MAX_POOL_SIZE` addresses and no more, counting reservations
+/// outside its range.
+#[test]
+fn pool_size_stops_at_its_limit() {
+    let start = uip(10, 0, 1, 0);
+    let reserved = ([2, 0, 0, 0, 0, 1], uip(10, 0, 0, 2));
+    let with = |size: usize, reservations| {
+        let last = u32::from(start.get()) + u32::try_from(size).unwrap() - 1;
+        Pool::try_new(PoolConfig {
+            server_id: uip(10, 0, 0, 1),
+            subnet_mask: PrefixLen::new(16).unwrap(),
+            pool_start: start,
+            pool_end: UnicastIpv4::new(last.into()).unwrap(),
+            relays: vec![],
+            reservations,
+            ..test_pool().config().clone()
+        })
+        .map(|pool| pool.slots.len())
+    };
+    assert_eq!(with(MAX_POOL_SIZE, vec![]), Ok(MAX_POOL_SIZE));
+    assert_eq!(with(MAX_POOL_SIZE + 1, vec![]), Err(PoolError::Capacity));
+    assert_eq!(with(MAX_POOL_SIZE - 1, vec![reserved]), Ok(MAX_POOL_SIZE));
+    assert_eq!(
+        with(MAX_POOL_SIZE, vec![reserved]),
+        Err(PoolError::Capacity)
+    );
+}
+
 /// A relay's gateway must be a host of the pool's network other than the
 /// server, listed once, and the hop limit within RFC 1542's.
 #[test]
