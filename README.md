@@ -26,7 +26,10 @@ The crate also provides a [Rust library](src/lib.rs).
 
 ## Privileges
 
-Capabilities each daemon needs. The rest are dropped before any packet is read.
+Capabilities each daemon needs when it opens its own sockets. It is designed to drop
+the rest before reading any packet. With
+[sockets passed in](docs/DEPLOYMENT.md#socket-activation), `dhcp4d` and `dhcp4arp`
+need no capabilities and do not drop any they are given.
 
 | Daemon | To start | While running |
 | --- | --- | --- |
