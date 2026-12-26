@@ -102,7 +102,7 @@ impl Helper {
                 if let Some(probe) = self.probes.answer(token, now) {
                     fail(&mut self.stats, lanes, probe, now);
                 }
-                eprintln!("dhcp4d: ARP helper channel full, probe of {address} failed");
+                eprintln!("dhcp4d: {iface}: ARP helper channel full, probe failed");
             }
             Err(e) => self.lost(&e.to_string(), lanes, now),
         }

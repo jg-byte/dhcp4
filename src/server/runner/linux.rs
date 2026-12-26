@@ -46,7 +46,7 @@ fn send(
         Ok(_) => stats.dhcp_replies += 1,
         Err(e) => {
             stats.dhcp_send_failed += 1;
-            eprintln!("dhcp4d: {iface}: send_to({dst}): {e}");
+            eprintln!("dhcp4d: {iface}: sending DHCP reply: {e}");
         }
     }
 }

@@ -433,3 +433,34 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
     );
     assert_eq!(leases(answer(&request, &lanes, &reader, at(700))).items, []);
 }
+
+#[test]
+fn displaced_clients_are_private_even_before_their_lease_expires() {
+    let mut lanes = lanes();
+    let old = [2, 0, 0, 0, 0, 7];
+    let id = ClientId::from_bytes(&[1, 2, 3, 4]).unwrap();
+    assert_eq!(
+        lanes[0].pools[0].load_leases("02:00:00:00:00:07 10.0.0.10 300 01020304\n", at(0)),
+        1
+    );
+    let request = Request::Inventory { cursor: 0 };
+    let mut monitor = ctx(false);
+    monitor.access = super::Access::Inventory;
+    for role in [monitor, ctx(true)] {
+        let page = leases(answer(&request, &lanes, &role, at(1)));
+        assert_eq!(page.items.len(), 1);
+        let row = page.items[0];
+        assert_eq!(row.state, AddressState::Quarantined);
+        assert_eq!(
+            (row.mac, row.client_id, row.reserved_for),
+            (None, None, None)
+        );
+        assert_eq!(leases(answer(&request, &lanes, &role, at(300))).items, []);
+    }
+    for q in [Query::Hardware(old), Query::Client(id)] {
+        assert_eq!(
+            leases(answer(&Request::Lease(q), &lanes, &ctx(true), at(1))).items,
+            []
+        );
+    }
+}
