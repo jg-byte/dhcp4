@@ -27,11 +27,10 @@ idle networks and limits on inventory access.
 
 ### Changing reservations or lease duration
 
-With `leaseDir` enabled, a restart preserves the time already granted for
-addresses the server still manages. If a reservation moves a device or gives
-its address to another device, `dhcp4ctl` shows the displaced address as
-`quarantined` until the original client releases it or the lease expires.
-A device can acquire its new address while its old one is quarantined.
+With `leaseDir` enabled, a restart preserves unexpired leases on each
+served subnet. If a new reservation displaces a lease on a managed address,
+`dhcp4ctl` shows it as `quarantined` until the original client releases it
+or the lease expires. The client can acquire its new address in the meantime.
 
 Shortening the lease duration changes what the server advertises on new
 leases and renewals. The server keeps the previous expiry as a minimum for

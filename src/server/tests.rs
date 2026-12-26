@@ -704,11 +704,14 @@ fn restore_matches_its_specification_in_every_state() {
                         "restore {client:?} {ip} {saved:?} from {before:?} at {now:?}"
                     );
                     let mut pool = start.clone();
+                    let claim = persistence::Claim::new(Some(client), saved, now);
+                    let withdrawn = named == SLOTS && !saved.is_zero();
                     assert_eq!(
-                        pool.restore_lease(client, ip, saved, now),
-                        allowed,
+                        pool.restore_claim(ip, claim, now),
+                        allowed || withdrawn,
                         "{context}"
                     );
+                    assert_eq!(pool.withdrawn.contains_key(&ip), withdrawn, "{context}");
                     let mut expected = before;
                     if allowed {
                         let binding = Binding {

@@ -34,6 +34,7 @@ mod spec;
 mod store;
 pub(crate) use spec::PoolSpec;
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::RangeInclusive;
@@ -378,6 +379,8 @@ pub struct Pool<L = LocalRateLimiter> {
     ntp_wire: Vec<Ipv4Addr>,
     start_u32: u32,
     extra_reserved: Vec<Ipv4Addr>,
+    // Saved claims outside the current layout. Never candidates for allocation.
+    withdrawn: BTreeMap<Ipv4Addr, persistence::Claim>,
     slots: Vec<Slot>,
     next_free: usize,
     limiter: L,
@@ -395,6 +398,7 @@ impl<L: Clone> Clone for Pool<L> {
             ntp_wire: self.ntp_wire.clone(),
             start_u32: self.start_u32,
             extra_reserved: self.extra_reserved.clone(),
+            withdrawn: self.withdrawn.clone(),
             slots: self.slots.clone(),
             next_free: self.next_free,
             limiter: self.limiter.clone(),
@@ -645,6 +649,7 @@ impl<L: RateLimiter> Pool<L> {
             ntp_wire,
             start_u32: start,
             extra_reserved,
+            withdrawn: BTreeMap::new(),
             slots,
             next_free: 0,
             limiter,
@@ -704,10 +709,14 @@ impl<L> Pool<L> {
     /// 4. A reserved slot is only ever held by its owner MAC, and a MAC with a
     ///    reservation only ever holds its reserved IP.
     /// 5. No two live bindings share a client key.
+    /// 6. Withdrawn addresses have no allocatable slot.
     #[must_use]
     pub fn invariant_holds(&self, now: MonoTime) -> bool {
         let slot_count = self.slots.len();
-        if self.next_free >= slot_count || slot_count > MAX_POOL_SIZE {
+        if self.next_free >= slot_count
+            || slot_count > MAX_POOL_SIZE
+            || self.withdrawn.keys().any(|&ip| self.index_of(ip).is_some())
+        {
             return false;
         }
 

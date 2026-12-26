@@ -268,10 +268,18 @@ impl<L> Pool<L> {
     }
 
     pub(super) fn release(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) {
-        let Some(idx) = self.index_of(ip) else { return };
-        self.dirty |= self.slots[idx]
-            .on(LeaseEvent::Release(client), now)
-            .is_some();
+        if let Some(idx) = self.index_of(ip) {
+            self.dirty |= self.slots[idx]
+                .on(LeaseEvent::Release(client), now)
+                .is_some();
+        } else if self
+            .withdrawn
+            .get(&ip)
+            .is_some_and(|claim| claim.held_by(client, now))
+        {
+            self.withdrawn.remove(&ip);
+            self.dirty = true;
+        }
     }
 
     /// Quarantine a declined IP only if `client` currently holds a live `Offered`

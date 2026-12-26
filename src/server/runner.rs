@@ -71,22 +71,31 @@ impl<L> Lane<L> {
     /// Drop expired slot contents and cache the next expiry. Recompute only
     /// when the table changes, never by scanning the slots on every poll.
     fn prune(&mut self, now: MonoTime) {
-        self.expiry = None;
-        for slot in self.pools.iter_mut().flat_map(|pool| &mut pool.slots) {
-            let lifetime = match &slot.lease {
-                Lease::Bound(b) | Lease::Retired(b) => b.lifetime,
-                Lease::Quarantined(lifetime) => *lifetime,
-                _ => continue,
-            };
-            if lifetime.passed(now) {
-                slot.lease = Lease::Free;
-            } else if self
-                .expiry
-                .is_none_or(|first| lifetime.remaining(now) < first.remaining(now))
-            {
-                self.expiry = Some(lifetime);
-            }
-        }
+        let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
+        let managed = slots
+            .filter_map(|slot| {
+                let expiry = match &slot.lease {
+                    Lease::Bound(b) | Lease::Retired(b) => b.lifetime,
+                    Lease::Quarantined(lifetime) => *lifetime,
+                    _ => return None,
+                };
+                if expiry.passed(now) {
+                    slot.lease = Lease::Free;
+                    None
+                } else {
+                    Some(expiry)
+                }
+            })
+            .min_by_key(|expiry| expiry.remaining(now));
+        let withdrawn = self.pools.iter_mut().flat_map(|pool| {
+            pool.withdrawn
+                .retain(|_, claim| !claim.lifetime.passed(now));
+            pool.withdrawn.values().map(|claim| claim.lifetime)
+        });
+        self.expiry = managed
+            .into_iter()
+            .chain(withdrawn)
+            .min_by_key(|expiry| expiry.remaining(now));
     }
 
     /// A failed save takes precedence over an already expired deadline.

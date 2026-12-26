@@ -1013,3 +1013,67 @@ fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
     assert_eq!(lane.maintenance_in(secs(10)), None);
     assert_eq!((lane.saves, lane.saves_failed), (1, 1));
 }
+
+#[test]
+fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
+    let (iface, cfg) = parse_pool_spec(
+        "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
+    )
+    .unwrap();
+    let mut store = MemoryStore::default();
+    let saved = "02:00:00:00:00:01 192.0.2.201 90 010203\ndeclined 192.0.2.202 120\n";
+    store.save(&iface, saved).unwrap();
+    store.now = Duration::from_secs(30);
+    let mut lane = Lane::new(iface, vec![Pool::new(cfg.clone()).unwrap()]);
+    lane.restore(&mut store).unwrap();
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
+    let mut buf = String::new();
+    store.fail = true;
+    assert!(!lane.snapshot(secs(60), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, saved);
+    store.now = Duration::from_secs(95);
+    store.fail = false;
+    assert!(lane.snapshot(secs(65), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, "declined 192.0.2.202 25\n");
+    let mut restarted = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
+    restarted.restore(&mut store).unwrap();
+    assert_eq!(
+        restarted.maintenance_in(secs(24)),
+        Some(Duration::from_secs(1))
+    );
+    assert!(restarted.snapshot(secs(25), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, "");
+}
+
+#[test]
+fn withdrawn_lease_accepts_only_the_original_client_key_for_release() {
+    use crate::server::Client;
+    use crate::wire::ClientId;
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
+    )
+    .unwrap();
+    let mut pool = Pool::new(cfg).unwrap();
+    let saved = concat!(
+        "02:00:00:00:00:01 192.0.2.201 90 010203\n",
+        "declined 192.0.2.201 12\n",
+        "declined 192.0.3.201 12\n",
+        "declined 192.0.2.255 12\n",
+    );
+    assert_eq!(pool.load_leases(saved, secs(0)), 1);
+    let ip = Ipv4Addr::new(192, 0, 2, 201);
+    let mac = [2, 0, 0, 0, 0, 1];
+    pool.release(&mac.into(), ip, secs(1));
+    assert!(!pool.take_dirty());
+    assert_eq!(
+        pool.dump_leases(secs(1)),
+        "02:00:00:00:00:01 192.0.2.201 89 010203\n"
+    );
+    let original = Client {
+        mac,
+        id: ClientId::from_bytes(&[1, 2, 3]),
+    };
+    pool.release(&original, ip, secs(2));
+    assert!(pool.take_dirty());
+    assert_eq!(pool.dump_leases(secs(2)), "");
+}
