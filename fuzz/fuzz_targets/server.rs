@@ -4,7 +4,7 @@
 //! configurations (1..=16 slots, reservations inside and outside the range,
 //! relay on/off, every optional server option) driven by long sequences of
 //! wire packets - structured client requests and raw bytes - through
-//! `decode -> Pool::handle -> encode_reply`, with time advancing.
+//! `decode -> Pool::handle -> encode_reply`, with time advancing and live reservation changes.
 //!
 //! Complements Kani's `pool_invariant_is_inductive_over_all_transitions`,
 //! which is exhaustive but over two fixed 2-slot layouts.
@@ -88,6 +88,7 @@ enum Event {
     Advance(u32),
     Request(Req),
     Raw(Vec<u8>),
+    Reload(Vec<(u8, u8)>),
 }
 
 #[derive(Debug, Arbitrary)]
@@ -233,6 +234,17 @@ fuzz_target!(|input: Input| {
                 w
             }
             Event::Raw(bytes) => bytes.clone(),
+            Event::Reload(entries) => {
+                let prior = pool.config().clone();
+                let saved = pool.dump_leases(now);
+                let changes = entries.iter().take(4).map(|&(m, o)| (mac(m), uip(local(o)))).collect();
+                if pool.replace_reservations(changes, now).is_err() {
+                    assert_eq!(pool.config(), &prior);
+                    assert_eq!(pool.dump_leases(now), saved);
+                }
+                assert!(pool.invariant_holds(now));
+                continue;
+            }
         };
         let Ok(pkt) = decode(&wire) else {
             continue;
@@ -282,7 +294,7 @@ fuzz_target!(|input: Input| {
 
     // Persistence round trip.
     let dumped = pool.dump_leases(now);
-    let mut fresh = Pool::new(cfg).unwrap();
+    let mut fresh = Pool::new(pool.config().clone()).unwrap();
     let loaded = fresh.load_leases(&dumped, now);
     assert_eq!(
         loaded,
