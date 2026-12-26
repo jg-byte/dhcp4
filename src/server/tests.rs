@@ -234,7 +234,11 @@ fn lease_events_preserve_deadlines_and_reject_illegal_transitions() {
         Offer(owner),
         probe(owner, probe_id(0)),
         Bind(owner, lifetime),
-        Restore(owner, Lifetime::new(secs(end), Duration::from_secs(1))),
+        Restore {
+            client: owner,
+            lifetime: Lifetime::new(secs(end), Duration::from_secs(1)),
+            eligible: true,
+        },
         finished(probe_id(0), ProbeOutcome::NoConflict),
         finished(probe_id(0), ProbeOutcome::Conflict),
         finished(probe_id(0), ProbeOutcome::Failed),
@@ -527,6 +531,11 @@ fn probing_for(lease: &Lease, client: &Client, now: MonoTime) -> bool {
     )
 }
 
+/// A live quarantine or displaced binding prevents all new claims.
+fn withheld(lease: &Lease, now: MonoTime) -> bool {
+    matches!(lease, Lease::Retired(Binding { lifetime, .. }) | Lease::Quarantined(lifetime) if !lifetime.passed(now))
+}
+
 /// The pool's invariant: only the owner holds the reserved slot (`.10`), the
 /// owner holds no other, and no client holds two.
 fn slots_valid(leases: &[Lease; SLOTS], now: MonoTime) -> bool {
@@ -552,8 +561,8 @@ impl RateLimiter for NoAdmission {
 
 /// Every valid state of a pool with the reserved `.10` and dynamic `.11` and
 /// `.12`, from each slot the next-fit scan may start at, early on and at the
-/// end of the clock. A slot's lease is free, probing, offered, bound or quarantined; a
-/// binding belongs to the owner or one of three other clients; the time
+/// end of the clock. A slot can be free, probing, offered, bound, retired or
+/// quarantined. A binding belongs to the owner or one of three other clients; the time
 /// elapsed since it started is just short of, equal to, or just past its
 /// length. The pool compares clients only for equality and elapsed time only
 /// against a lifetime's length, so these classes cover every state.
@@ -582,6 +591,7 @@ fn every_pool_state(mut check: impl FnMut(&Pool<NoAdmission>, MonoTime)) {
                     }),
                     Lease::Offered(binding),
                     Lease::Bound(binding),
+                    Lease::Retired(binding),
                 ]);
             }
         }
@@ -630,7 +640,7 @@ fn release_and_decline_match_their_specification_in_every_state() {
                 let mut pool = start.clone();
                 pool.release(client, ip, now);
                 let mut released = before;
-                if let Some(Lease::Bound(b)) = before.get(named)
+                if let Some(Lease::Bound(b) | Lease::Retired(b)) = before.get(named)
                     && !b.lifetime.passed(now)
                     && b.client == *client
                 {
@@ -666,9 +676,8 @@ fn release_and_decline_match_their_specification_in_every_state() {
 }
 
 /// Restoring a saved lease from every pool state against its specification:
-/// accepted only for a free pool address not reserved for another client,
-/// from a client holding no address whose own reservation, if any, is that
-/// address; bound for the saved time capped at the lease length.
+/// every unexpired grant for a free address protects it for the saved
+/// time, capped at the server maximum. Only eligible clients may renew.
 #[test]
 #[cfg_attr(miri, ignore = "exhaustive enumeration is slow under Miri")]
 fn restore_matches_its_specification_in_every_state() {
@@ -679,6 +688,7 @@ fn restore_matches_its_specification_in_every_state() {
         let before = leases(start);
         let lease = start.config().lease_duration();
         let tick = Duration::from_nanos(1);
+        let limit = Duration::from_secs(u64::from(MAX_LEASE_SECS));
         let saved_times = [Duration::ZERO, tick, lease, lease + tick, Duration::MAX];
         for client in &four_clients() {
             let owner = client.mac == OWNER;
@@ -686,25 +696,33 @@ fn restore_matches_its_specification_in_every_state() {
             for (named, &ip) in NAMED_IPS.iter().enumerate() {
                 let free = named < SLOTS
                     && live_holder(&before[named], now).is_none()
-                    && !matches!(before[named], Lease::Quarantined(u) if !u.passed(now));
-                let allowed = free && (named == 0) == owner && !holds_one;
+                    && !withheld(&before[named], now);
+                let eligible = (named == 0) == owner && !holds_one;
                 for saved in saved_times {
-                    let allowed = allowed && !saved.is_zero();
+                    let allowed = free && !saved.is_zero();
                     let context = format_args!(
                         "restore {client:?} {ip} {saved:?} from {before:?} at {now:?}"
                     );
                     let mut pool = start.clone();
+                    let claim = persistence::Claim::new(Some(client), saved, now);
+                    let withdrawn = named == SLOTS && !saved.is_zero();
                     assert_eq!(
-                        pool.restore_lease(client, ip, saved, now),
-                        allowed,
+                        pool.restore_claim(ip, claim, now),
+                        allowed || withdrawn,
                         "{context}"
                     );
+                    assert_eq!(pool.withdrawn.contains_key(&ip), withdrawn, "{context}");
                     let mut expected = before;
                     if allowed {
-                        expected[named] = Lease::Bound(Binding {
+                        let binding = Binding {
                             client: *client,
-                            lifetime: Lifetime::new(now, saved.min(lease)),
-                        });
+                            lifetime: Lifetime::new(now, saved.min(limit)),
+                        };
+                        expected[named] = if eligible {
+                            Lease::Bound(binding)
+                        } else {
+                            Lease::Retired(binding)
+                        };
                     }
                     assert_eq!(leases(&pool), expected, "{context}");
                 }
@@ -978,7 +996,7 @@ fn offer_and_commit_match_their_specification_in_every_state() {
             // for someone else.
             let usable = |i: usize| {
                 live_holder(&before[i], now).is_none()
-                    && !matches!(before[i], Lease::Quarantined(u) if !u.passed(now))
+                    && !withheld(&before[i], now)
                     && (i == 0) == owner
             };
 
@@ -1344,7 +1362,7 @@ fn inform_returns_configuration_without_allocating_or_extending_a_lease() {
 }
 
 #[test]
-fn dump_and_load_leases_preserves_valid_and_rejects_expired_or_reserved() {
+fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
     let pinned_mac = [2, 0, 0, 0, 0, 0xaa];
     let pinned_ip = uip(10, 0, 10, 10);
     let cfg = PoolConfig {
@@ -1369,12 +1387,20 @@ fn dump_and_load_leases_preserves_valid_and_rejects_expired_or_reserved() {
     let dump = pool.dump_leases(secs(100));
 
     let mut restored = Pool::new(cfg).unwrap();
-    // Mix valid dump with zero-TTL, corrupt, and reservation-stealing lines.
+    // Mix a valid dump with expired, corrupt and displaced leases.
     let mixed = format!(
         "{dump}02:00:00:00:00:02 10.0.10.12 0\n02:00:00:00:00:03 10.0.10.10 9999\ngarbage line\n"
     );
-    assert_eq!(restored.load_leases(&mixed, secs(0)), 1);
-    assert_eq!(restored.dump_leases(secs(0)), dump);
+    assert_eq!(restored.load_leases(&mixed, secs(0)), 2);
+    assert_eq!(
+        restored.dump_leases(secs(0)),
+        format!("{dump}02:00:00:00:00:03 10.0.10.10 9999\n")
+    );
+    assert!(
+        restored
+            .allocate_offer(&pinned_mac.into(), None, secs(9998), Assign::Directly)
+            .is_none()
+    );
     let mut aged = Pool::new(pool.cfg.clone()).unwrap();
     assert_eq!(
         aged.load_leases_aged(&dump, secs(0), Duration::from_secs(10)),

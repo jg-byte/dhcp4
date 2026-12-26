@@ -28,8 +28,8 @@ pub struct SavedLeases {
 ///
 /// The server saves a table before it acknowledges a lease that changed it,
 /// so [`save`](Self::save) must return only once the table is durable. The
-/// default, [`FileLeaseStore`], keeps one file per interface; another
-/// implementation can keep the tables elsewhere, such as in a key-value store.
+/// default Linux store keeps one file per interface. Other implementations
+/// can keep the tables elsewhere, such as in a key-value store.
 pub trait LeaseStore {
     /// The table last saved for `iface`, or `None` if none was saved.
     ///
