@@ -189,7 +189,7 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 let probing = helper.as_ref().map_or(Probing::Off, Helper::probing);
                 let stats = self.stats + helper.as_ref().map_or_default(|h| h.stats);
                 manager.service(
-                    &self.lanes,
+                    &mut self.lanes,
                     ready,
                     self.start.elapsed(),
                     probing,

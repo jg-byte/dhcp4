@@ -84,6 +84,9 @@ pub enum ConfigError {
     /// `arpHelper` is set without `arpProbe`.
     #[error("arpHelper requires arpProbe to be enabled")]
     ArpHelperDisabled,
+    /// Changing reservations requires the management socket.
+    #[error("allowReservationReload requires control")]
+    ReloadNeedsControl,
     /// `inventoryUid` is root or another service's user, or `control` is off.
     #[error("inventoryUid requires control and a dedicated non-root UID")]
     InventoryUid,
@@ -275,6 +278,8 @@ struct ServerFile {
     arp_helper: Option<ArpHelper>,
     #[serde(default)]
     control: bool,
+    #[serde(default)]
+    allow_reservation_reload: bool,
     inventory_uid: Option<u32>,
 }
 
@@ -285,6 +290,7 @@ pub struct ServerOptions<L = LocalRateLimiter> {
     pub(crate) arp_probe: bool,
     pub(crate) arp_helper: Option<ArpHelper>,
     pub(crate) control: bool,
+    allow_reservation_reload: bool,
     inventory_uid: Option<u32>,
 }
 
@@ -295,6 +301,7 @@ pub struct ServerOptions<L = LocalRateLimiter> {
 pub(crate) struct Features {
     pub arp_probe: bool,
     pub control: bool,
+    pub allow_reservation_reload: bool,
     pub inventory_uid: Option<u32>,
 }
 
@@ -330,7 +337,8 @@ impl ServerOptions {
         }
         let mut config = Self::new(pools, file.lease_dir)?
             .with_arp_probe(file.arp_probe)
-            .with_control(file.control);
+            .with_control(file.control)
+            .with_reservation_reload(file.allow_reservation_reload)?;
         config.inventory_uid = file.inventory_uid;
         config.with_arp_channel(file.arp_helper)
     }
@@ -376,6 +384,7 @@ impl<L: RateLimiter> ServerOptions<L> {
             arp_probe: false,
             arp_helper: None,
             control: false,
+            allow_reservation_reload: false,
             inventory_uid: None,
         })
     }
@@ -439,8 +448,19 @@ impl<L> ServerOptions<L> {
         self.control = control;
         if !control {
             self.inventory_uid = None;
+            self.allow_reservation_reload = false;
         }
         self
+    }
+
+    /// Permit root and the server UID to replace reservations at runtime.
+    /// Requires control to be enabled first.
+    pub fn with_reservation_reload(mut self, allow: bool) -> Result<Self, ConfigError> {
+        if allow && !self.control {
+            return Err(ConfigError::ReloadNeedsControl);
+        }
+        self.allow_reservation_reload = allow;
+        Ok(self)
     }
 
     /// Whether the server answers `dhcp4ctl`.
@@ -454,6 +474,7 @@ impl<L> ServerOptions<L> {
         Features {
             arp_probe: self.arp_probe,
             control: self.control,
+            allow_reservation_reload: self.allow_reservation_reload,
             inventory_uid: self.inventory_uid,
         }
     }

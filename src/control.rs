@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The management protocol between `dhcp4d` and `dhcp4ctl`: read-only
-//! queries of the server's state, over the inherited `control` listener.
+//! The management protocol between `dhcp4d` and `dhcp4ctl`.
+//!
+//! Reservation reloads use a two-byte header, [2, 1], followed by the
+//! reservation JSON document. The reply is JSON. The read-only version 1
+//! format below is unchanged.
 //!
 //! Each request and each response is one `SOCK_SEQPACKET` message, so the
 //! kernel keeps their boundaries. Requests have one fixed layout; responses a
@@ -925,7 +928,60 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{query, run};
 
-mod json;
+pub(crate) mod json;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const RELOAD: [u8; 2] = [2, 1];
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const MAX_RELOAD_LEN: usize = 192 * 1024;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const RELOAD_POOLS: std::ops::RangeInclusive<usize> = 1..=32;
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PoolTarget {
+    #[serde(serialize_with = "json::display")]
+    pub interface: IfaceName,
+    #[serde(serialize_with = "json::display")]
+    pub server: crate::lease::UnicastIpv4,
+}
+
+/// A refusal includes pool details only after the caller passes authorization.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(
+    tag = "error",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ReloadError {
+    Forbidden,
+    InvalidLength,
+    Malformed,
+    PoolCount,
+    UnknownPool(PoolTarget),
+    DuplicatePool(PoolTarget),
+    InvalidMac(PoolTarget),
+    InvalidPool(PoolTarget),
+    RequiresRestart(PoolTarget),
+    DuplicateReservation {
+        #[serde(flatten)]
+        pool: PoolTarget,
+        address: Ipv4Addr,
+    },
+    InvalidAddress {
+        #[serde(flatten)]
+        pool: PoolTarget,
+        address: Ipv4Addr,
+    },
+    Conflict {
+        #[serde(flatten)]
+        pool: PoolTarget,
+        address: Ipv4Addr,
+        state: AddressState,
+        remaining_seconds: u64,
+    },
+}
 pub use json::to_json;
 
 #[cfg(test)]

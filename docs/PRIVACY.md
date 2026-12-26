@@ -11,7 +11,7 @@ A client name can identify a person. A stable client ID can link sessions
 even when a device changes its MAC address. See [RFC 7819](https://www.rfc-editor.org/rfc/rfc7819.html)
 and [RFC 7844](https://www.rfc-editor.org/rfc/rfc7844.html).
 
-## Lease safeguards in 0.2.2
+## Lease safeguards in 0.3.0
 
 - **Keep only current lease obligations.** The server saves the IP, MAC,
   remaining lifetime and optional client ID in a private file per interface
@@ -38,3 +38,11 @@ erase filesystem history, backups or files from interfaces no longer served.
 Allow for delayed writes if storage fails. Across a reboot, the server keeps
 the saved time remaining because the router may have no reliable clock.
 Configured reservations remain until an administrator removes them.
+
+## Live updates
+
+The control socket remains read-only unless `allowReservationReload` is
+enabled. Only root and the server account can submit a replacement.
+[Conflict reports](DEPLOYMENT.md#live-reservation-changes) identify the
+pool, address, state and time remaining without client IDs or MACs.
+Protect the input file like the startup configuration.

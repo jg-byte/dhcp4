@@ -601,3 +601,56 @@ fn examples_readme_shows_every_file_as_shipped() {
     }
     assert_eq!(shown, readme.matches("```json").count());
 }
+
+#[test]
+fn live_reservations_require_control_and_explicit_opt_in() {
+    let spec = "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
+    let json = br#"{"allowReservationReload":true,"pools":[{"iface":"eth0","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"1h"}]}"#;
+    assert!(matches!(
+        ServerOptions::from_json(json),
+        Err(ConfigError::ReloadNeedsControl)
+    ));
+    assert!(dhcp4::cli::server(["dhcp4d", "--pool", spec, "--allow-reservation-reload"]).is_err());
+    assert!(
+        dhcp4::cli::server([
+            "dhcp4d",
+            "--pool",
+            spec,
+            "--control",
+            "--allow-reservation-reload"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn reservation_owners_must_be_unicast_in_every_configuration_path() {
+    let spec = "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
+    for mac in [
+        "00:00:00:00:00:00",
+        "01:00:00:00:00:01",
+        "ff:ff:ff:ff:ff:ff",
+    ] {
+        let json = serde_json::json!({"pools":[{
+            "iface":"lan0","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"1h",
+            "reservations":[{"mac":mac,"ip":"192.0.2.40"}]
+        }]});
+        assert!(ServerOptions::from_json(json.to_string().as_bytes()).is_err());
+        assert!(parse_pool_spec(&format!("{spec},reserve={mac}=192.0.2.40")).is_err());
+        let (_, mut cfg) = parse_pool_spec(spec).unwrap();
+        let entry = (
+            dhcp4::wire::parse_mac(mac).unwrap(),
+            "192.0.2.40".parse().unwrap(),
+        );
+        let mut pool = dhcp4::server::Pool::try_new(cfg.clone()).unwrap();
+        cfg.reservations.push(entry);
+        assert!(matches!(
+            dhcp4::server::Pool::try_new(cfg),
+            Err(PoolError::InvalidReservationMac)
+        ));
+        assert!(
+            pool.replace_reservations(vec![entry], dhcp4::server::MonoTime::default())
+                .is_err()
+        );
+    }
+}

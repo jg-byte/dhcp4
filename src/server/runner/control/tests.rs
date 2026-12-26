@@ -464,3 +464,261 @@ fn displaced_clients_are_private_even_before_their_lease_expires() {
         );
     }
 }
+
+fn json_reply(
+    message: &[u8],
+    lanes: &mut [Lane],
+    context: &Context,
+    now: MonoTime,
+    enabled: bool,
+) -> serde_json::Value {
+    let reply = super::dispatch(message, lanes, context, now, enabled);
+    let value: serde_json::Value = serde_json::from_slice(&reply.bytes).unwrap();
+    assert!(reply.end_batch);
+    assert_eq!(reply.refused, value.get("error").is_some());
+    value
+}
+
+#[test]
+fn dispatch_keeps_malformed_requests_in_their_wire_format() {
+    let mut links = lanes();
+    let ctx = ctx(true);
+    assert_eq!(
+        json_reply(&crate::control::RELOAD, &mut links, &ctx, at(1), true)["error"],
+        "invalidLength"
+    );
+    let mut message = Request::Status.encode();
+    let status = super::dispatch(&message, &mut links, &ctx, at(1), false);
+    assert!(!status.end_batch && !status.refused);
+    assert!(matches!(
+        Response::decode(&status.bytes),
+        Ok(Response::Status(_))
+    ));
+    message[0] = 99;
+    let unknown = super::dispatch(&message, &mut links, &ctx, at(1), false);
+    assert!(!unknown.end_batch && unknown.refused);
+    assert_eq!(
+        Response::decode(&unknown.bytes),
+        Ok(Response::Refused(Refusal::Version))
+    );
+}
+
+fn reload(
+    lanes: &mut [Lane],
+    context: &Context,
+    now: MonoTime,
+    doc: &serde_json::Value,
+) -> serde_json::Value {
+    let mut message = crate::control::RELOAD.to_vec();
+    message.extend(doc.to_string().as_bytes());
+    let reply = json_reply(&message, lanes, context, now, true);
+    crate::control::json::checked_reload(reply).unwrap()
+}
+
+#[test]
+fn reload_is_atomic_across_pools_and_reports_only_the_blocking_claim() {
+    use serde_json::json;
+    let mut links = lanes();
+    let mut second = lanes().remove(0);
+    second.iface = iface("lan1");
+    let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
+    take(&mut second.pools[0], OWNER, Some(&id), false, at(0));
+    links.push(second);
+    let change = json!({"pools": [
+        {"iface":"lan0","server":"10.0.0.1","reservations":[]},
+        {"iface":"lan1","server":"10.0.0.1","reservations":[
+            {"ip":"10.0.0.10","mac":"02:00:00:00:00:bb"}]}
+    ]});
+    for mac in [
+        "00:00:00:00:00:00",
+        "01:00:00:00:00:01",
+        "ff:ff:ff:ff:ff:ff",
+    ] {
+        let mut invalid = change.clone();
+        invalid["pools"][1]["reservations"][0]["mac"] = json!(mac);
+        let result = reload(&mut links, &ctx(true), at(1), &invalid);
+        assert_eq!(result["error"], "invalidMac");
+        assert_eq!(result["applied"], false);
+        for link in &links {
+            assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+        }
+    }
+    let refused = reload(
+        &mut links,
+        &ctx(true),
+        MonoTime::new(Duration::from_millis(1500)),
+        &change,
+    );
+    assert_eq!(
+        refused,
+        json!({
+            "version":2,"applied":false,"error":"conflict","interface":"lan1",
+            "server":"10.0.0.1","address":"10.0.0.10","state":"bound","remainingSeconds":599
+        })
+    );
+    for link in &links {
+        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+    }
+    let applied = reload(&mut links, &ctx(true), at(600), &change);
+    assert_eq!(applied, json!({"version":2,"applied":true,"pools":2}));
+    assert_eq!(links[0].pools[0].config().reservations, []);
+    assert_eq!(links[1].pools[0].config().reservations[0].0[5], 0xbb);
+}
+
+#[test]
+fn reload_requires_owner_explicit_enable_and_an_unambiguous_document() {
+    use serde_json::json;
+    let mut links = lanes();
+    let clear = json!({"iface":"lan0","server":"10.0.0.1","reservations":[]});
+    let doc = json!({"pools":[clear]});
+    let mut reader = ctx(false);
+    reader.access = super::Access::Inventory;
+    for user in [reader, ctx(false)] {
+        assert_eq!(reload(&mut links, &user, at(1), &doc)["error"], "forbidden");
+    }
+    let mut message = crate::control::RELOAD.to_vec();
+    message.extend(doc.to_string().as_bytes());
+    let mut padded = message.clone();
+    padded.resize(crate::control::MAX_RELOAD_LEN + 3, b' ');
+    assert_eq!(
+        json_reply(&padded, &mut links, &ctx(true), at(1), true)["error"],
+        "invalidLength"
+    );
+    assert_eq!(
+        json_reply(&message, &mut links, &ctx(true), at(1), false)["error"],
+        "forbidden"
+    );
+    for (bad, reason) in [
+        (json!({"pools":[clear,clear]}), "duplicatePool"),
+        (json!({"pools":[]}), "poolCount"),
+        (
+            json!({"pools":[{"iface":"lan0","server":"10.0.0.1"}]}),
+            "malformed",
+        ),
+        (json!({"pools":[clear],"leaseDir":"/etc"}), "malformed"),
+        (
+            json!({"pools":[{"iface":"lan0","server":"10.0.0.2","reservations":[]}]}),
+            "unknownPool",
+        ),
+    ] {
+        assert_eq!(reload(&mut links, &ctx(true), at(1), &bad)["error"], reason);
+    }
+    assert_eq!(links[0].pools[0].config().reservations[0].0, OWNER);
+}
+
+#[test]
+fn reload_respects_the_arp_helpers_address_scope_even_when_disconnected() {
+    let mut links = lanes();
+    let change = extra_reservation("02:00:00:00:00:01");
+    for probing in [Probing::Ready, Probing::HelperLost] {
+        let context = Context {
+            probing,
+            ..ctx(true)
+        };
+        assert_eq!(
+            reload(&mut links, &context, at(1), &change)["error"],
+            "requiresRestart"
+        );
+    }
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(1), &change)["applied"],
+        true
+    );
+    assert_eq!(
+        take(
+            &mut links[0].pools[0],
+            [2, 0, 0, 0, 0, 1],
+            None,
+            false,
+            at(2)
+        ),
+        Ipv4Addr::new(10, 0, 0, 200)
+    );
+}
+
+fn extra_reservation(mac: &str) -> serde_json::Value {
+    serde_json::json!({"pools":[{
+        "iface":"lan0", "server":"10.0.0.1",
+        "reservations":[{"mac":mac, "ip":"10.0.0.200"}]
+    }]})
+}
+
+#[test]
+fn startup_scope_allows_undo_without_expanding_arp_permissions() {
+    let (name, cfg) = parse_pool_spec(
+        "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,\
+         start=10.0.0.10,end=10.0.0.159,reserve=02:00:00:00:00:01=10.0.0.200",
+    )
+    .unwrap();
+    let mut links = vec![Lane::new(name, vec![Pool::new(cfg).unwrap()])];
+    let original = extra_reservation("02:00:00:00:00:01");
+    let mut clear = original.clone();
+    clear["pools"][0]["reservations"] = serde_json::json!([]);
+    for probing in [Probing::Ready, Probing::HelperLost] {
+        let context = Context {
+            probing,
+            ..ctx(true)
+        };
+        for change in [&clear, &original] {
+            let result = reload(&mut links, &context, at(1), change);
+            assert_eq!(result["applied"], true, "{result}");
+        }
+    }
+}
+
+#[test]
+fn withdrawn_address_blocks_the_entire_batch_across_restarts() {
+    use serde_json::json;
+    let mut links = lanes();
+    let addr = Ipv4Addr::new(10, 0, 0, 200);
+    let original = extra_reservation("02:00:00:00:00:01");
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(0), &original)["applied"],
+        true
+    );
+    let pool = &mut links[0].pools[0];
+    assert_eq!(take(pool, [2, 0, 0, 0, 0, 1], None, false, at(0)), addr);
+
+    // Neither startup configuration contains the runtime-only reservation.
+    let mut saved = pool.dump_leases(at(1));
+    for _ in 0..2 {
+        links = lanes();
+        let pool = &mut links[0].pools[0];
+        assert_eq!(
+            pool.load_leases_aged(&saved, at(0), Duration::from_secs(5)),
+            1
+        );
+        assert_eq!(pool.index_of(addr), None);
+        saved = pool.dump_leases(at(0));
+    }
+    let mut first = lanes().remove(0);
+    first.iface = iface("lan1");
+    links.insert(0, first);
+    let change = json!({"pools":[
+        {"iface":"lan1","server":"10.0.0.1","reservations":[]},
+        {"iface":"lan0","server":"10.0.0.1","reservations":[
+            {"mac":"02:00:00:00:00:02","ip":addr}]}
+    ]});
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(1), &change),
+        json!({
+            "version":2,"applied":false,"error":"conflict","interface":"lan0",
+            "server":"10.0.0.1","address":addr,"state":"quarantined","remainingSeconds":588
+        })
+    );
+    for link in &links {
+        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+    }
+    assert_eq!(links[1].pools[0].dump_leases(at(0)), saved);
+    let mut request = packet([2, 0, 0, 0, 0, 2], MessageType::Request);
+    request.requested_ip = Some(addr);
+    assert!(links[1].pools[0].step_pool(&request, at(1)).is_none());
+
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(589), &change)["applied"],
+        true
+    );
+    assert_eq!(links[0].pools[0].config().reservations, []);
+    let grant = links[1].pools[0].step_pool(&request, at(589)).unwrap();
+    assert_eq!(grant.reply, crate::server::Reply::LeaseAck(addr));
+}

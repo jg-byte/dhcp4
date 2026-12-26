@@ -120,6 +120,68 @@ socket access can still read status, counts and redacted address states.
 Root and the server account can request inventory without `inventoryUid`.
 Only those two accounts can search by identity in ordinary lease queries.
 
+## Live reservation changes
+
+Set `"control": true` and `"allowReservationReload": true` on the server.
+For inline settings, use `--control --allow-reservation-reload`. Only root
+and the server UID can make changes. The inventory reader stays read-only.
+
+Save a complete reservation list for each pool you want to update in a
+private file such as `reservations.json`. Identify each pool by its
+interface and server address.
+
+```json
+{
+  "pools": [{
+    "iface": "eth1",
+    "server": "192.168.50.1",
+    "reservations": [
+      { "mac": "02:00:00:00:00:01", "ip": "192.168.50.100" }
+    ]
+  }]
+}
+```
+
+Run `dhcp4ctl reload-reservations reservations.json`. The client reads the
+file locally. A single request can contain 1 to 32 pools and up to 192 KiB
+of JSON. Use `"reservations": []` to clear a pool. Omitted pools keep their
+settings. The server validates the whole request before applying any change.
+Unknown keys, duplicate or unknown pools, invalid addresses and invalid MACs
+fail the entire operation. Success returns `"applied": true`.
+
+The daemon handles one batch at a time. A DHCP packet or another control
+request cannot observe a partially applied batch. If two writers update the
+same pool, the last successful replacement wins. Coordinate writers to
+avoid overwriting each other's changes.
+
+You can reserve a client's current IP for its MAC. A change that would move
+an active client, displace a holder or change a quarantine fails without
+changing any pool. The command exits nonzero and prints a result like this.
+
+```json
+{"version":2,"applied":false,"error":"conflict","interface":"eth1","server":"192.168.50.1","address":"192.168.50.100","state":"bound","remainingSeconds":3570}
+```
+
+The address is the blocking claim. Its state may also be `offered`,
+`probing` or `quarantined`. A renewal can extend the reported time.
+Wait for release or expiry before retrying.
+
+With ARP probing, the direct pool's startup range and reservations define
+which addresses the helper may probe. You can remove and restore a permitted
+reservation. An address outside that set returns `requiresRestart`, even
+while the helper is disconnected. Update the server and helper settings
+together and restart both to expand the set.
+
+Changes affect the running server only. Keep the corresponding `reservations`
+in your startup configuration for permanent assignments. The server never
+rewrites that file.
+
+If a restart removes a reserved address outside the dynamic range, the
+server keeps its outstanding lease or decline in the interface snapshot
+while it still serves that subnet. The address stays out of inventory and
+allocation. A reload that tries to add it back reports `quarantined` until
+the original client releases the lease or the saved timeout expires.
+
 ## Socket activation
 
 This is optional. A launcher can open the sockets instead, so that the daemon
