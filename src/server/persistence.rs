@@ -6,11 +6,29 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::wire::parse_mac;
+use crate::lease::MAX_LEASE_SECS;
+use crate::wire::{ClientId, parse_mac};
 
 use super::clock::whole_secs_rounded_up;
-use super::{Client, Lease, LeaseEvent, Lifetime, MonoTime, Pool};
-use crate::wire::ClientId;
+use super::{Binding, Client, Lease, LeaseEvent, Lifetime, MonoTime, Pool};
+
+fn append_binding(out: &mut String, ip: Ipv4Addr, binding: &Binding, now: MonoTime) {
+    use std::fmt::Write as _;
+    let remaining = whole_secs_rounded_up(binding.lifetime.remaining(now));
+    let mac = binding.client.mac;
+    let _ = write!(
+        out,
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {ip} {remaining}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    );
+    if let Some(id) = &binding.client.id {
+        out.push(' ');
+        for byte in id.as_bytes() {
+            let _ = write!(out, "{byte:02x}");
+        }
+    }
+    out.push('\n');
+}
 
 impl<L> Pool<L> {
     /// Append active bindings and quarantines into `out`.
@@ -27,21 +45,16 @@ impl<L> Pool<L> {
                 );
             }
             if let Lease::Bound(binding) = active {
-                let ip = self.ip_of(i);
-                let remaining = whole_secs_rounded_up(binding.lifetime.remaining(now));
-                let mac = binding.client.mac;
-                let _ = write!(
-                    out,
-                    "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {ip} {remaining}",
-                    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-                );
-                if let Some(id) = &binding.client.id {
-                    out.push(' ');
-                    for byte in id.as_bytes() {
-                        let _ = write!(out, "{byte:02x}");
-                    }
-                }
-                out.push('\n');
+                append_binding(out, self.ip_of(i), &binding, now);
+            }
+        }
+        // Keep the existing file format. If a reservation is rolled back, the
+        // current binding must win over an older address for the same client.
+        for (i, slot) in self.slots.iter().enumerate() {
+            if let Lease::Retired(binding) = &slot.lease
+                && !binding.lifetime.passed(now)
+            {
+                append_binding(out, self.ip_of(i), binding, now);
             }
         }
     }
@@ -66,8 +79,9 @@ impl<L> Pool<L> {
 
     /// Validate and insert one persisted lease into monotonic time at `now`.
     ///
-    /// Clamps `remaining` to the lease length and rejects out-of-pool IPs,
-    /// reservation conflicts, and duplicate claims.
+    /// A new reservation or a shorter lease policy cannot revoke time
+    /// already granted to a client. Hold displaced leases until release or
+    /// expiry, without letting them claim a new binding or renew.
     pub(super) fn restore_lease(
         &mut self,
         client: &Client,
@@ -75,26 +89,25 @@ impl<L> Pool<L> {
         remaining: Duration,
         now: MonoTime,
     ) -> bool {
-        let mac = client.mac;
         if remaining.is_zero() {
-            return false;
-        }
-        if self
-            .reserved_ip_for_mac(mac)
-            .is_some_and(|res_ip| res_ip != ip)
-        {
             return false;
         }
         let Some(idx) = self.index_of(ip) else {
             return false;
         };
-        if self.find_client(client, now).is_some() {
-            return false;
-        }
-        let clamped = remaining.min(self.cfg.lease_duration());
+        let eligible = self
+            .reserved_ip_for_mac(client.mac)
+            .is_none_or(|reserved| reserved == ip)
+            && self.find_client(client, now).is_none();
+        let limit = Duration::from_secs(u64::from(MAX_LEASE_SECS));
+        let lifetime = Lifetime::new(now, remaining.min(limit));
         self.slots[idx]
             .on(
-                LeaseEvent::Restore(client, Lifetime::new(now, clamped)),
+                LeaseEvent::Restore {
+                    client,
+                    lifetime,
+                    eligible,
+                },
                 now,
             )
             .is_some()
@@ -102,8 +115,9 @@ impl<L> Pool<L> {
 
     /// Reload persisted `MAC IP REMAINING_SECS` lines into monotonic time at `now`.
     ///
-    /// Clamps the remaining time to the lease length, ignores zero/malformed lines,
-    /// out-of-pool IPs, IPs reserved for another MAC, and duplicate claims.
+    /// Counts both bindings and quarantines. Ignores malformed or expired
+    /// entries, addresses outside this pool and repeated claims on an IP.
+    /// A displaced binding is quarantined for its remaining lease time.
     pub fn load_leases(&mut self, text: &str, now: MonoTime) -> usize {
         self.load_leases_aged(text, now, Duration::ZERO)
     }

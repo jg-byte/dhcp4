@@ -794,3 +794,160 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
         "{acks} {restarts} {failures}"
     );
 }
+
+/// A client has already received a one-hour ACK for the first address.
+fn leased_server() -> (Server, Packet, Ipv4Addr) {
+    use crate::wire::{ClientIdentity, decode, encode_discover};
+
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan,server=10.0.1.1,cidr=10.0.1.0/24,lease=1h,start=10.0.1.10,end=10.0.1.11",
+    )
+    .unwrap();
+    let mut server = Server::new(cfg);
+    let (raw, n) = encode_discover(1, client_mac(0), 0, &ClientIdentity::default(), &[]);
+    let discover = decode(&raw[..n]).unwrap();
+    let offer = server.ask(&discover).unwrap();
+    let ip = offer.yiaddr;
+    assert_eq!(ip, server.cfg.pool_start.get());
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            requested_ip: Some(ip),
+            server_id: offer.server_id,
+            ..discover
+        })
+        .unwrap();
+    assert_eq!(
+        (ack.msg_type, ack.lease_time),
+        (MessageType::Ack, Some(3600))
+    );
+    server.store.now = Duration::from_secs(10);
+    (server, discover, ip)
+}
+
+#[test]
+fn changed_reservation_waits_for_the_previous_lease() {
+    let (mut server, original, ip) = leased_server();
+    let next = Packet {
+        mac: client_mac(1),
+        ..original
+    };
+    server
+        .cfg
+        .reservations
+        .push((next.mac, server.cfg.pool_start));
+    server.restart(true);
+
+    // Neither a fresh offer, a probe nor an INIT-REBOOT can take the address.
+    assert!(server.ask(&next).is_none());
+    assert!(
+        server.lanes[0].pools[0]
+            .handle_probed(&next, secs(0))
+            .is_none()
+    );
+    let request = Packet {
+        msg_type: MessageType::Request,
+        requested_ip: Some(ip),
+        ..next
+    };
+    assert_eq!(server.ask(&request).unwrap().msg_type, MessageType::Nak);
+    let view = server.lanes[0].pools[0].addresses(secs(0)).next().unwrap();
+    assert_eq!(view.state, crate::server::AddressState::Quarantined);
+    assert_eq!(view.holder, None);
+    assert_eq!(view.remaining, Duration::from_secs(3590));
+
+    // A second snapshot must keep more than the ordinary 600s quarantine.
+    server.restart(false);
+    server.store.now = Duration::from_secs(3599);
+    assert!(server.ask(&next).is_none());
+    server.store.now = Duration::from_secs(3600);
+    assert_eq!(server.ask(&next).unwrap().yiaddr, ip);
+    assert_eq!(server.ask(&request).unwrap().msg_type, MessageType::Ack);
+}
+
+#[test]
+fn moved_reservation_keeps_the_old_ip_until_its_holder_releases_it() {
+    let (mut server, original, ip) = leased_server();
+    server
+        .cfg
+        .reservations
+        .push((original.mac, server.cfg.pool_end));
+    server.restart(false);
+    let other = Packet {
+        mac: client_mac(1),
+        requested_ip: Some(ip),
+        ..original
+    };
+    let offer = server.ask(&original).unwrap();
+    assert_eq!(offer.yiaddr, server.cfg.pool_end.get());
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            server_id: offer.server_id,
+            requested_ip: Some(offer.yiaddr),
+            ..original
+        })
+        .unwrap();
+    assert_eq!(ack.msg_type, MessageType::Ack);
+    // Rolling back the reservation must prefer the newer binding, even
+    // when the previous address sorts first in the pool.
+    server.cfg.reservations.clear();
+    server.restart(true);
+    assert_eq!(server.ask(&original).unwrap().yiaddr, offer.yiaddr);
+    let release = Packet {
+        msg_type: MessageType::Release,
+        ciaddr: ip,
+        server_id: offer.server_id,
+        ..original
+    };
+    server.ask(&Packet {
+        mac: other.mac,
+        ..release
+    });
+    assert!(server.ask(&other).is_none());
+    server.ask(&release);
+    server.restart(true);
+    assert_eq!(server.ask(&other).unwrap().yiaddr, ip);
+    assert_eq!(server.ask(&original).unwrap().yiaddr, offer.yiaddr);
+}
+
+#[test]
+fn shorter_leases_do_not_cut_short_an_earlier_ack() {
+    let (mut server, original, ip) = leased_server();
+    server.cfg.lease_secs = std::num::NonZeroU32::new(60).unwrap();
+    server.restart(true);
+    server.assert_durable(
+        (ip, original.mac, Duration::from_secs(3590)),
+        "after restart",
+    );
+    let other = Packet {
+        mac: client_mac(1),
+        requested_ip: Some(ip),
+        ..original
+    };
+    server.store.now = Duration::from_secs(71);
+    assert_ne!(server.ask(&other).unwrap().yiaddr, ip);
+    // A renewal now advertises 60s, but that ACK might never reach the client.
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            ciaddr: ip,
+            ..original
+        })
+        .unwrap();
+    assert_eq!((ack.msg_type, ack.lease_time), (MessageType::Ack, Some(60)));
+    server.restart(true);
+    server.store.now = Duration::from_secs(3599);
+    assert_ne!(server.ask(&other).unwrap().yiaddr, ip);
+    server.store.now = Duration::from_secs(3600);
+    assert_eq!(
+        server
+            .ask(&Packet {
+                mac: client_mac(2),
+                ..other
+            })
+            .unwrap()
+            .yiaddr,
+        ip
+    );
+}

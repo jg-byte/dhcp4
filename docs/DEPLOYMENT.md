@@ -22,6 +22,19 @@ Set `leaseDir` to save leases before acknowledging them. Library users can
 provide their own [rate limiter](../src/server/rate_limit.rs) and lease store
 through `RateLimiter` and `LeaseStore`.
 
+### Changing reservations or lease duration
+
+With `leaseDir` enabled, a restart preserves the time already granted for
+addresses the server still manages. If a reservation moves a device or gives
+its address to another device, `dhcp4ctl` shows the displaced address as
+`quarantined` until the original client releases it or the lease expires.
+A device can acquire its new address while its old one is quarantined.
+
+Shortening the lease duration changes what the server advertises on new
+leases and renewals. The server keeps the previous expiry as a minimum for
+reuse in case the client misses a renewal ACK. The remaining time in
+inventory can therefore exceed the new lease duration.
+
 ## Privileges
 
 No daemon needs root, a launcher or a service manager. This is the least each one

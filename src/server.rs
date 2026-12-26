@@ -15,8 +15,11 @@
 //! * **Rate limiting**: a [`Pool`] admits requests through a [`RateLimiter`]; the default,
 //!   [`LocalRateLimiter`], paces each client and the whole pool in this process.
 //! * **Saved leases**: the server saves a changed lease table to a
-//!   [`LeaseStore`] before acknowledging the lease. The default,
-//!   [`FileLeaseStore`], keeps one file per interface.
+//!   [`LeaseStore`] before acknowledging the lease.
+#![cfg_attr(
+    target_os = "linux",
+    doc = "  The default [`FileLeaseStore`] keeps one file per interface."
+)]
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod activation;
@@ -302,6 +305,9 @@ enum Lease {
     Probing(Probe),
     Offered(Binding),
     Bound(Binding),
+    /// A saved lease displaced by new policy. Only its original client can
+    /// release it. It cannot renew or prevent that client getting another IP.
+    Retired(Binding),
     Quarantined(Lifetime),
 }
 
@@ -322,7 +328,11 @@ enum LeaseEvent<'a> {
         outcome: ProbeOutcome,
     },
     Bind(&'a Client, Lifetime),
-    Restore(&'a Client, Lifetime),
+    Restore {
+        client: &'a Client,
+        lifetime: Lifetime,
+        eligible: bool,
+    },
     Release(&'a Client),
     Decline(&'a Client),
     /// The client took another address.
@@ -458,7 +468,7 @@ pub enum AddressState {
     Offered,
     /// Bound to a client: an active lease.
     Bound,
-    /// Withheld after a conflict or a decline.
+    /// Withheld after a conflict, a decline or a change in reservations.
     Quarantined,
 }
 
@@ -662,7 +672,9 @@ impl<L> Pool<L> {
                 }
                 Lease::Offered(b) => (AddressState::Offered, Some(b.client), Some(b.lifetime)),
                 Lease::Bound(b) => (AddressState::Bound, Some(b.client), Some(b.lifetime)),
-                Lease::Quarantined(lifetime) => (AddressState::Quarantined, None, Some(lifetime)),
+                Lease::Retired(Binding { lifetime, .. }) | Lease::Quarantined(lifetime) => {
+                    (AddressState::Quarantined, None, Some(lifetime))
+                }
             };
             AddressView {
                 addr: self.ip_of(idx),

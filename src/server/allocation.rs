@@ -17,7 +17,10 @@ impl Slot {
 
     pub(super) fn active(&self, now: MonoTime) -> Lease {
         match self.lease {
-            Lease::Probing(Probe { binding: b, .. }) | Lease::Offered(b) | Lease::Bound(b)
+            Lease::Probing(Probe { binding: b, .. })
+            | Lease::Offered(b)
+            | Lease::Bound(b)
+            | Lease::Retired(b)
                 if b.lifetime.passed(now) =>
             {
                 Lease::Free
@@ -62,7 +65,7 @@ impl Slot {
     /// event with no transition from the current state, or whose guard fails,
     /// is refused and changes nothing.
     pub(super) fn on(&mut self, event: LeaseEvent<'_>, now: MonoTime) -> Option<Lease> {
-        use Lease::{Bound, Free, Offered, Probing, Quarantined};
+        use Lease::{Bound, Free, Offered, Probing, Quarantined, Retired};
         // `LeaseEvent::Probe` is spelled out: `Probe` is what `Probing` holds.
         use LeaseEvent::{Bind, Decline, Offer, ProbeFinished, Release, Restore, Supersede};
 
@@ -78,11 +81,32 @@ impl Slot {
                 binding: bind(c, Lifetime::new(now, PROBE_HOLD)),
                 id,
             }),
-            (Free, Bind(c, lifetime) | Restore(c, lifetime)) if self.open_to(c) => {
-                Bound(bind(c, lifetime))
+            (
+                Free,
+                Restore {
+                    client,
+                    lifetime,
+                    eligible,
+                },
+            ) => {
+                let binding = bind(client, lifetime);
+                if eligible && self.open_to(client) {
+                    Bound(binding)
+                } else {
+                    Retired(binding)
+                }
             }
-            (Offered(b) | Bound(b), Bind(c, lifetime)) if self.may_take(&b, c) => {
-                Bound(bind(c, lifetime))
+            (Free, Bind(c, lifetime)) if self.open_to(c) => Bound(bind(c, lifetime)),
+            (Offered(b), Bind(c, lifetime)) if self.may_take(&b, c) => Bound(bind(c, lifetime)),
+            (Bound(b), Bind(c, lifetime)) if self.may_take(&b, c) => {
+                // A shorter renewal ACK may be lost. Keep the address until
+                // both the old and the newly advertised lease have expired.
+                let until = if b.lifetime.remaining(now) > lifetime.remaining(now) {
+                    b.lifetime
+                } else {
+                    lifetime
+                };
+                Bound(bind(c, until))
             }
             // A held address needs no probe: it is offered again as it is.
             (Offered(b) | Bound(b), Offer(c) | LeaseEvent::Probe { client: c, .. })
@@ -100,7 +124,7 @@ impl Slot {
                 Quarantined(Lifetime::new(now, DECLINE_QUARANTINE))
             }
             (Probing(Probe { binding: b, .. }) | Offered(b) | Bound(b), Supersede(c))
-            | (Bound(b), Release(c))
+            | (Bound(b) | Retired(b), Release(c))
                 if b.is(c) =>
             {
                 Free
