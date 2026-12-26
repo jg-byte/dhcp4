@@ -55,6 +55,7 @@ fn packet(mac: [u8; 6], msg_type: MessageType) -> Packet {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     }

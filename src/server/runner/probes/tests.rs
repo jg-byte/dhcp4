@@ -43,6 +43,7 @@ fn probe(last: u8, attempt: u8) -> Probe {
                 renewal_time: None,
                 rebinding_time: None,
                 client_id: None,
+                hostname: None,
                 param_req_list: None,
                 relay_agent_info: None,
             },

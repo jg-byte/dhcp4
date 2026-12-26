@@ -108,6 +108,7 @@ fn validate_lease_enforces_all_invariants_end_to_end() {
         renewal_time: if kani::any() { Some(kani::any()) } else { None },
         rebinding_time: if kani::any() { Some(kani::any()) } else { None },
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };

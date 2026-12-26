@@ -43,6 +43,7 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };
@@ -140,6 +141,7 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };
@@ -197,6 +199,7 @@ fn lan_relay_opt_in_rejects_giaddr_by_default() {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };

@@ -290,6 +290,10 @@ pub fn decode_client(
         renewal_time: opts.renewal_time,
         rebinding_time: opts.rebinding_time,
         client_id: opts.client_id,
+        hostname: opts
+            .hostname
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .and_then(super::Hostname::parse),
         param_req_list,
         relay_agent_info,
     };

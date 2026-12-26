@@ -184,6 +184,8 @@ pub struct PoolConfig {
     pub relays: Vec<Relay>,
     /// The most relay hops a relayed request may count.
     pub relay_hops: u8,
+    /// Keep validated Option 12 names in memory for current bindings.
+    pub preserve_client_name: bool,
     /// Hardware addresses and the address reserved for each.
     pub reservations: Vec<([u8; 6], UnicastIpv4)>,
 }
@@ -261,6 +263,7 @@ enum ClientKey<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Binding {
     client: Client,
+    hostname: Option<crate::wire::Hostname>,
     lifetime: Lifetime,
 }
 
@@ -361,6 +364,18 @@ struct Slot {
     reserved_for: Option<[u8; 6]>,
 }
 
+impl Slot {
+    fn client_name(&self, now: MonoTime) -> Option<&crate::wire::Hostname> {
+        let Lease::Bound(binding) = &self.lease else {
+            return None;
+        };
+        if binding.lifetime.passed(now) {
+            return None;
+        }
+        binding.hostname.as_ref()
+    }
+}
+
 /// Where the server should send its reply (RFC 2131 Section 4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyTarget {
@@ -390,6 +405,8 @@ pub struct Pool<L = LocalRateLimiter> {
     next_free: usize,
     limiter: L,
     dirty: bool,
+    // Pending names expire even when no lease is saved or acknowledged.
+    pending_name_expiry: Option<Lifetime>,
     /// The ID the next probe gets.
     next_probe: ProbeId,
 }
@@ -408,6 +425,7 @@ impl<L: Clone> Clone for Pool<L> {
             next_free: self.next_free,
             limiter: self.limiter.clone(),
             dirty: self.dirty,
+            pending_name_expiry: self.pending_name_expiry,
             next_probe: self.next_probe,
         }
     }
@@ -577,6 +595,7 @@ impl<L: RateLimiter> Pool<L> {
             next_free: 0,
             limiter,
             dirty: false,
+            pending_name_expiry: None,
             next_probe: ProbeId(NonZeroU64::MIN),
         })
     }
@@ -689,6 +708,11 @@ impl<L> Pool<L> {
     /// Every address the pool manages, as it stands at `now`: its range, then
     /// any reserved address outside it.
     pub fn addresses(&self, now: MonoTime) -> impl Iterator<Item = AddressView> + '_ {
+        self.addresses_with_slots(now).map(|(view, _)| view)
+    }
+
+    // Keep the source slot alongside each view for scoped inventory queries.
+    fn addresses_with_slots(&self, now: MonoTime) -> impl Iterator<Item = (AddressView, &Slot)> {
         self.slots.iter().enumerate().map(move |(idx, slot)| {
             let (state, holder, lifetime) = match slot.active(now) {
                 Lease::Free => (AddressState::Free, None, None),
@@ -701,14 +725,24 @@ impl<L> Pool<L> {
                     (AddressState::Quarantined, None, Some(lifetime))
                 }
             };
-            AddressView {
+            let view = AddressView {
                 addr: self.ip_of(idx),
                 state,
                 holder: holder.map(|c| (c.mac, c.id)),
                 remaining: lifetime.map_or(Duration::ZERO, |l| l.remaining(now)),
                 reserved_for: slot.reserved_for,
-            }
+            };
+            (view, slot)
         })
+    }
+
+    /// The client's untrusted Option 12 label, only for a current binding
+    /// in a pool that opted in. Names are never saved to lease snapshots.
+    #[must_use]
+    pub fn client_name(&self, addr: Ipv4Addr, now: MonoTime) -> Option<&str> {
+        self.slots[self.index_of(addr)?]
+            .client_name(now)
+            .map(crate::wire::Hostname::as_str)
     }
 
     /// Returns `true` if a binding or quarantine changed since the last call, and clears the flag.

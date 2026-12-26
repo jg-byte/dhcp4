@@ -38,6 +38,7 @@ pub(super) fn ack_for(lease: Lease, mac: [u8; 6], xid: u32, ip: Ipv4Addr) -> Pac
         renewal_time: Some(lease.timers.t1_secs()),
         rebinding_time: Some(lease.timers.t2_secs()),
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     }
@@ -579,6 +580,7 @@ fn every_packet_class(lease: &Lease) -> Vec<Packet> {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };

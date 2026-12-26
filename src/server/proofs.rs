@@ -40,6 +40,7 @@ fn pool_new_validates_config_invariants() {
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: crate::server::DEFAULT_RELAY_HOPS,
         reservations: vec![],
     };

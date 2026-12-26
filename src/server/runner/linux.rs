@@ -83,7 +83,8 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
         let maintenance = self
             .lanes
             .iter()
-            .filter_map(|lane| lane.maintenance_in(now));
+            .flat_map(|lane| [lane.maintenance_in(now), lane.pending_names_in(now)])
+            .flatten();
         maintenance.chain(helper.and_then(|h| h.wait(now))).min()
     }
 
@@ -176,6 +177,7 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 // A helper result can change quarantine state without any DHCP traffic.
                 let now = self.now();
                 let lane = &mut self.lanes[ingress];
+                lane.prune_pending_names(now);
                 if let Some(store) = self.store.as_deref_mut() {
                     lane.snapshot(now, store, &mut self.lease_buf, false);
                 } else if lane.maintenance_in(now) == Some(Duration::ZERO) {

@@ -299,6 +299,7 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
         mtu: None,
         dnr: None,
         relays: Vec::new(),
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![(mac_res, uip(10, 0, 40, 50))],
     };

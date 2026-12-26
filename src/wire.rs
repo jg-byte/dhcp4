@@ -230,6 +230,8 @@ pub struct Packet {
     pub rebinding_time: Option<u32>,
     /// Client identifier (Option 61).
     pub client_id: Option<ClientId>,
+    /// Valid client-advertised host name (Option 12), if present. Untrusted.
+    pub hostname: Option<Hostname>,
     /// Options the client asks for (Option 55).
     pub param_req_list: Option<ParamReqList>,
     /// Relay agent information (Option 82).
