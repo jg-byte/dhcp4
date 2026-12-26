@@ -1551,6 +1551,44 @@ fn check_arp_helper_guards(path: &Path, start: &impl Fn(&'static str) -> DaemonG
     fs::remove_file(path).unwrap();
 }
 
+fn check_reload(control: &Path, mac: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = control.with_file_name("reservations.json");
+    let replace = |owner: &str, uid| {
+        let config = serde_json::json!({"pools":[{
+            "iface":"br-s", "server":"10.200.41.1",
+            "reservations":[{"mac":owner,"ip":"10.200.41.11"}]
+        }]});
+        fs::write(&file, config.to_string()).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        dhcp4ctl(
+            control,
+            uid,
+            &["reload-reservations", file.to_str().unwrap()],
+        )
+    };
+    let (code, denied) = replace(mac, INVENTORY_UID);
+    assert_eq!(code, Some(1), "{denied}");
+    assert_eq!(denied["error"], "forbidden");
+    let (code, conflict) = replace("02:00:00:00:00:ee", 0);
+    assert_eq!(code, Some(1), "{conflict}");
+    assert_eq!(conflict["error"], "conflict");
+    assert_eq!(conflict["state"], "bound");
+    assert!(conflict["remainingSeconds"].as_u64().unwrap() > 0);
+    assert!(!conflict.to_string().contains(mac));
+    let (code, applied) = replace(mac, 0);
+    assert_eq!(code, Some(0), "{applied}");
+    assert_eq!(applied["applied"], true);
+    let (_, inventory) = dhcp4ctl(control, INVENTORY_UID, &["inventory"]);
+    assert!(
+        inventory["leases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["mac"] == mac && row["reserved"] == true)
+    );
+}
+
 fn check_inventory(control: &Path) {
     let (code, inventory) = dhcp4ctl(control, INVENTORY_UID, &["inventory"]);
     assert_eq!(code, Some(0), "{inventory}");
@@ -1560,6 +1598,7 @@ fn check_inventory(control: &Path) {
     assert_eq!(bound["interface"], "br-s");
     assert_eq!(bound["address"], "10.200.41.11");
     let mac = bound["mac"].as_str().unwrap();
+    check_reload(control, mac);
     assert!(
         leases
             .iter()
@@ -1585,7 +1624,7 @@ fn supervised_arp_helper_can_restart_without_the_server() {
     let path = tmp.0.join("arp");
     let control = tmp.0.join("control");
     let config = serde_json::json!({
-        "control": true,
+        "control": true, "allowReservationReload": true,
         "inventoryUid": INVENTORY_UID,
         "arpProbe": true,
         "arpHelper": { "socket": path, "helperUid": HELPER_UID, "serverUid": CLIENT_UID },

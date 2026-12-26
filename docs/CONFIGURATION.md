@@ -38,6 +38,7 @@ for its account if they are missing. Otherwise they must already exist.
 | `arpProbe` | `false` | Checks through [`dhcp4arp`](DEPLOYMENT.md#conflict-probing) that an address is unused before offering it. |
 | `arpHelper` | none | The `socket` that joins `dhcp4d` and `dhcp4arp`, and the user IDs they run as, `serverUid` and `helperUid`. |
 | `control` | `false` | Answers [`dhcp4ctl`](DEPLOYMENT.md#lease-inventory) queries at `/run/dhcp4d/control`, or on a socket passed by a launcher. |
+| `allowReservationReload` | `false` | Lets root and the server user [replace reservations](DEPLOYMENT.md#live-reservation-changes) on the running server. Requires `control`. |
 | `inventoryUid` | none | A non-root account that may also list current leases. Requires `control`. |
 
 ### Pools
@@ -55,7 +56,7 @@ for its account if they are missing. Otherwise they must already exist.
 | `domain` | not sent | Domain name for clients. |
 | `mtu` | not sent | Packet size (MTU) for clients, from 576 to 9000. |
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
-| `reservations` | `[]` | Devices that always get the same address, each with a `mac` and an `ip`. |
+| `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
