@@ -659,7 +659,7 @@ impl Server {
         self.booted = self.store.now;
         let iface = self.lanes[0].iface;
         self.lanes = [Lane::new(iface, vec![Pool::new(self.cfg.clone()).unwrap()])];
-        load_leases(&mut self.store, &iface, &mut self.lanes[0].pools).unwrap();
+        self.lanes[0].restore(&mut self.store).unwrap();
     }
 
     /// Check that a server restarted now would hold `ip` bound to `mac` for
@@ -950,4 +950,66 @@ fn shorter_leases_do_not_cut_short_an_earlier_ack() {
             .yiaddr,
         ip
     );
+}
+
+#[test]
+fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
+    use std::fmt::Write as _;
+
+    let (mut server, _, ip) = leased_server();
+    let iface = server.lanes[0].iface;
+    let other = server.cfg.pool_end.get();
+    server
+        .cfg
+        .reservations
+        .push((client_mac(1), server.cfg.pool_start));
+    // The displaced lease outlives another device on the same interface.
+    writeln!(
+        server.store.tables.get_mut(&iface).unwrap().0,
+        "02:00:00:00:00:03 {other} 70 01020304"
+    )
+    .unwrap();
+    server.restart(true);
+    let lane = &mut server.lanes[0];
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
+    assert!(lane.snapshot(secs(59), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.saves, 0);
+    server.store.now = Duration::from_secs(70);
+    assert!(lane.snapshot(secs(60), &mut server.store, &mut server.buf, false));
+    assert_eq!(
+        server.store.tables[&iface].0,
+        format!("02:00:00:00:00:01 {ip} 3530\n")
+    );
+    assert_eq!(
+        lane.maintenance_in(secs(60)),
+        Some(Duration::from_secs(3530))
+    );
+    server.store.now = Duration::from_secs(3600);
+    assert!(lane.snapshot(secs(3590), &mut server.store, &mut server.buf, false));
+    assert_eq!(server.store.tables[&iface].0, "");
+    assert_eq!(lane.maintenance_in(secs(3590)), None);
+    assert!(lane.snapshot(secs(6000), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.saves, 2);
+}
+
+#[test]
+fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
+    let (mut server, _, _) = leased_server();
+    server.store.now = Duration::from_secs(3601);
+    server.restart(true);
+    let lane = &mut server.lanes[0];
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
+    server.store.fail = true;
+    assert!(!lane.snapshot(secs(0), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.maintenance_in(secs(0)), Some(SNAPSHOT_RETRY));
+    server.store.fail = false;
+    assert!(lane.snapshot(
+        MonoTime::new(SNAPSHOT_RETRY),
+        &mut server.store,
+        &mut server.buf,
+        false
+    ));
+    assert_eq!(server.store.tables[&lane.iface].0, "");
+    assert_eq!(lane.maintenance_in(secs(10)), None);
+    assert_eq!((lane.saves, lane.saves_failed), (1, 1));
 }

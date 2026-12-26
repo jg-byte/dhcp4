@@ -137,6 +137,9 @@ impl<L> Pool<L> {
             };
             let remaining = Duration::from_secs(rem_secs.get()).saturating_sub(age);
             if remaining.is_zero() {
+                // Rewrite records that expired while the daemon was down,
+                // even if the network stays idle after this restart.
+                self.dirty |= self.index_of(ip).is_some();
                 continue;
             }
             if mac_s == "declined" {

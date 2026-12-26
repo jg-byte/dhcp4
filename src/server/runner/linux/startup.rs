@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::super::{Lane, load_leases};
+use super::super::Lane;
 use super::{Helper, Management, Server};
 use rustix::thread::CapabilitySet;
 
@@ -220,7 +220,7 @@ fn run_lanes<L: RateLimiter, S: LeaseStore + ?Sized>(
     for lane in &mut lanes {
         let iface = lane.iface;
         if let Some(store) = store.as_deref_mut() {
-            load_leases(store, &iface, &mut lane.pools)
+            lane.restore(store)
                 .map_err(|e| format!("{iface}: reading lease snapshot: {e}"))?;
         }
     }

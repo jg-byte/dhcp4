@@ -22,6 +22,9 @@ Set `leaseDir` to save leases before acknowledging them. Library users can
 provide their own [rate limiter](../src/server/rate_limit.rs) and lease store
 through `RateLimiter` and `LeaseStore`.
 
+See [lease privacy](PRIVACY.md) for the data saved on disk, cleanup on
+idle networks and limits on inventory access.
+
 ### Changing reservations or lease duration
 
 With `leaseDir` enabled, a restart preserves the time already granted for
