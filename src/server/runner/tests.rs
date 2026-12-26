@@ -1037,12 +1037,17 @@ fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
     assert_eq!(store.tables[&iface].0, "declined 192.0.2.202 25\n");
     let mut restarted = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
     restarted.restore(&mut store).unwrap();
-    assert_eq!(
-        restarted.maintenance_in(secs(24)),
-        Some(Duration::from_secs(1))
+    let reservation = vec![([2, 0, 0, 0, 0, 3], "192.0.2.202".parse().unwrap())];
+    assert!(
+        restarted.pools[0]
+            .replace_reservations(reservation.clone(), secs(24))
+            .is_err()
     );
     assert!(restarted.snapshot(secs(25), &mut store, &mut buf, false));
     assert_eq!(store.tables[&iface].0, "");
+    restarted.pools[0]
+        .replace_reservations(reservation, secs(25))
+        .unwrap();
 }
 
 #[test]

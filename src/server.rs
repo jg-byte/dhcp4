@@ -5,7 +5,7 @@
 //! * **Configuration**: optional router (Option 3), DNS (Option 6),
 //!   NTP (Option 42), domain name (Option 15), MTU (Option 26), and static
 //!   MAC -> IP reservations.
-//! * **Lease table**: allocated once, for at most [`MAX_POOL_SIZE`] addresses.
+//! * **Lease table**: preallocated, for at most [`MAX_POOL_SIZE`] addresses.
 //! * **Offers**: an offered address is held for its client for [`OFFER_HOLD`].
 //! * **Conflict probing** (optional): a fresh address is held while a separate
 //!   helper process ARP-probes it, and offered only if no other host answers.
@@ -27,6 +27,8 @@ mod allocation;
 mod clock;
 mod persistence;
 mod protocol;
+mod reservations;
+pub use reservations::ReservationError;
 pub mod rate_limit;
 #[cfg(any(target_os = "linux", test))]
 pub mod runner;
@@ -115,6 +117,9 @@ pub enum PoolError {
     /// The pool has more addresses than it may.
     #[error("pool and reservations exceed {MAX_POOL_SIZE} hosts")]
     Capacity,
+    /// A reservation needs an individual, nonzero hardware address.
+    #[error("reservation requires a nonzero unicast MAC")]
+    InvalidReservationMac,
     /// Two reservations share an address or a hardware address. Holds the
     /// address.
     #[error("duplicate reservation MAC or IP at {0}")]
@@ -352,7 +357,7 @@ enum Allocation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slot {
     lease: Lease,
-    /// Immutable static reservation owner set once in `Pool::new` (O(1) lookup).
+    /// Reservation owner for this address (O(1) lookup).
     reserved_for: Option<[u8; 6]>,
 }
 
@@ -462,7 +467,8 @@ impl PendingOffer {
 }
 
 /// What an address managed by a pool is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AddressState {
     /// No client has it.
     Free,
@@ -556,22 +562,48 @@ impl<L: RateLimiter> Pool<L> {
     /// Validate and construct a pre-allocated lease pool that admits requests
     /// through `limiter`.
     pub fn try_with_rate_limiter(cfg: PoolConfig, limiter: L) -> Result<Self, PoolError> {
-        if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&cfg.lease_secs.get()) {
+        let (slots, extra_reserved) = cfg.layout(&cfg.reservations)?;
+        let dns_wire = cfg.dns_servers.iter().map(|ip| ip.get()).collect();
+        let ntp_wire = cfg.ntp_servers.iter().map(|ip| ip.get()).collect();
+        Ok(Self {
+            id: PoolId::mint(),
+            start_u32: u32::from(cfg.pool_start.get()),
+            cfg,
+            dns_wire,
+            ntp_wire,
+            extra_reserved,
+            withdrawn: BTreeMap::new(),
+            slots,
+            next_free: 0,
+            limiter,
+            dirty: false,
+            next_probe: ProbeId(NonZeroU64::MIN),
+        })
+    }
+}
+
+impl PoolConfig {
+    // Startup and live reservation changes enforce the same address policy.
+    fn layout(
+        &self,
+        reservations: &[([u8; 6], UnicastIpv4)],
+    ) -> Result<(Vec<Slot>, Vec<Ipv4Addr>), PoolError> {
+        if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&self.lease_secs.get()) {
             return Err(PoolError::Lease);
         }
-        let prefix = cfg.subnet_mask;
-        let srv_ip = cfg.server_id.get();
+        let prefix = self.subnet_mask;
+        let srv_ip = self.server_id.get();
         for (field, ip) in [
-            ("server", cfg.server_id),
-            ("start", cfg.pool_start),
-            ("end", cfg.pool_end),
+            ("server", self.server_id),
+            ("start", self.pool_start),
+            ("end", self.pool_end),
         ] {
             if !is_valid_subnet_host(ip.get(), srv_ip, prefix) {
                 return Err(PoolError::Host(field, ip));
             }
         }
-        let start = u32::from(cfg.pool_start.get());
-        let end = u32::from(cfg.pool_end.get());
+        let start = u32::from(self.pool_start.get());
+        let end = u32::from(self.pool_end.get());
         if start > end {
             return Err(PoolError::Reversed);
         }
@@ -583,14 +615,17 @@ impl<L: RateLimiter> Pool<L> {
             .and_then(|n| n.checked_add(1))
             .filter(|n| *n <= MAX_POOL_SIZE)
             .ok_or(PoolError::Capacity)?;
-        if cfg.reservations.len() > MAX_POOL_SIZE {
+        if reservations.len() > MAX_POOL_SIZE {
             return Err(PoolError::Capacity);
         }
         let mut extra_count = 0;
         let mut macs = std::collections::BTreeSet::new();
         let mut ips = std::collections::BTreeSet::new();
-        for &(mac, ip) in &cfg.reservations {
-            if !is_valid_subnet_host(ip.get(), srv_ip, prefix) || ip == cfg.server_id {
+        for &(mac, ip) in reservations {
+            if crate::wire::UnicastMac::new(mac).is_none() {
+                return Err(PoolError::InvalidReservationMac);
+            }
+            if !is_valid_subnet_host(ip.get(), srv_ip, prefix) || ip == self.server_id {
                 return Err(PoolError::Host("reservation", ip));
             }
             if !macs.insert(mac) || !ips.insert(ip.get()) {
@@ -606,28 +641,28 @@ impl<L: RateLimiter> Pool<L> {
         let allocated = |ip: UnicastIpv4| {
             (start..=end).contains(&u32::from(ip.get())) || ips.contains(&ip.get())
         };
-        if let Some(router) = cfg.router.filter(|&ip| allocated(ip)) {
+        if let Some(router) = self.router.filter(|&ip| allocated(ip)) {
             return Err(PoolError::IncludesGateway(router));
         }
-        if !(1..=MAX_RELAY_HOPS).contains(&cfg.relay_hops) {
+        if !(1..=MAX_RELAY_HOPS).contains(&self.relay_hops) {
             return Err(PoolError::RelayHops);
         }
-        for (i, relay) in cfg.relays.iter().enumerate() {
+        for (i, relay) in self.relays.iter().enumerate() {
             let gateway = relay.gateway;
-            if !is_valid_subnet_host(gateway.get(), srv_ip, prefix) || gateway == cfg.server_id {
+            if !is_valid_subnet_host(gateway.get(), srv_ip, prefix) || gateway == self.server_id {
                 return Err(PoolError::Host("relay gateway", gateway));
             }
             if allocated(gateway) {
                 return Err(PoolError::IncludesGateway(gateway));
             }
-            if cfg.relays[..i].contains(relay) {
+            if self.relays[..i].contains(relay) {
                 return Err(PoolError::DuplicateRelay(relay.source, gateway));
             }
         }
         let mut slots = Vec::with_capacity(span + extra_count);
         slots.resize(span, Slot::FREE);
         let mut extra_reserved = Vec::with_capacity(extra_count);
-        for &(m, ip) in &cfg.reservations {
+        for &(m, ip) in reservations {
             let v = u32::from(ip.get());
             if (start..=end).contains(&v) {
                 slots[usize::try_from(v - start).map_err(|_| PoolError::Capacity)?].reserved_for =
@@ -640,22 +675,7 @@ impl<L: RateLimiter> Pool<L> {
                 });
             }
         }
-        let dns_wire = cfg.dns_servers.iter().map(|ip| ip.get()).collect();
-        let ntp_wire = cfg.ntp_servers.iter().map(|ip| ip.get()).collect();
-        Ok(Self {
-            id: PoolId::mint(),
-            cfg,
-            dns_wire,
-            ntp_wire,
-            start_u32: start,
-            extra_reserved,
-            withdrawn: BTreeMap::new(),
-            slots,
-            next_free: 0,
-            limiter,
-            dirty: false,
-            next_probe: ProbeId(NonZeroU64::MIN),
-        })
+        Ok((slots, extra_reserved))
     }
 }
 

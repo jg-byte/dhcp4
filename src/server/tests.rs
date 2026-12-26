@@ -2165,3 +2165,82 @@ fn an_offer_is_finished_only_by_the_pool_that_made_it() {
         Some(Action::Reply(..))
     ));
 }
+
+#[test]
+fn reload_preserves_pending_probes_offers_and_quarantines() {
+    let mut pool = test_pool();
+    let owner = [2, 0, 0, 0, 0, 1];
+    let other = [2, 0, 0, 0, 0, 2];
+    let discover = req(owner, MessageType::Discover, None);
+    let Some(Action::Probe(pending)) = pool.handle_probed(&discover, secs(0)) else {
+        panic!("expected a probe");
+    };
+    let addr = pending.addr();
+    let ip = UnicastIpv4::new(addr).unwrap();
+    let conflict = |pool: &mut Pool, now, state| {
+        let before = pool.config().clone();
+        let Err(ReservationError::Conflict {
+            address,
+            state: actual,
+            remaining,
+        }) = pool.replace_reservations(vec![(other, ip)], now)
+        else {
+            panic!("expected a conflict with {state:?}")
+        };
+        assert_eq!((address, actual), (addr, state));
+        assert!(!remaining.is_zero());
+        assert_eq!(pool.config(), &before);
+    };
+    conflict(&mut pool, secs(1), AddressState::Probing);
+    pool.replace_reservations(vec![(owner, ip)], secs(1))
+        .unwrap();
+    assert!(matches!(
+        pool.finish_probe(pending, ProbeOutcome::NoConflict, secs(2)),
+        Some(Action::Reply(..))
+    ));
+    conflict(&mut pool, secs(3), AddressState::Offered);
+    pool.replace_reservations(vec![], secs(3)).unwrap();
+    assert!(pool.decline(
+        &Client {
+            mac: owner,
+            id: None
+        },
+        addr,
+        secs(4)
+    ));
+    conflict(&mut pool, secs(5), AddressState::Quarantined);
+    pool.replace_reservations(vec![(other, ip)], secs(604))
+        .unwrap();
+}
+
+#[test]
+fn reordering_extra_reservations_carries_leases_by_address() {
+    let mut pool = test_pool();
+    let owner = [2, 0, 0, 0, 0, 1];
+    let other = [2, 0, 0, 0, 0, 2];
+    let one = (owner, uip(192, 0, 2, 50));
+    let two = (other, uip(192, 0, 2, 51));
+    pool.replace_reservations(vec![one, two], secs(0)).unwrap();
+    let addr = one.1.get();
+    let client = Client {
+        mac: owner,
+        id: None,
+    };
+    assert!(pool.commit(&client, addr, secs(0)));
+    let before = pool.dump_leases(secs(1));
+    for update in [
+        vec![two],
+        vec![(owner, two.1)],
+        vec![two, two],
+        vec![(owner, uip(192, 0, 2, 1))],
+    ] {
+        assert!(pool.replace_reservations(update, secs(1)).is_err());
+        assert_eq!(pool.dump_leases(secs(1)), before);
+    }
+    pool.replace_reservations(vec![two, one], secs(1)).unwrap();
+    assert_eq!(pool.dump_leases(secs(1)), before);
+    assert!(pool.slots[pool.index_of(addr).unwrap()].held_by(&client, secs(1)));
+    pool.release(&client, addr, secs(2));
+    pool.replace_reservations(vec![], secs(2)).unwrap();
+    assert_eq!(pool.index_of(addr), None);
+}
