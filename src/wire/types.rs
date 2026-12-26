@@ -314,27 +314,43 @@ impl core::fmt::Display for InvalidHostname {
 impl std::error::Error for InvalidHostname {}
 
 /// Validated RFC 1123 ASCII hostname for Option 12 (`1..=63` bytes).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Hostname(String);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hostname {
+    bytes: [u8; MAX_HOSTNAME_LEN],
+    len: u8,
+}
+
+impl core::fmt::Debug for Hostname {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Hostname([redacted])")
+    }
+}
 
 impl Hostname {
     /// Accept a valid host name.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        is_valid_ascii_domain_bytes(s.as_bytes(), MAX_HOSTNAME_LEN, false)
-            .then(|| Self(s.to_owned()))
+        if !is_valid_ascii_domain_bytes(s.as_bytes(), MAX_HOSTNAME_LEN, false) {
+            return None;
+        }
+        let mut bytes = [0; MAX_HOSTNAME_LEN];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Some(Self {
+            bytes,
+            len: u8::try_from(s.len()).ok()?,
+        })
     }
 
     /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        std::str::from_utf8(self.as_bytes()).unwrap_or_default()
     }
 
     /// The name as bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+        &self.bytes[..usize::from(self.len)]
     }
 }
 
@@ -358,29 +374,25 @@ impl TryFrom<String> for Hostname {
     type Error = InvalidHostname;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if is_valid_ascii_domain_bytes(value.as_bytes(), MAX_HOSTNAME_LEN, false) {
-            Ok(Self(value))
-        } else {
-            Err(InvalidHostname)
-        }
+        value.parse()
     }
 }
 
 impl AsRef<str> for Hostname {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl AsRef<[u8]> for Hostname {
     fn as_ref(&self) -> &[u8] {
-        self.0.as_bytes()
+        self.as_bytes()
     }
 }
 
 impl core::fmt::Display for Hostname {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 

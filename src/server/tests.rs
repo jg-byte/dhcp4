@@ -37,6 +37,7 @@ fn req(mac: [u8; 6], msg_type: MessageType, requested_ip: Option<Ipv4Addr>) -> P
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     }
@@ -61,6 +62,7 @@ fn enforces_reservations_quarantine_and_option_omission() {
         mtu: Mtu::new(1500),
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![(pinned_mac, uip(10, 0, 10, 10))],
     })
@@ -139,6 +141,7 @@ fn test_pool() -> Pool {
         mtu: None,
         dnr: None,
         relays: vec![relay()],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![],
     })
@@ -583,7 +586,11 @@ fn every_pool_state(mut check: impl FnMut(&Pool<NoAdmission>, MonoTime)) {
             );
             leases.push(Lease::Quarantined(lifetime));
             for client in four_clients() {
-                let binding = Binding { client, lifetime };
+                let binding = Binding {
+                    client,
+                    lifetime,
+                    hostname: None,
+                };
                 leases.extend([
                     Lease::Probing(Probe {
                         binding,
@@ -715,6 +722,7 @@ fn restore_matches_its_specification_in_every_state() {
                     let mut expected = before;
                     if allowed {
                         let binding = Binding {
+                            hostname: None,
                             client: *client,
                             lifetime: Lifetime::new(now, saved.min(limit)),
                         };
@@ -759,6 +767,7 @@ fn clients_are_keyed_by_identifier_or_hardware_address() {
             assert_eq!(a.key() == b.key(), same, "{a:?} {b:?}");
             let slot = Slot {
                 lease: Lease::Bound(Binding {
+                    hostname: None,
                     client: *a,
                     lifetime: Lifetime::new(secs(0), Duration::from_secs(1)),
                 }),
@@ -1011,11 +1020,12 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                     && (usable(named) || (held == Some(named) && !probing));
                 assert_eq!(
                     committed, may_bind,
-                    "commit {client:?} {ip} from {before:?} at {now:?}"
+                    "commit {client:?} {ip} from {before:?}"
                 );
                 let mut expected = before;
                 if may_bind {
                     expected[named] = Lease::Bound(Binding {
+                        hostname: None,
                         client: *client,
                         lifetime: Lifetime::new(now, lease),
                     });
@@ -1032,12 +1042,8 @@ fn offer_and_commit_match_their_specification_in_every_state() {
 
             // Test a DISCOVER without a requested address once per client and state.
             for (named, requested) in NAMED_IPS.map(Some).into_iter().chain([None]).enumerate() {
-                for probe in [false, true] {
-                    let discovery = if probe {
-                        Assign::AfterProbe
-                    } else {
-                        Assign::Directly
-                    };
+                for discovery in [Assign::Directly, Assign::AfterProbe] {
+                    let probe = discovery == Assign::AfterProbe;
                     let mut pool = start.clone();
                     let allocation = pool.allocate_offer(client, requested, now, discovery);
                     let after = leases(&pool);
@@ -1067,6 +1073,7 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                                 after[i],
                                 Lease::Probing(Probe {
                                     binding: Binding {
+                                        hostname: None,
                                         client: *client,
                                         lifetime: Lifetime::new(now, PROBE_HOLD),
                                     },
@@ -1157,6 +1164,7 @@ fn finishing_a_probe_matches_its_specification_in_every_state() {
                         match outcome {
                             ProbeOutcome::NoConflict => {
                                 expected[named] = Lease::Offered(Binding {
+                                    hostname: None,
                                     client: *client,
                                     lifetime: Lifetime::new(now, OFFER_HOLD),
                                 });
@@ -1378,6 +1386,7 @@ fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![(pinned_mac, pinned_ip)],
     };
@@ -1436,6 +1445,7 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
             source: uip(10, 0, 9, 2),
             gateway: uip(10, 0, 10, 2),
         }],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![],
     })
@@ -1504,6 +1514,7 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![([2, 0, 0, 0, 0, 0xaa], uip(10, 0, 99, 10))],
     };
@@ -1526,6 +1537,7 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![(pinned_mac, pinned_ip)],
     })
@@ -1606,6 +1618,7 @@ fn server_filters_optional_reply_fields_by_client_param_req_list() {
         mtu: Mtu::new(1500),
         dnr: Some(dnr),
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![],
     })
@@ -1661,6 +1674,7 @@ fn reserved_mac_reclaims_static_ip_across_option61_changes() {
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![(res_mac, uip(192, 0, 2, 10))],
     })
@@ -1770,6 +1784,7 @@ fn dump_and_load_leases_persists_declined_quarantine_and_clamps_ttl() {
         mtu: None,
         dnr: None,
         relays: vec![],
+        preserve_client_name: false,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations: vec![],
     };
@@ -2243,4 +2258,81 @@ fn reordering_extra_reservations_carries_leases_by_address() {
     pool.release(&client, addr, secs(2));
     pool.replace_reservations(vec![], secs(2)).unwrap();
     assert_eq!(pool.index_of(addr), None);
+}
+
+#[test]
+fn client_names_are_opt_in_ephemeral_and_tied_to_the_exact_binding() {
+    let mac = [2, 0, 0, 0, 0, 1];
+    let ip = Ipv4Addr::new(192, 0, 2, 10);
+    let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
+    let name = crate::wire::Hostname::parse("test-printer");
+    let discover = Packet {
+        hostname: name,
+        client_id: Some(id),
+        ..req(mac, MessageType::Discover, Some(ip))
+    };
+    let mut pool = test_pool();
+    let request = Packet {
+        server_id: Some(pool.cfg.server_id.get()),
+        client_id: Some(id),
+        ..req(mac, MessageType::Request, Some(ip))
+    };
+    pool.step_pool(&discover, secs(0)).unwrap();
+    pool.step_pool(
+        &Packet {
+            hostname: name,
+            ..request
+        },
+        secs(1),
+    )
+    .unwrap();
+    assert_eq!(pool.client_name(ip, secs(1)), None);
+
+    let mut pool = test_pool();
+    pool.cfg.preserve_client_name = true;
+    let Some(Action::Probe(pending)) = pool.handle_probed(&discover, secs(0)) else {
+        panic!("expected a probe");
+    };
+    assert!(matches!(
+        pool.finish_probe(pending, ProbeOutcome::NoConflict, secs(1)),
+        Some(Action::Reply(..))
+    ));
+    assert_eq!(pool.client_name(ip, secs(1)), None);
+    let (_, raw, len) = pool.handle(&request, secs(2)).unwrap();
+    assert_eq!(decode(&raw[..len]).unwrap().hostname, None);
+    assert_eq!(pool.client_name(ip, secs(2)), Some("test-printer"));
+    assert!(!format!("{pool:?} {discover:?}").contains("test-printer"));
+    let saved = pool.dump_leases(secs(2));
+    assert!(!saved.contains("test-printer"));
+    let mut restored = Pool::new(pool.cfg.clone()).unwrap();
+    assert_eq!(restored.load_leases(&saved, secs(2)), 1);
+    assert_eq!(restored.client_name(ip, secs(2)), None);
+    assert_eq!(pool.client_name(ip, secs(3602)), None);
+
+    let renew = Packet {
+        hostname: crate::wire::Hostname::parse("office-printer"),
+        ciaddr: ip,
+        requested_ip: None,
+        server_id: None,
+        ..request
+    };
+    pool.step_pool(&renew, secs(3)).unwrap();
+    assert_eq!(pool.client_name(ip, secs(3)), Some("office-printer"));
+    let client = Client { mac, id: Some(id) };
+    let mut released = pool.clone();
+    released.release(&client, ip, secs(4));
+    assert_eq!(released.client_name(ip, secs(4)), None);
+    let mut declined = pool.clone();
+    assert!(declined.decline(&client, ip, secs(4)));
+    assert_eq!(declined.client_name(ip, secs(4)), None);
+    let changed = Packet {
+        mac: [2, 0, 0, 0, 0, 2],
+        hostname: None,
+        ..renew
+    };
+    assert_eq!(
+        pool.step_pool(&changed, secs(4)).unwrap().reply,
+        Reply::LeaseAck(ip)
+    );
+    assert_eq!(pool.client_name(ip, secs(4)), None);
 }

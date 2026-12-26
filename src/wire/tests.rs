@@ -650,3 +650,29 @@ fn wan_requests_only_address_route_timers_and_explicit_options() {
         }
     }
 }
+
+#[test]
+fn decode_only_exposes_bounded_valid_option_12_names() {
+    for (value, expected) in [
+        (b"Desk-1".as_slice(), Some("Desk-1")),
+        (b"-invalid", None),
+        (b"name with spaces", None),
+        (&[0xff], None),
+        (&[b'x'; 64], None),
+    ] {
+        let mut buf = vec![0; HEADER_LEN];
+        buf[..3].copy_from_slice(&[OP_BOOTREQUEST, HTYPE_ETHERNET, HLEN_ETHERNET]);
+        buf[236..240].copy_from_slice(&MAGIC_COOKIE);
+        buf.extend_from_slice(&[
+            OPT_MESSAGE_TYPE,
+            1,
+            1,
+            OPT_HOSTNAME,
+            u8::try_from(value.len()).unwrap(),
+        ]);
+        buf.extend_from_slice(value);
+        buf.push(OPT_END);
+        let packet = decode(&buf).unwrap();
+        assert_eq!(packet.hostname.as_ref().map(Hostname::as_str), expected);
+    }
+}

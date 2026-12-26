@@ -34,7 +34,7 @@ use dhcp4::lease::{MIN_LEASE_SECS, PrefixLen, UnicastIpv4};
 use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig, Relay, ReplyTarget};
 use dhcp4::wire::{
     DnrOption, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE, MessageType,
-    Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_MESSAGE_TYPE,
+    Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_HOSTNAME, OPT_MESSAGE_TYPE,
     OPT_RELAY_AGENT_INFO, OPT_REQUESTED_IP, OPT_SERVER_ID, decode,
 };
 
@@ -52,6 +52,7 @@ struct CfgIn {
     domain: bool,
     mtu: bool,
     dnr: bool,
+    names: bool,
 }
 
 #[derive(Debug, Arbitrary)]
@@ -158,6 +159,7 @@ fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
             })
             .into_iter()
             .collect(),
+        preserve_client_name: c.names,
         relay_hops: DEFAULT_RELAY_HOPS,
         reservations,
     })
@@ -178,6 +180,9 @@ fn encode_req(r: &Req) -> Vec<u8> {
     b[28..34].copy_from_slice(&mac(r.mac));
     b[236..240].copy_from_slice(&MAGIC_COOKIE);
     b.extend_from_slice(&[OPT_MESSAGE_TYPE, 1, 1 + r.msg % 8]);
+    if r.mac & 0x80 != 0 {
+        b.extend_from_slice(&[OPT_HOSTNAME, 3, b'p', b'c', b'0' + r.mac % 10]);
+    }
     if let Some(id) = r.client_id {
         b.extend_from_slice(&[OPT_CLIENT_ID, 2, 1, id % 4]);
     }
@@ -260,6 +265,7 @@ fuzz_target!(|input: Input| {
         };
         assert_eq!(pkt.op, OP_BOOTREQUEST);
         let reply = decode(&raw[..len]).expect("server emitted undecodable reply");
+        assert!(reply.hostname.is_none());
         assert_eq!(reply.op, OP_BOOTREPLY);
         assert_eq!(reply.xid, pkt.xid);
         assert_eq!(reply.mac, pkt.mac);

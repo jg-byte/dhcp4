@@ -72,6 +72,16 @@ impl Slot {
         let current = self.active(now);
         let bind = |client: &Client, lifetime| Binding {
             client: *client,
+            // A key can survive a MAC change, or a reserved MAC can change
+            // keys. Carry the label forward only for the exact same client.
+            hostname: match current {
+                Probing(Probe { binding: b, .. }) | Offered(b) | Bound(b)
+                    if b.client == *client =>
+                {
+                    b.hostname
+                }
+                _ => None,
+            },
             lifetime,
         };
         let offer_hold = Lifetime::new(now, OFFER_HOLD);

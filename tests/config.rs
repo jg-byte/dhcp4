@@ -603,8 +603,16 @@ fn examples_readme_shows_every_file_as_shipped() {
 }
 
 #[test]
-fn live_reservations_require_control_and_explicit_opt_in() {
+fn client_names_and_live_reservations_are_independent_opt_ins() {
     let spec = "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
+    assert!(!parse_pool_spec(spec).unwrap().1.preserve_client_name);
+    assert!(
+        parse_pool_spec(&format!("{spec},preserveClientName=true"))
+            .unwrap()
+            .1
+            .preserve_client_name
+    );
+    assert!(parse_pool_spec(&format!("{spec},preserveClientName=maybe")).is_err());
     let json = br#"{"allowReservationReload":true,"pools":[{"iface":"eth0","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"1h"}]}"#;
     assert!(matches!(
         ServerOptions::from_json(json),

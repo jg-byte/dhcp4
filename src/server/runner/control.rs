@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::{Lane, reservations::Reload};
 use crate::control::{
     self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, ReloadError,
@@ -12,7 +14,8 @@ use crate::control::{
 use crate::netlink::IfaceName;
 use crate::server::{
     AddressState::{Bound, Quarantined},
-    AddressView, MonoTime,
+    AddressView, MonoTime, Slot,
+    clock::whole_secs_rounded_up,
 };
 
 /// Only the kernel-authenticated peer can select a view.
@@ -47,14 +50,12 @@ pub(super) struct Context {
     pub statistics: Statistics,
 }
 
-/// The whole seconds left in `d`, rounded up, so nothing reads as lapsed early.
 fn whole_seconds(d: Duration) -> Duration {
-    Duration::from_secs(d.as_secs() + u64::from(d.subsec_nanos() > 0))
+    Duration::from_secs(whole_secs_rounded_up(d))
 }
 
-/// `view` of an address on `iface`, as the peer may see it.
-fn lease(iface: IfaceName, view: &AddressView, privileged: bool) -> control::Lease {
-    let lease = control::Lease {
+fn lease(iface: IfaceName, view: &AddressView) -> control::Lease {
+    control::Lease {
         iface,
         addr: view.addr,
         state: view.state,
@@ -63,37 +64,42 @@ fn lease(iface: IfaceName, view: &AddressView, privileged: bool) -> control::Lea
         mac: view.holder.map(|(mac, _)| mac),
         client_id: view.holder.and_then(|(_, id)| id),
         remaining: whole_seconds(view.remaining),
-    };
-    if privileged { lease } else { lease.withheld() }
+    }
 }
 
-/// Every managed address, numbered across all lanes and pools in order, with
-/// its interface: the order pages of leases follow.
+/// Keep the source slot for opt-in names. Number before filtering so every
+/// query uses the same cursor.
 fn addresses<L>(
     lanes: &[Lane<L>],
     now: MonoTime,
-) -> impl Iterator<Item = (u32, IfaceName, AddressView)> + '_ {
-    lanes
-        .iter()
-        .flat_map(move |lane| {
-            lane.pools
-                .iter()
-                .flat_map(move |pool| pool.addresses(now).map(move |view| (lane.iface, view)))
+) -> impl Iterator<Item = (u32, (control::Lease, &Slot))> {
+    (0..).zip(lanes.iter().flat_map(move |lane| {
+        lane.pools.iter().flat_map(move |pool| {
+            pool.addresses_with_slots(now)
+                .map(move |(view, slot)| (lease(lane.iface, &view), slot))
         })
-        .zip(0..)
-        .map(|((iface, view), n)| (n, iface, view))
+    }))
 }
 
 /// Take a page from `items`, numbered as the cursor counts, starting at
 /// `cursor`: at most [`PAGE_LEN`], and the cursor of the next if any is left.
-fn page<T>(items: impl Iterator<Item = (u32, T)>, cursor: u32) -> (Vec<T>, Option<u32>) {
+fn page<T, U>(
+    items: impl Iterator<Item = (u32, T)>,
+    cursor: u32,
+    withheld: bool,
+    project: impl Fn(T) -> U,
+) -> Page<U> {
     let mut items = items.skip_while(|(n, _)| *n < cursor);
-    let taken: Vec<T> = items
+    let taken = items
         .by_ref()
         .take(PAGE_LEN)
-        .map(|(_, item)| item)
+        .map(|(_, item)| project(item))
         .collect();
-    (taken, items.next().map(|(n, _)| n))
+    Page {
+        items: taken,
+        next: items.next().map(|(n, _)| n),
+        withheld,
+    }
 }
 
 fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
@@ -117,69 +123,60 @@ fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
 }
 
 fn pools<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response {
-    let all = lanes
-        .iter()
-        .flat_map(|lane| lane.pools.iter().map(move |pool| (lane.iface, pool)))
-        .zip(0..)
-        .map(|((iface, pool), n)| {
-            let cfg = pool.config();
-            let mut counts = Counts::default();
-            for view in pool.addresses(now) {
-                counts.add(view.state, view.reserved_for.is_some());
-            }
-            let summary = control::Pool {
-                iface,
-                server_id: cfg.server_id.get(),
-                prefix_len: cfg.subnet_mask.get(),
-                relay: !cfg.relays.is_empty(),
-                start: cfg.pool_start.get(),
-                end: cfg.pool_end.get(),
-                counts,
-            };
-            (n, summary)
-        });
-    let (items, next) = page(all, cursor);
-    Response::Pools(Page {
-        items,
-        next,
-        withheld: false,
-    })
+    let all = (0..).zip(
+        lanes
+            .iter()
+            .flat_map(|lane| lane.pools.iter().map(move |pool| (lane.iface, pool))),
+    );
+    Response::Pools(page(all, cursor, false, |(iface, pool)| {
+        let cfg = pool.config();
+        let mut counts = Counts::default();
+        for view in pool.addresses(now) {
+            counts.add(view.state, view.reserved_for.is_some());
+        }
+        control::Pool {
+            iface,
+            server_id: cfg.server_id.get(),
+            prefix_len: cfg.subnet_mask.get(),
+            relay: !cfg.relays.is_empty(),
+            start: cfg.pool_start.get(),
+            end: cfg.pool_end.get(),
+            counts,
+        }
+    }))
 }
 
 fn query<L>(lanes: &[Lane<L>], query: &Query, ctx: &Context, now: MonoTime) -> Response {
-    let found: Vec<_> = match query {
-        Query::Address(iface, addr) => {
+    let owner = ctx.access == Access::Owner;
+    let limit = match query {
+        Query::Address(iface, _) => {
             if !lanes.iter().any(|lane| lane.iface == *iface) {
                 return Response::Refused(Refusal::NoSuchInterface);
             }
-            addresses(lanes, now)
-                .filter(|(_, i, view)| i == iface && view.addr == *addr)
-                .take(1)
-                .collect()
+            1
         }
-        // Looking clients up by identity reveals where they are.
-        Query::Hardware(_) | Query::Client(_) if ctx.access != Access::Owner => {
+        Query::Hardware(_) | Query::Client(_) if !owner => {
             return Response::Refused(Refusal::Forbidden);
         }
-        Query::Hardware(mac) => addresses(lanes, now)
-            .filter(|(_, _, view)| view.holder.is_some_and(|(m, _)| m == *mac))
-            .take(PAGE_LEN)
-            .collect(),
-        Query::Client(id) => addresses(lanes, now)
-            .filter(|(_, _, view)| view.holder.is_some_and(|(_, i)| i == Some(*id)))
-            .take(PAGE_LEN)
-            .collect(),
+        _ => PAGE_LEN,
     };
-    if found.is_empty() && matches!(query, Query::Address(..)) {
+    let items: Vec<_> = addresses(lanes, now)
+        .map(|(_, (lease, _))| lease)
+        .filter(|lease| match query {
+            Query::Address(iface, addr) => lease.iface == *iface && lease.addr == *addr,
+            Query::Hardware(mac) => lease.mac == Some(*mac),
+            Query::Client(id) => lease.client_id == Some(*id),
+        })
+        .take(limit)
+        .map(|lease| if owner { lease } else { lease.withheld() })
+        .collect();
+    if items.is_empty() && matches!(query, Query::Address(..)) {
         return Response::Refused(Refusal::Unmanaged);
     }
     Response::Leases(Page {
-        items: found
-            .iter()
-            .map(|(_, iface, view)| lease(*iface, view, ctx.access == Access::Owner))
-            .collect(),
+        items,
         next: None,
-        withheld: ctx.access != Access::Owner,
+        withheld: !owner,
     })
 }
 
@@ -195,20 +192,37 @@ fn leases<L>(
     {
         return Response::Refused(Refusal::NoSuchInterface);
     }
-    let selected = addresses(lanes, now).filter(|(_, iface, view)| {
-        filter.iface.is_none_or(|i| i == *iface)
-            && filter.states.contains(view.state)
-            && (!filter.reserved || view.reserved_for.is_some())
+    let selected = addresses(lanes, now).filter(|(_, (lease, _))| {
+        filter.iface.is_none_or(|i| i == lease.iface)
+            && filter.states.contains(lease.state)
+            && (!filter.reserved || lease.reserved)
     });
-    let (items, next) = page(
-        selected.map(|(n, iface, view)| (n, lease(iface, &view, ctx.access == Access::Owner))),
-        cursor,
-    );
-    Response::Leases(Page {
-        items,
-        next,
-        withheld: ctx.access != Access::Owner,
-    })
+    let owner = ctx.access == Access::Owner;
+    Response::Leases(page(selected, cursor, !owner, |(lease, _)| {
+        if owner { lease } else { lease.withheld() }
+    }))
+}
+
+/// Both inventory versions share the same authorization, redaction and cursor.
+fn inventory_page<L, T>(
+    lanes: &[Lane<L>],
+    cursor: u32,
+    access: Access,
+    now: MonoTime,
+    project: impl Fn(&control::Lease, Option<crate::wire::Hostname>) -> T,
+) -> Result<Page<T>, Refusal> {
+    if access == Access::Observer {
+        return Err(Refusal::Forbidden);
+    }
+    let leases =
+        addresses(lanes, now).filter(|(_, (lease, _))| matches!(lease.state, Bound | Quarantined));
+    Ok(page(leases, cursor, true, |(lease, slot)| {
+        let mut item = lease.withheld();
+        if lease.state == Bound {
+            item.mac = lease.mac;
+        }
+        project(&item, slot.client_name(now).copied())
+    }))
 }
 
 /// Answer `request` from `lanes` at `now`.
@@ -221,26 +235,8 @@ fn answer<L>(request: &Request, lanes: &[Lane<L>], ctx: &Context, now: MonoTime)
             ..ctx.statistics
         }),
         Request::Inventory { cursor } => {
-            if ctx.access == Access::Observer {
-                return Response::Refused(Refusal::Forbidden);
-            }
-            let rows = addresses(lanes, now).filter_map(|(n, iface, view)| {
-                if !matches!(view.state, Bound | Quarantined) {
-                    return None;
-                }
-                // Start with the redacted view, then grant only the bound MAC.
-                let mut row = lease(iface, &view, false);
-                if view.state == Bound {
-                    row.mac = view.holder.map(|(mac, _)| mac);
-                }
-                Some((n, row))
-            });
-            let (items, next) = page(rows, *cursor);
-            Response::Leases(Page {
-                items,
-                next,
-                withheld: true,
-            })
+            inventory_page(lanes, *cursor, ctx.access, now, |lease, _| *lease)
+                .map_or_else(Response::Refused, Response::Leases)
         }
         Request::Pools { cursor } => pools(lanes, *cursor, now),
         Request::Lease(q) => query(lanes, q, ctx, now),
@@ -280,23 +276,48 @@ pub(super) fn dispatch<L>(
     now: MonoTime,
     allow_reload: bool,
 ) -> Reply {
-    if let Some(payload) = message.strip_prefix(&control::RELOAD) {
-        let result = reload(payload, lanes, ctx, now, allow_reload);
-        return Reply {
-            bytes: control::json::reload(result).to_string().into_bytes(),
-            refused: result.is_err(),
-            end_batch: true,
-        };
-    }
-    let response = match Request::decode(message) {
-        Ok(request) => answer(&request, lanes, ctx, now),
-        Err(DecodeError::Version) => Response::Refused(Refusal::Version),
-        Err(_) => Response::Refused(Refusal::Malformed),
+    let (value, refused) = match message.split_first_chunk() {
+        Some((&control::RELOAD, payload)) => {
+            let result = reload(payload, lanes, ctx, now, allow_reload);
+            (control::json::reload(result), result.is_err())
+        }
+        Some((&control::NAMES, cursor)) => {
+            let page = match cursor.try_into() {
+                Ok(bytes) => inventory_page(
+                    lanes,
+                    u32::from_be_bytes(bytes),
+                    ctx.access,
+                    now,
+                    control::json::inventory_lease,
+                ),
+                Err(_) => Err(Refusal::Malformed),
+            };
+            match page {
+                Ok(page) => (
+                    json!({"version": 2, "leases": page.items, "next": page.next}),
+                    false,
+                ),
+                Err(Refusal::Forbidden) => (json!({"version": 2, "error": "forbidden"}), true),
+                Err(_) => (json!({"version": 2, "error": "malformed"}), true),
+            }
+        }
+        _ => {
+            let response = match Request::decode(message) {
+                Ok(request) => answer(&request, lanes, ctx, now),
+                Err(DecodeError::Version) => Response::Refused(Refusal::Version),
+                Err(_) => Response::Refused(Refusal::Malformed),
+            };
+            return Reply {
+                bytes: response.encode(),
+                refused: matches!(response, Response::Refused(_)),
+                end_batch: false,
+            };
+        }
     };
     Reply {
-        bytes: response.encode(),
-        refused: matches!(response, Response::Refused(_)),
-        end_batch: false,
+        bytes: value.to_string().into_bytes(),
+        refused,
+        end_batch: true,
     }
 }
 

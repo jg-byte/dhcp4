@@ -329,7 +329,11 @@ enum CtlCommand {
     /// Counts since dhcp4d started.
     Statistics,
     /// Bound addresses and quarantines, without client IDs or reservation owners.
-    Inventory,
+    Inventory {
+        /// Include opt-in, client-advertised names in version 2 inventory.
+        #[arg(long)]
+        names: bool,
+    },
     /// Atomically replace reservations in the pools listed in a JSON file.
     ReloadReservations {
         /// Reservation document, read locally by dhcp4ctl.
@@ -412,6 +416,8 @@ pub fn ctl(
 pub enum CtlAction {
     /// A version 1 query.
     Query(Box<Request>),
+    /// Request version 2 inventory with voluntary client labels.
+    Names,
     /// Replace reservations using the local file.
     Reload(PathBuf),
 }
@@ -422,8 +428,9 @@ pub fn ctl_action(
 ) -> Result<(PathBuf, CtlAction), Box<dyn Error>> {
     let a = CtlArgs::try_parse_from(args)?;
     let request = match a.command {
+        CtlCommand::Inventory { names: true } => return Ok((a.socket, CtlAction::Names)),
         CtlCommand::ReloadReservations { file } => return Ok((a.socket, CtlAction::Reload(file))),
-        CtlCommand::Inventory => Request::Inventory { cursor: 0 },
+        CtlCommand::Inventory { names: false } => Request::Inventory { cursor: 0 },
         CtlCommand::Status => Request::Status,
         CtlCommand::Statistics => Request::Statistics,
         CtlCommand::Pools => Request::Pools { cursor: 0 },

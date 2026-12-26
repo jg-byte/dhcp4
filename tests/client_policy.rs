@@ -40,6 +40,7 @@ fn offer_packet(
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     }
@@ -179,6 +180,7 @@ fn client_identity_echo_and_rebinding_nak_policy() {
         renewal_time: None,
         rebinding_time: None,
         client_id: None,
+        hostname: None,
         param_req_list: None,
         relay_agent_info: None,
     };

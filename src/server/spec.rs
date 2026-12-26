@@ -147,6 +147,8 @@ pub(crate) struct PoolSpec {
     dnr: Option<String>,
     #[serde(default)]
     reservations: ReservationList,
+    #[serde(default, rename = "preserveClientName")]
+    preserve_client_name: bool,
     #[serde(default)]
     relays: Vec<RelaySpec>,
     hops: Option<u8>,
@@ -206,6 +208,11 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "domain" => pool.domain = Some(v.parse().map_err(|e| format!("domain {v:?}: {e}"))?),
             "mtu" => pool.mtu = Some(v.parse().map_err(|e| format!("mtu {v:?}: {e}"))?),
             "dnr" => pool.dnr = Some(v.to_owned()),
+            "preserveClientName" => {
+                pool.preserve_client_name = v
+                    .parse()
+                    .map_err(|_| "preserveClientName expects true or false")?;
+            }
             "reserve" => {
                 let (mac, ip) = v.split_once('=').ok_or("reserve expects MAC=IP")?;
                 pool.reservations.0.push(Reservation {
@@ -285,6 +292,7 @@ impl PoolSpec {
                     })
                     .collect(),
                 relay_hops: self.hops.unwrap_or(DEFAULT_RELAY_HOPS),
+                preserve_client_name: self.preserve_client_name,
                 reservations,
             },
         ))

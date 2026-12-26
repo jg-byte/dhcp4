@@ -99,6 +99,50 @@ fn inventory_exposes_only_bound_address_fields() {
 }
 
 #[test]
+fn named_inventory_checks_each_page_before_printing_any_rows() {
+    use crate::control::PAGE_LEN;
+    let bound = super::inventory_lease(
+        &lease(AddressState::Bound),
+        crate::wire::Hostname::parse("printer"),
+    );
+    let first = json!({"version":2,"leases":vec![bound.clone(); PAGE_LEN],"next":90});
+    let follow = |row| {
+        super::named_inventory(|cursor| match cursor {
+            0 => Ok(first.clone()),
+            90 => Ok(json!({"version":2,"leases":[row],"next":null})),
+            _ => unreachable!(),
+        })
+    };
+    let held = super::inventory_lease(
+        &lease(AddressState::Quarantined),
+        crate::wire::Hostname::parse("old"),
+    );
+    let result = follow(held.clone()).unwrap();
+    assert_eq!(result["leases"][0]["hostname"], "printer");
+    assert_eq!(result["leases"][PAGE_LEN]["mac"], json!(null));
+    assert!(result["leases"][PAGE_LEN].get("hostname").is_none());
+    for key in ["hostname", "mac", "clientId", "reservedFor"] {
+        let mut row = held.clone();
+        row[key] = json!("unexpected");
+        assert!(follow(row).is_err());
+    }
+    let mut invalid = bound;
+    invalid["hostname"] = json!("two labels");
+    assert!(follow(invalid).is_err());
+}
+
+#[test]
+fn named_inventory_does_not_echo_extra_fields_in_a_refusal() {
+    let result = super::named_inventory(|_| {
+        Ok(json!({
+            "version":2, "error":"forbidden", "clientId":"unexpected"
+        }))
+    })
+    .unwrap();
+    assert_eq!(result, json!({"version":2,"error":"forbidden"}));
+}
+
+#[test]
 fn reload_replies_reject_unexpected_fields_and_contradictory_results() {
     for invalid in [
         json!({"version":1,"applied":true,"pools":1}),

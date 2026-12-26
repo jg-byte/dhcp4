@@ -16,7 +16,7 @@ use super::{
     is_valid_subnet_host,
 };
 
-/// A saved binding or decline.
+/// A saved binding or decline. A name is never part of a saved claim.
 #[derive(Clone, Debug)]
 pub(super) struct Claim {
     client: Option<Client>,

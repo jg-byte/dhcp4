@@ -48,6 +48,7 @@ fn loopback_slash8_rejected_in_unicast_type_and_lease_validation() {
             renewal_time: None,
             rebinding_time: None,
             client_id: None,
+            hostname: None,
             param_req_list: None,
             relay_agent_info: None,
         };

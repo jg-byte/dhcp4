@@ -129,6 +129,30 @@ impl<L: RateLimiter> Pool<L> {
 }
 
 impl<L> Pool<L> {
+    fn remember_name(&mut self, ip: Ipv4Addr, pkt: &Packet, client: &Client, now: MonoTime) {
+        let Some(hostname) = pkt.hostname.filter(|_| self.cfg.preserve_client_name) else {
+            return;
+        };
+        let Some(idx) = self.index_of(ip) else { return };
+        let binding = match &mut self.slots[idx].lease {
+            Lease::Probing(p) => &mut p.binding,
+            Lease::Offered(b) => b,
+            Lease::Bound(b) if pkt.msg_type == MessageType::Request => b,
+            _ => return,
+        };
+        if binding.client != *client {
+            return;
+        }
+        binding.hostname = Some(hostname);
+        if pkt.msg_type == MessageType::Discover
+            && self
+                .pending_name_expiry
+                .is_none_or(|first| binding.lifetime.remaining(now) < first.remaining(now))
+        {
+            self.pending_name_expiry = Some(binding.lifetime);
+        }
+    }
+
     fn step_request(
         &mut self,
         pkt: &Packet,
@@ -170,6 +194,7 @@ impl<L> Pool<L> {
             RequestState::RenewOrRebind(ip) => (ip, bound? == ip),
         };
         if acceptable && self.commit(client, ip, now) {
+            self.remember_name(ip, pkt, client, now);
             Some(ReplyDecision {
                 target,
                 reply: Reply::LeaseAck(ip),
@@ -240,16 +265,17 @@ impl<L> Pool<L> {
         };
         let decision = match pkt.msg_type {
             MessageType::Discover => {
-                return Some(
-                    match self.allocate_offer(&client, pkt.requested_ip, now, assign)? {
-                        Allocation::Offer(ip) => Decision::Reply(ReplyDecision {
-                            target: relay_target.unwrap_or(ReplyTarget::Broadcast),
-                            reply: Reply::Offer(ip),
-                            flags: pkt.flags,
-                        }),
-                        Allocation::Probe(ip, id) => Decision::Probe(ip, id),
-                    },
-                );
+                let allocation = self.allocate_offer(&client, pkt.requested_ip, now, assign)?;
+                let (Allocation::Offer(ip) | Allocation::Probe(ip, _)) = allocation;
+                self.remember_name(ip, pkt, &client, now);
+                return Some(match allocation {
+                    Allocation::Offer(ip) => Decision::Reply(ReplyDecision {
+                        target: relay_target.unwrap_or(ReplyTarget::Broadcast),
+                        reply: Reply::Offer(ip),
+                        flags: pkt.flags,
+                    }),
+                    Allocation::Probe(ip, id) => Decision::Probe(ip, id),
+                });
             }
             MessageType::Request => {
                 self.step_request(pkt, &client, (target, relay_target), assign, now)
@@ -308,7 +334,10 @@ impl<L> Pool<L> {
                 pool: self.id,
                 id,
                 addr,
-                packet: *pkt,
+                packet: Packet {
+                    hostname: pkt.hostname.filter(|_| self.cfg.preserve_client_name),
+                    ..*pkt
+                },
             }),
         }
     }

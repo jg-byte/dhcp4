@@ -6,6 +6,7 @@ use crate::arp::engine::Allowed;
 use crate::netlink::IfaceName;
 use crate::server::{
     Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool, RateLimiter,
+    Slot,
 };
 use crate::wire::{MessageType, Packet};
 use std::io;
@@ -37,6 +38,27 @@ const SNAPSHOT_RETRY: Duration = Duration::from_secs(5);
 struct Origin {
     source: std::net::SocketAddrV4,
     hops: u8,
+}
+
+/// Clear expired entries selected by `lifetime` and return the next deadline.
+/// Saved leases and provisional names have independent wakeups because only
+/// the former need a snapshot.
+fn prune_slots<'a>(
+    slots: impl Iterator<Item = &'a mut Slot>,
+    now: MonoTime,
+    lifetime: impl Fn(&Lease) -> Option<Lifetime>,
+) -> Option<Lifetime> {
+    slots
+        .filter_map(|slot| {
+            let expiry = lifetime(&slot.lease)?;
+            if expiry.passed(now) {
+                slot.lease = Lease::Free;
+                None
+            } else {
+                Some(expiry)
+            }
+        })
+        .min_by_key(|expiry| expiry.remaining(now))
 }
 
 /// One socket and snapshot per interface. The first pool serves direct clients.
@@ -80,21 +102,11 @@ impl<L> Lane<L> {
     /// when the table changes, never by scanning the slots on every poll.
     fn prune(&mut self, now: MonoTime) {
         let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
-        let managed = slots
-            .filter_map(|slot| {
-                let expiry = match &slot.lease {
-                    Lease::Bound(b) | Lease::Retired(b) => b.lifetime,
-                    Lease::Quarantined(lifetime) => *lifetime,
-                    _ => return None,
-                };
-                if expiry.passed(now) {
-                    slot.lease = Lease::Free;
-                    None
-                } else {
-                    Some(expiry)
-                }
-            })
-            .min_by_key(|expiry| expiry.remaining(now));
+        let managed = prune_slots(slots, now, |lease| match lease {
+            Lease::Bound(b) | Lease::Retired(b) => Some(b.lifetime),
+            Lease::Quarantined(lifetime) => Some(*lifetime),
+            _ => None,
+        });
         let withdrawn = self.pools.iter_mut().flat_map(|pool| {
             pool.withdrawn
                 .retain(|_, claim| !claim.lifetime.passed(now));
@@ -104,6 +116,34 @@ impl<L> Lane<L> {
             .into_iter()
             .chain(withdrawn)
             .min_by_key(|expiry| expiry.remaining(now));
+    }
+
+    // Provisional labels may come solely from DISCOVER. Sweep their
+    // short-lived holds without triggering a lease file write.
+    fn pending_names_in(&self, now: MonoTime) -> Option<Duration> {
+        self.pools
+            .iter()
+            .filter_map(|pool| pool.pending_name_expiry)
+            .map(|expiry| expiry.remaining(now))
+            .min()
+    }
+
+    fn prune_pending_names(&mut self, now: MonoTime) {
+        for pool in &mut self.pools {
+            if pool
+                .pending_name_expiry
+                .is_some_and(|expiry| expiry.passed(now))
+            {
+                pool.pending_name_expiry = prune_slots(pool.slots.iter_mut(), now, |lease| {
+                    let binding = match lease {
+                        Lease::Probing(p) => &p.binding,
+                        Lease::Offered(b) => b,
+                        _ => return None,
+                    };
+                    binding.hostname.map(|_| binding.lifetime)
+                });
+            }
+        }
     }
 
     /// A failed save takes precedence over an already expired deadline.
