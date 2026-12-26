@@ -120,6 +120,16 @@ socket access can still read status, counts and redacted address states.
 Root and the server account can request inventory without `inventoryUid`.
 Only those two accounts can search by identity in ordinary lease queries.
 
+To display client-advertised names, set `"preserveClientName": true` on
+each selected pool and run `dhcp4ctl inventory --names`. This returns version
+2 with an optional `hostname` on bound rows. The same inventory permissions
+apply. Plain `inventory` still returns version 1 without names. Names are
+untrusted and may identify people. See [lease privacy](PRIVACY.md).
+
+The CLI checks every inventory page before printing the result. Each page
+reflects the state at the time of its request. Leases and reservations can
+change between pages.
+
 ## Live reservation changes
 
 Set `"control": true` and `"allowReservationReload": true` on the server.

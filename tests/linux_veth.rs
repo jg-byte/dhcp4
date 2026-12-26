@@ -1579,13 +1579,15 @@ fn check_reload(control: &Path, mac: &str) {
     let (code, applied) = replace(mac, 0);
     assert_eq!(code, Some(0), "{applied}");
     assert_eq!(applied["applied"], true);
-    let (_, inventory) = dhcp4ctl(control, INVENTORY_UID, &["inventory"]);
+    let (_, inventory) = dhcp4ctl(control, INVENTORY_UID, &["inventory", "--names"]);
     assert!(
         inventory["leases"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["mac"] == mac && row["reserved"] == true)
+            .any(|row| row["mac"] == mac
+                && row["reserved"] == true
+                && row["hostname"] == "test-printer")
     );
 }
 
@@ -1598,6 +1600,21 @@ fn check_inventory(control: &Path) {
     assert_eq!(bound["interface"], "br-s");
     assert_eq!(bound["address"], "10.200.41.11");
     let mac = bound["mac"].as_str().unwrap();
+    assert!(bound.get("hostname").is_none());
+    let (code, named) = dhcp4ctl(control, INVENTORY_UID, &["inventory", "--names"]);
+    assert_eq!(code, Some(0), "{named}");
+    assert_eq!(named["version"], 2);
+    let rows = named["leases"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["mac"] == mac && row["hostname"] == "test-printer")
+    );
+    assert!(rows.iter().all(|row| row.get("clientId").is_none()
+        && row.get("reservedFor").is_none()
+        && (row["state"] == "bound" || row.get("hostname").is_none())));
+    let (code, denied) = dhcp4ctl(control, HELPER_UID, &["inventory", "--names"]);
+    assert_eq!(code, Some(1), "{denied}");
+    assert_eq!(denied["error"], "forbidden");
     check_reload(control, mac);
     assert!(
         leases
@@ -1629,7 +1646,7 @@ fn supervised_arp_helper_can_restart_without_the_server() {
         "arpProbe": true,
         "arpHelper": { "socket": path, "helperUid": HELPER_UID, "serverUid": CLIENT_UID },
         "pools": [{
-            "iface": "br-s", "server": "10.200.41.1", "cidr": "10.200.41.0/24",
+            "preserveClientName": true, "iface": "br-s", "server": "10.200.41.1", "cidr": "10.200.41.0/24",
             "lease": "60s", "start": "10.200.41.10", "end": "10.200.41.12"
         }]
     });
@@ -1669,6 +1686,8 @@ fn supervised_arp_helper_can_restart_without_the_server() {
             DHCPC_BIN,
             "--allow-root",
             &format!("veth-{ns}"),
+            "--hostname",
+            "test-printer",
         ]);
         DaemonGuard::spawn_command(ns, cmd, tmp.0.join(ns))
     };

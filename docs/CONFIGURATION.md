@@ -56,6 +56,7 @@ for its account if they are missing. Otherwise they must already exist.
 | `domain` | not sent | Domain name for clients. |
 | `mtu` | not sent | Packet size (MTU) for clients, from 576 to 9000. |
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
+| `preserveClientName` | `false` | Keeps valid client-advertised Option 12 names in memory for [named inventory](DEPLOYMENT.md#lease-inventory). Enable separately for each trusted pool. |
 | `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |

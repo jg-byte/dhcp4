@@ -484,10 +484,12 @@ fn json_reply(
 fn dispatch_keeps_malformed_requests_in_their_wire_format() {
     let mut links = lanes();
     let ctx = ctx(true);
-    assert_eq!(
-        json_reply(&crate::control::RELOAD, &mut links, &ctx, at(1), true)["error"],
-        "invalidLength"
-    );
+    for message in [&[2, 2][..], &[2, 2, 0, 0, 0], &[2, 2, 0, 0, 0, 0, 0]] {
+        assert_eq!(
+            json_reply(message, &mut links, &ctx, at(1), false)["error"],
+            "malformed"
+        );
+    }
     let mut message = Request::Status.encode();
     let status = super::dispatch(&message, &mut links, &ctx, at(1), false);
     assert!(!status.end_batch && !status.refused);
@@ -635,6 +637,67 @@ fn reload_respects_the_arp_helpers_address_scope_even_when_disconnected() {
         ),
         Ipv4Addr::new(10, 0, 0, 200)
     );
+}
+
+#[test]
+fn pending_names_expire_without_a_snapshot_or_followup_request() {
+    let mut links = lanes();
+    let link = &mut links[0];
+    let pool = &mut link.pools[0];
+    pool.cfg.preserve_client_name = true;
+    let mut discover = packet(OWNER, MessageType::Discover);
+    discover.hostname = crate::wire::Hostname::parse("test-printer");
+    pool.step_pool(&discover, at(1)).unwrap();
+    assert_eq!(link.pending_names_in(at(2)), Some(Duration::from_secs(29)));
+    link.prune_pending_names(at(31));
+    assert_eq!(link.pools[0].slots[0].lease, crate::server::Lease::Free);
+    assert_eq!(link.pending_names_in(at(31)), None);
+    assert_eq!(link.maintenance_in(at(31)), None);
+}
+
+#[test]
+fn named_inventory_pages_fit_the_socket_and_keep_v1_unchanged() {
+    let mut links = lanes();
+    let pool = &mut links[0].pools[0];
+    pool.cfg.preserve_client_name = true;
+    let label = "a".repeat(63);
+    for n in 1..=u8::try_from(PAGE_LEN + 1).unwrap() {
+        let mac = [2, 0, 0, 0, 0, n];
+        let ip = take(pool, mac, None, false, at(0));
+        let renewal = Packet {
+            ciaddr: ip,
+            hostname: crate::wire::Hostname::parse(&label),
+            ..packet(mac, MessageType::Request)
+        };
+        pool.step_pool(&renewal, at(1)).unwrap();
+    }
+    let mut reader = ctx(false);
+    reader.access = super::Access::Inventory;
+    let v1 = leases(answer(
+        &Request::Inventory { cursor: 0 },
+        &links,
+        &reader,
+        at(2),
+    ));
+    assert!(
+        !crate::control::json::inventory(&v1)
+            .to_string()
+            .contains(&label)
+    );
+    let mut cursor = 0u32;
+    for expected in [PAGE_LEN, 1] {
+        let mut msg = crate::control::NAMES.to_vec();
+        msg.extend(cursor.to_be_bytes());
+        let denied = json_reply(&msg, &mut links, &ctx(false), at(2), false);
+        assert_eq!(denied["error"], "forbidden");
+        let page = json_reply(&msg, &mut links, &reader, at(2), false);
+        assert!(page.to_string().len() <= crate::control::MAX_RESPONSE_LEN);
+        let rows = page["leases"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        assert!(rows.iter().all(|row| row["hostname"] == label));
+        cursor = u32::try_from(page["next"].as_u64().unwrap_or_default()).unwrap();
+    }
+    assert_eq!(cursor, 0);
 }
 
 fn extra_reservation(mac: &str) -> serde_json::Value {

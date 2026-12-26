@@ -2,9 +2,10 @@
 
 //! The management protocol between `dhcp4d` and `dhcp4ctl`.
 //!
-//! Reservation reloads use a two-byte header, [2, 1], followed by the
-//! reservation JSON document. The reply is JSON. The read-only version 1
-//! format below is unchanged.
+//! Version 2 extensions use separate messages with a two-byte header:
+//! `[2, 1]` followed by the reservation JSON document or `[2, 2]` followed
+//! by a big-endian u32 inventory cursor. Their replies are JSON documents.
+//! The read-only version 1 format below is unchanged.
 //!
 //! Each request and each response is one `SOCK_SEQPACKET` message, so the
 //! kernel keeps their boundaries. Requests have one fixed layout; responses a
@@ -410,6 +411,13 @@ pub struct Lease {
 }
 
 impl Lease {
+    fn valid_inventory(&self) -> bool {
+        self.client_id.is_none()
+            && self.reserved_for.is_none()
+            && (self.state == AddressState::Bound
+                || (self.state == AddressState::Quarantined && self.mac.is_none()))
+    }
+
     /// The same lease without hardware addresses or client identifiers.
     #[must_use]
     pub fn withheld(self) -> Self {
@@ -852,15 +860,7 @@ const _: () = assert!(36 + CLIENT_ID_LEN == REQUEST_LEN);
 fn valid_inventory(response: &Response) -> bool {
     match response {
         Response::Refused(_) => true,
-        Response::Leases(page) => {
-            page.withheld
-                && page.items.iter().all(|row| {
-                    row.client_id.is_none()
-                        && row.reserved_for.is_none()
-                        && (row.state == AddressState::Bound
-                            || (row.state == AddressState::Quarantined && row.mac.is_none()))
-                })
-        }
+        Response::Leases(page) => page.withheld && page.items.iter().all(Lease::valid_inventory),
         _ => false,
     }
 }
@@ -932,6 +932,8 @@ pub(crate) mod json;
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const RELOAD: [u8; 2] = [2, 1];
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const NAMES: [u8; 2] = [2, 2];
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const MAX_RELOAD_LEN: usize = 192 * 1024;
 #[cfg(any(target_os = "linux", test))]

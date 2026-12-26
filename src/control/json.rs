@@ -149,25 +149,97 @@ pub(crate) fn checked_reload(reply: Value) -> std::io::Result<Value> {
     Ok(reply)
 }
 
-/// A portable read-only lease inventory. Explicitly select the public fields.
+/// Both versions expose only these fields. Only a bound lease may identify a client.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn inventory(page: &Page<Lease>) -> Value {
+pub(crate) fn inventory_lease(lease: &Lease, name: Option<crate::wire::Hostname>) -> Value {
+    let bound = lease.state == AddressState::Bound;
+    let mut item = json!({
+        "role": "server",
+        "interface": lease.iface.as_str(),
+        "address": lease.addr,
+        "state": lease.state,
+        "reserved": lease.reserved,
+        "mac": lease.mac.filter(|_| bound).map(mac),
+        "remainingSeconds": lease.remaining.as_secs(),
+    });
+    if bound && let Some(name) = name {
+        item["hostname"] = json!(name.as_str());
+    }
+    item
+}
+
+/// As for binary control messages, require the canonical encoding. Comparing
+/// the entire object rejects extra fields, including private identifiers.
+#[cfg(any(target_os = "linux", test))]
+fn checked_inventory_lease(item: &Value) -> Option<()> {
+    let lease = Lease {
+        iface: Deserialize::deserialize(&item["interface"]).ok()?,
+        addr: Deserialize::deserialize(&item["address"]).ok()?,
+        state: Deserialize::deserialize(&item["state"]).ok()?,
+        reserved: item["reserved"].as_bool()?,
+        mac: match item["mac"].as_str() {
+            Some(mac) => Some(crate::wire::parse_mac(mac).ok()?),
+            None => None,
+        },
+        remaining: std::time::Duration::from_secs(item["remainingSeconds"].as_u64()?),
+        client_id: None,
+        reserved_for: None,
+    };
+    let name = Deserialize::deserialize(&item["hostname"]).ok()?;
+    (lease.valid_inventory() && *item == inventory_lease(&lease, name)).then_some(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn inventory(page: &Page<Lease>) -> Value {
     let items: Vec<_> = page
         .items
         .iter()
-        .map(|l| {
-            json!({
-                "role": "server",
-                "interface": l.iface.to_string(),
-                "address": l.addr.to_string(),
-                "state": l.state,
-                "reserved": l.reserved,
-                "mac": l.mac.map(mac),
-                "remainingSeconds": l.remaining.as_secs(),
-            })
-        })
+        .map(|lease| inventory_lease(lease, None))
         .collect();
     json!({"version":1,"leases":items})
+}
+
+/// Validate each page before joining it. Never pass untrusted rows or error
+/// objects straight through to the CLI.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn named_inventory(
+    mut ask: impl FnMut(u32) -> std::io::Result<Value>,
+) -> std::io::Result<Value> {
+    use std::io;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid inventory page");
+    let mut cursor = 0;
+    let mut leases = Vec::new();
+    loop {
+        let mut page = ask(cursor)?;
+        if page["version"] != 2 {
+            return Err(invalid());
+        }
+        if let Some(error) = page.get("error") {
+            return match error.as_str() {
+                Some("forbidden" | "malformed") => Ok(json!({"version":2,"error":error})),
+                _ => Err(invalid()),
+            };
+        }
+        let next = page.get("next").ok_or_else(invalid)?.clone();
+        let rows = page["leases"].as_array_mut().ok_or_else(invalid)?;
+        if rows.len() > super::PAGE_LEN
+            || (!next.is_null() && rows.len() != super::PAGE_LEN)
+            || rows
+                .iter()
+                .any(|item| checked_inventory_lease(item).is_none())
+        {
+            return Err(invalid());
+        }
+        leases.append(rows);
+        if next.is_null() {
+            return Ok(json!({"version": 2, "leases": leases}));
+        }
+        cursor = next
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > cursor)
+            .ok_or_else(invalid)?;
+    }
 }
 
 /// `response` as JSON.

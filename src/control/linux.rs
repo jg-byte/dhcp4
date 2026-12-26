@@ -83,6 +83,14 @@ fn reload(channel: &Channel, file: &Path) -> io::Result<Value> {
     super::json::checked_reload(exchange_json(channel, &message)?)
 }
 
+fn named_inventory(channel: &Channel) -> io::Result<Value> {
+    super::json::named_inventory(|cursor| {
+        let mut message = super::NAMES.to_vec();
+        message.extend(cursor.to_be_bytes());
+        exchange_json(channel, &message)
+    })
+}
+
 fn print_result(value: &Value) -> Result<(), Box<dyn std::error::Error>> {
     println!("{value}");
     if value.get("error").is_some() || value["applied"] == false {
@@ -102,6 +110,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let channel = connect_path(&socket, TIMEOUT).map_err(failed)?;
     let request = match action {
         CtlAction::Query(request) => *request,
+        CtlAction::Names => return print_result(&named_inventory(&channel).map_err(failed)?),
         CtlAction::Reload(file) => return print_result(&reload(&channel, &file)?),
     };
     let response = follow(request, |r| ask(&channel, r)).map_err(failed)?;
