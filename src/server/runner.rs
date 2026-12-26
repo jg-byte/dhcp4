@@ -2,6 +2,7 @@
 
 //! dhcp4d persistence and Linux event loop.
 
+use crate::arp::engine::Allowed;
 use crate::netlink::IfaceName;
 use crate::server::{
     Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool, RateLimiter,
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 mod control;
 mod probes;
+mod reservations;
 
 /// Load the table saved for `iface` into each of its pools.
 fn load_leases<L, S: LeaseStore + ?Sized>(
@@ -41,6 +43,8 @@ struct Origin {
 struct Lane<L = LocalRateLimiter> {
     iface: IfaceName,
     pools: Vec<Pool<L>>,
+    /// The helper is authorized against the direct pool at startup, before reloads.
+    probe_scope: Allowed,
     /// First saved lease or quarantine to expire, even on an idle network.
     expiry: Option<Lifetime>,
     /// When the latest snapshot failed to save, if it did.
@@ -52,9 +56,13 @@ struct Lane<L = LocalRateLimiter> {
 
 impl<L> Lane<L> {
     fn new(iface: IfaceName, pools: Vec<Pool<L>>) -> Self {
+        let probe_scope = pools.first().map_or_else(Allowed::default, |pool| {
+            Allowed::new(pool.config().allocatable())
+        });
         Self {
             iface,
             pools,
+            probe_scope,
             failed_at: None,
             expiry: None,
             saves: 0,

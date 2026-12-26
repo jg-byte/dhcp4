@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Answering management requests from the lanes as they stand: read-only
-//! projections taken within one pass of the event loop, so `dhcp4d`'s pools
-//! stay the only authority over their state.
+//! Answer management requests within one pass of the event loop.
 
 use std::time::Duration;
 
-use super::Lane;
+use super::{Lane, reservations::Reload};
 use crate::control::{
-    self, Counts, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response, Saving,
-    Statistics, Status,
+    self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, ReloadError,
+    Request, Response, Saving, Statistics, Status,
 };
 use crate::netlink::IfaceName;
 use crate::server::{
@@ -214,12 +212,7 @@ fn leases<L>(
 }
 
 /// Answer `request` from `lanes` at `now`.
-pub(super) fn answer<L>(
-    request: &Request,
-    lanes: &[Lane<L>],
-    ctx: &Context,
-    now: MonoTime,
-) -> Response {
+fn answer<L>(request: &Request, lanes: &[Lane<L>], ctx: &Context, now: MonoTime) -> Response {
     match request {
         Request::Status => Response::Status(status(lanes, ctx)),
         Request::Statistics => Response::Statistics(Statistics {
@@ -252,6 +245,58 @@ pub(super) fn answer<L>(
         Request::Pools { cursor } => pools(lanes, *cursor, now),
         Request::Lease(q) => query(lanes, q, ctx, now),
         Request::Leases { filter, cursor } => leases(lanes, filter, *cursor, ctx, now),
+    }
+}
+
+pub(super) struct Reply {
+    pub bytes: Vec<u8>,
+    pub refused: bool,
+    /// Limit each peer to one potentially expensive operation per wakeup.
+    pub end_batch: bool,
+}
+
+fn reload<L>(
+    payload: &[u8],
+    lanes: &mut [Lane<L>],
+    ctx: &Context,
+    now: MonoTime,
+    enabled: bool,
+) -> Result<usize, ReloadError> {
+    if !enabled || ctx.access != Access::Owner {
+        return Err(ReloadError::Forbidden);
+    }
+    if payload.is_empty() || payload.len() > control::MAX_RELOAD_LEN {
+        return Err(ReloadError::InvalidLength);
+    }
+    let batch: Reload = serde_json::from_slice(payload).map_err(|_| ReloadError::Malformed)?;
+    batch.apply(lanes, ctx.probing != Probing::Off, now)
+}
+
+/// Select the wire format once, before parsing the body.
+pub(super) fn dispatch<L>(
+    message: &[u8],
+    lanes: &mut [Lane<L>],
+    ctx: &Context,
+    now: MonoTime,
+    allow_reload: bool,
+) -> Reply {
+    if let Some(payload) = message.strip_prefix(&control::RELOAD) {
+        let result = reload(payload, lanes, ctx, now, allow_reload);
+        return Reply {
+            bytes: control::json::reload(result).to_string().into_bytes(),
+            refused: result.is_err(),
+            end_batch: true,
+        };
+    }
+    let response = match Request::decode(message) {
+        Ok(request) => answer(&request, lanes, ctx, now),
+        Err(DecodeError::Version) => Response::Refused(Refusal::Version),
+        Err(_) => Response::Refused(Refusal::Malformed),
+    };
+    Reply {
+        bytes: response.encode(),
+        refused: matches!(response, Response::Refused(_)),
+        end_batch: false,
     }
 }
 

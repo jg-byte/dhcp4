@@ -287,9 +287,12 @@ struct ServerInline {
     /// Probe fresh addresses for conflicts through dhcp4arp before offering them.
     #[arg(long)]
     arp_probe: bool,
-    /// Answer read-only management queries (dhcp4ctl) on the control listener: inherited, or made at /run/dhcp4d/control.
+    /// Enable the dhcp4ctl listener, inherited or created at /run/dhcp4d/control.
     #[arg(long)]
     control: bool,
+    /// Let root and the server user replace reservations over the control socket.
+    #[arg(long, requires = "control")]
+    allow_reservation_reload: bool,
 }
 
 /// Check fresh offers for dhcp4d over ARP.
@@ -309,7 +312,7 @@ struct ArpHelperArgs {
 #[command(
     name = "dhcp4ctl",
     version,
-    about = "Ask a running dhcp4d about its pools and leases; read-only, printed as JSON"
+    about = "Inspect dhcp4d or reload reservations. Print the result as JSON"
 )]
 struct CtlArgs {
     /// dhcp4d's management socket.
@@ -327,6 +330,11 @@ enum CtlCommand {
     Statistics,
     /// Bound addresses and quarantines, without client IDs or reservation owners.
     Inventory,
+    /// Atomically replace reservations in the pools listed in a JSON file.
+    ReloadReservations {
+        /// Reservation document, read locally by dhcp4ctl.
+        file: PathBuf,
+    },
     /// Each pool, with how many addresses are in each state.
     Pools,
     /// The lease of one address, or those a client holds.
@@ -385,8 +393,8 @@ impl From<StateArg> for AddressState {
     }
 }
 
-/// Parse `dhcp4ctl` arguments including the program name: the management
-/// socket, and the first request to send.
+/// Parse the socket and first request for a version 1 `dhcp4ctl` query.
+/// See [`ctl_action`] for all operations.
 ///
 /// # Errors
 ///
@@ -394,8 +402,27 @@ impl From<StateArg> for AddressState {
 pub fn ctl(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<(PathBuf, Request), Box<dyn Error>> {
+    match ctl_action(args)? {
+        (socket, CtlAction::Query(request)) => Ok((socket, *request)),
+        _ => Err("extended command requires ctl_action".into()),
+    }
+}
+
+/// A management operation selected by `dhcp4ctl`.
+pub enum CtlAction {
+    /// A version 1 query.
+    Query(Box<Request>),
+    /// Replace reservations using the local file.
+    Reload(PathBuf),
+}
+
+/// Parse all `dhcp4ctl` operations including the version 2 extensions.
+pub fn ctl_action(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+) -> Result<(PathBuf, CtlAction), Box<dyn Error>> {
     let a = CtlArgs::try_parse_from(args)?;
     let request = match a.command {
+        CtlCommand::ReloadReservations { file } => return Ok((a.socket, CtlAction::Reload(file))),
         CtlCommand::Inventory => Request::Inventory { cursor: 0 },
         CtlCommand::Status => Request::Status,
         CtlCommand::Statistics => Request::Statistics,
@@ -423,7 +450,7 @@ pub fn ctl(
             cursor: 0,
         },
     };
-    Ok((a.socket, request))
+    Ok((a.socket, CtlAction::Query(Box::new(request))))
 }
 
 /// Parse ARP helper arguments, dhcp4d's own, including the program name. A
@@ -531,7 +558,8 @@ impl ServerSettings {
             Ok(
                 ServerOptions::new(self.inline.pools, self.inline.lease_dir)?
                     .with_arp_probe(self.inline.arp_probe)
-                    .with_control(self.inline.control),
+                    .with_control(self.inline.control)
+                    .with_reservation_reload(self.inline.allow_reservation_reload)?,
             )
         })
     }

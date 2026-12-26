@@ -154,7 +154,7 @@ impl<L> Pool<L> {
             self.dirty = true;
             return false;
         }
-        // A reservation can be absent at the next startup.
+        // A runtime-only reservation can be absent at the next startup.
         // Keep the claim without adding the address to the allocation policy.
         let Some(idx) = self.index_of(ip) else {
             let Entry::Vacant(entry) = self.withdrawn.entry(ip) else {

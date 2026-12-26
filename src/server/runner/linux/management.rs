@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Serve a bounded set of read-only control connections.
+//! Serve a bounded set of control connections.
 
 use std::error::Error;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
+use super::super::control::{Access, Context, dispatch};
 use super::poll::Ready;
-use crate::config::Features;
-
-use super::super::control::{Access, Context, answer as answer_request};
 use super::{Lane, MAX_BATCH};
+use crate::config::Features;
 use crate::control::{self, Probing, Statistics};
 use crate::seqpacket::{Channel, Listener, Received, adopt_listener};
 use crate::server::MonoTime;
@@ -28,8 +27,8 @@ struct Connection {
     last: MonoTime,
 }
 
-/// The management listener and its connections. Answers are read-only
-/// projections of the lanes, taken within one pass of the event loop.
+/// The management listener and its connections. Only one request is
+/// processed at a time, so all connections share one receive buffer.
 pub(super) struct Management {
     pub(super) listener: Listener,
     connections: Vec<Connection>,
@@ -37,6 +36,8 @@ pub(super) struct Management {
     uid: u32,
     inventory_uid: Option<u32>,
     stats: Statistics,
+    allow_reload: bool,
+    buf: Vec<u8>,
 }
 
 impl Management {
@@ -54,12 +55,19 @@ impl Management {
         if inventory_uid == Some(uid) {
             return Err("inventoryUid must differ from the DHCP server UID".into());
         }
+        let capacity = if features.allow_reservation_reload {
+            control::MAX_RELOAD_LEN + control::RELOAD.len()
+        } else {
+            control::REQUEST_LEN
+        };
         Ok(Some(Self {
             listener,
             connections: Vec::with_capacity(MAX_CONNECTIONS),
             uid,
             inventory_uid,
             stats: Statistics::default(),
+            allow_reload: features.allow_reservation_reload,
+            buf: vec![0; capacity],
         }))
     }
 
@@ -69,7 +77,7 @@ impl Management {
 
     pub(super) fn service<L>(
         &mut self,
-        lanes: &[Lane<L>],
+        lanes: &mut [Lane<L>],
         ready: &Ready,
         uptime: Duration,
         probing: Probing,
@@ -127,41 +135,55 @@ impl Management {
 
     /// Answer what connection `at` asked, from `lanes` as `ctx` describes
     /// them. Returns whether to keep the connection.
-    fn answer<L>(&mut self, at: usize, lanes: &[Lane<L>], ctx: &Context, now: MonoTime) -> bool {
+    fn answer<L>(
+        &mut self,
+        at: usize,
+        lanes: &mut [Lane<L>],
+        ctx: &Context,
+        now: MonoTime,
+    ) -> bool {
         let Self {
-            connections, stats, ..
+            connections,
+            stats,
+            buf,
+            allow_reload,
+            ..
         } = self;
         let connection = &mut connections[at];
-        let mut buf = [0; control::REQUEST_LEN + 1];
+        let buf = if connection.access == Access::Owner {
+            buf.as_mut_slice()
+        } else {
+            &mut buf[..control::REQUEST_LEN]
+        };
         for _ in 0..MAX_REQUESTS {
-            let request = match connection.channel.recv(&mut buf) {
-                Ok(Some(Received::Message(len))) => control::Request::decode(&buf[..len]),
-                Ok(Some(Received::Oversized)) => Err(control::DecodeError::Length),
+            let message = match connection.channel.recv(buf) {
+                Ok(Some(Received::Message(len))) => &mut buf[..len],
+                Ok(Some(Received::Oversized)) => {
+                    // An opcode without a body always fails. Keep only that
+                    // header so the refusal uses the caller's wire format.
+                    let (header, truncated) = buf.split_at_mut(control::RELOAD.len());
+                    truncated.fill(0);
+                    header
+                }
                 Ok(None) => return true,
                 Ok(Some(Received::Closed)) | Err(_) => return false,
             };
             stats.control_requests += 1;
-            let response = match request {
-                Ok(request) => {
-                    let ctx = Context {
-                        access: connection.access,
-                        statistics: ctx.statistics + *stats,
-                        ..*ctx
-                    };
-                    answer_request(&request, lanes, &ctx, now)
-                }
-                Err(control::DecodeError::Version) => {
-                    control::Response::Refused(control::Refusal::Version)
-                }
-                Err(_) => control::Response::Refused(control::Refusal::Malformed),
-            };
-            if matches!(response, control::Response::Refused(_)) {
-                stats.control_refused += 1;
-            }
             connection.last = now;
+            let context = Context {
+                access: connection.access,
+                statistics: ctx.statistics + *stats,
+                ..*ctx
+            };
+            let reply = dispatch(message, lanes, &context, now, *allow_reload);
+            message.fill(0);
+            stats.control_refused += u64::from(reply.refused);
             // A peer that does not read its answers is not waited for.
-            if !matches!(connection.channel.send(&response.encode()), Ok(true)) {
+            if !matches!(connection.channel.send(&reply.bytes), Ok(true)) {
                 return false;
+            }
+            if reply.end_batch {
+                break;
             }
         }
         true
