@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Responses as JSON, for people and scripts. Only `dhcp4ctl` uses this:
-//! `dhcp4d` speaks only the binary protocol.
+//! Responses as JSON, for people and scripts.
 
 use std::fmt::Write as _;
 
+#[cfg(any(target_os = "linux", test))]
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Lease, Page, Pool, Probing, Refusal, Response, Saving, Statistics, Status};
@@ -19,16 +20,6 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
         out
     })
-}
-
-fn state(state: AddressState) -> &'static str {
-    match state {
-        AddressState::Free => "free",
-        AddressState::Probing => "probing",
-        AddressState::Offered => "offered",
-        AddressState::Bound => "bound",
-        AddressState::Quarantined => "quarantined",
-    }
 }
 
 fn status(s: &Status) -> Value {
@@ -95,7 +86,7 @@ pub fn lease(l: &Lease) -> Value {
     json!({
         "iface": l.iface.to_string(),
         "address": l.addr.to_string(),
-        "state": state(l.state),
+        "state": l.state,
         "leasequery": if l.state == AddressState::Bound { "active" } else { "unassigned" },
         "reserved": l.reserved,
         "reservedFor": l.reserved_for.map(mac),
@@ -117,6 +108,47 @@ fn refusal(r: Refusal) -> Value {
     json!({ "error": r.to_string(), "leasequery": leasequery })
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn display<S: serde::Serializer>(
+    value: &impl std::fmt::Display,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn reload(result: Result<usize, super::ReloadError>) -> Value {
+    match result {
+        Ok(pools) => json!({"version": 2, "applied": true, "pools": pools}),
+        Err(error) => {
+            let mut reply = json!(error);
+            reply["version"] = json!(2);
+            reply["applied"] = json!(false);
+            reply
+        }
+    }
+}
+
+/// Accept only replies the server could have emitted. A refusal must never
+/// pass through additional fields supplied by a peer.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn checked_reload(reply: Value) -> std::io::Result<Value> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid reload result");
+    let result = match reply["applied"].as_bool() {
+        Some(true) => Ok(reply["pools"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| super::RELOAD_POOLS.contains(n))
+            .ok_or_else(invalid)?),
+        Some(false) => Err(super::ReloadError::deserialize(&reply).map_err(|_| invalid())?),
+        None => return Err(invalid()),
+    };
+    if reply != reload(result) {
+        return Err(invalid());
+    }
+    Ok(reply)
+}
+
 /// A portable read-only lease inventory. Explicitly select the public fields.
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn inventory(page: &Page<Lease>) -> Value {
@@ -128,7 +160,7 @@ pub(super) fn inventory(page: &Page<Lease>) -> Value {
                 "role": "server",
                 "interface": l.iface.to_string(),
                 "address": l.addr.to_string(),
-                "state": state(l.state),
+                "state": l.state,
                 "reserved": l.reserved,
                 "mac": l.mac.map(mac),
                 "remainingSeconds": l.remaining.as_secs(),
