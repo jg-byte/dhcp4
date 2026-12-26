@@ -3,7 +3,9 @@
 //! dhcp4d persistence and Linux event loop.
 
 use crate::netlink::IfaceName;
-use crate::server::{Action, Assign, LeaseStore, LocalRateLimiter, MonoTime, Pool, RateLimiter};
+use crate::server::{
+    Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool, RateLimiter,
+};
 use crate::wire::{MessageType, Packet};
 use std::io;
 use std::time::Duration;
@@ -39,6 +41,8 @@ struct Origin {
 struct Lane<L = LocalRateLimiter> {
     iface: IfaceName,
     pools: Vec<Pool<L>>,
+    /// First saved lease or quarantine to expire, even on an idle network.
+    expiry: Option<Lifetime>,
     /// When the latest snapshot failed to save, if it did.
     failed_at: Option<MonoTime>,
     /// Snapshots saved and failed since start.
@@ -52,9 +56,57 @@ impl<L> Lane<L> {
             iface,
             pools,
             failed_at: None,
+            expiry: None,
             saves: 0,
             saves_failed: 0,
         }
+    }
+
+    fn restore<S: LeaseStore + ?Sized>(&mut self, store: &mut S) -> io::Result<()> {
+        load_leases(store, &self.iface, &mut self.pools)?;
+        self.prune(MonoTime::default());
+        Ok(())
+    }
+
+    /// Drop expired slot contents and cache the next expiry. Recompute only
+    /// when the table changes, never by scanning the slots on every poll.
+    fn prune(&mut self, now: MonoTime) {
+        let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
+        let managed = slots
+            .filter_map(|slot| {
+                let expiry = match &slot.lease {
+                    Lease::Bound(b) | Lease::Retired(b) => b.lifetime,
+                    Lease::Quarantined(lifetime) => *lifetime,
+                    _ => return None,
+                };
+                if expiry.passed(now) {
+                    slot.lease = Lease::Free;
+                    None
+                } else {
+                    Some(expiry)
+                }
+            })
+            .min_by_key(|expiry| expiry.remaining(now));
+        let withdrawn = self.pools.iter_mut().flat_map(|pool| {
+            pool.withdrawn
+                .retain(|_, claim| !claim.lifetime.passed(now));
+            pool.withdrawn.values().map(|claim| claim.lifetime)
+        });
+        self.expiry = managed
+            .into_iter()
+            .chain(withdrawn)
+            .min_by_key(|expiry| expiry.remaining(now));
+    }
+
+    /// A failed save takes precedence over an already expired deadline.
+    fn maintenance_in(&self, now: MonoTime) -> Option<Duration> {
+        self.retry_in(now).or_else(|| {
+            if self.pools.iter().any(|pool| pool.dirty) {
+                Some(Duration::ZERO)
+            } else {
+                self.expiry.map(|expiry| expiry.remaining(now))
+            }
+        })
     }
 
     /// Time until a failed snapshot should be retried, if one failed.
@@ -75,9 +127,10 @@ impl<L> Lane<L> {
         if !force && self.retry_in(now).is_some_and(|wait| !wait.is_zero()) {
             return false;
         }
-        if !force && self.failed_at.is_none() && !self.pools.iter().any(|pool| pool.dirty) {
+        if !force && self.maintenance_in(now) != Some(Duration::ZERO) {
             return true;
         }
+        self.prune(now);
         buf.clear();
         for pool in &self.pools {
             pool.append_leases_into(now, buf);
@@ -86,6 +139,7 @@ impl<L> Lane<L> {
             .save(&self.iface, buf)
             .inspect_err(|e| eprintln!("dhcp4d: {}: saving leases: {e}", self.iface))
             .is_ok();
+        buf.clear();
         if saved {
             self.saves += 1;
             for pool in &mut self.pools {

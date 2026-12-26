@@ -151,6 +151,7 @@ impl<L> Pool<L> {
             return false;
         }
         if claim.lifetime.passed(now) {
+            self.dirty = true;
             return false;
         }
         // A reservation can be absent at the next startup.
