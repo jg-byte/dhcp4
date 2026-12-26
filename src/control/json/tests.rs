@@ -97,3 +97,16 @@ fn inventory_exposes_only_bound_address_fields() {
         }]})
     );
 }
+
+#[test]
+fn reload_replies_reject_unexpected_fields_and_contradictory_results() {
+    for invalid in [
+        json!({"version":1,"applied":true,"pools":1}),
+        json!({"version":2,"applied":true,"pools":33}),
+        json!({"version":2,"applied":true,"pools":1,"error":"forbidden"}),
+        json!({"version":2,"applied":false,"error":"unknownPool"}),
+        json!({"version":2,"applied":false,"error":"forbidden","clientId":"unexpected"}),
+    ] {
+        assert!(super::checked_reload(invalid).is_err());
+    }
+}
