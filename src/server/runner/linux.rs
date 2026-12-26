@@ -46,7 +46,7 @@ fn send(
         Ok(_) => stats.dhcp_replies += 1,
         Err(e) => {
             stats.dhcp_send_failed += 1;
-            eprintln!("dhcp4d: {iface}: send_to({dst}): {e}");
+            eprintln!("dhcp4d: {iface}: sending DHCP reply: {e}");
         }
     }
 }
@@ -80,8 +80,11 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
 
     fn timeout(&self, helper: Option<&Helper>) -> Option<Duration> {
         let now = self.now();
-        let retries = self.lanes.iter().filter_map(|lane| lane.retry_in(now));
-        retries.chain(helper.and_then(|h| h.wait(now))).min()
+        let maintenance = self
+            .lanes
+            .iter()
+            .filter_map(|lane| lane.maintenance_in(now));
+        maintenance.chain(helper.and_then(|h| h.wait(now))).min()
     }
 
     fn service(&mut self, ingress: usize, mut helper: Option<&mut Helper>) {
@@ -171,9 +174,15 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                     self.service(ingress, helper.as_mut());
                 }
                 // A helper result can change quarantine state without any DHCP traffic.
+                let now = self.now();
+                let lane = &mut self.lanes[ingress];
                 if let Some(store) = self.store.as_deref_mut() {
-                    let now = MonoTime::new(self.start.elapsed());
-                    self.lanes[ingress].snapshot(now, store, &mut self.lease_buf, false);
+                    lane.snapshot(now, store, &mut self.lease_buf, false);
+                } else if lane.maintenance_in(now) == Some(Duration::ZERO) {
+                    lane.prune(now);
+                    for pool in &mut lane.pools {
+                        pool.take_dirty();
+                    }
                 }
             }
             if let Some(manager) = &mut management {

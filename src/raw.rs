@@ -311,7 +311,7 @@ pub fn unwrap_ipv4_udp(frame: &[u8], expected_dst_port: u16) -> Option<&[u8]> {
     unwrap_received(frame, None, expected_dst_port, false)
 }
 
-// Expose the kernel metadata input only to the external fuzz crate.
+/// Decode a frame with the kernel checksum status supplied by the fuzz target.
 #[cfg(feature = "fuzz-support")]
 pub fn with_checksum_status(frame: &[u8], port: u16, partial: bool) -> Option<&[u8]> {
     unwrap_received(frame, None, port, partial)

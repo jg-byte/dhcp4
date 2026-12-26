@@ -11,9 +11,10 @@
 //!   `dhcp4c`'s netlink changes so that `dhcp4c` holds no `CAP_NET_ADMIN`.
 //! * [`netlink`]: sets IPv4 addresses and routes over `rtnetlink`, without
 //!   running other programs.
-//! * [`dir`]: file access relative to a directory opened once, without
-//!   following symbolic links.
-
+#![cfg_attr(
+    target_os = "linux",
+    doc = "* [`dir`] opens files relative to a directory without following symbolic links."
+)]
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::doc_markdown, clippy::missing_errors_doc)]

@@ -15,8 +15,11 @@
 //! * **Rate limiting**: a [`Pool`] admits requests through a [`RateLimiter`]; the default,
 //!   [`LocalRateLimiter`], paces each client and the whole pool in this process.
 //! * **Saved leases**: the server saves a changed lease table to a
-//!   [`LeaseStore`] before acknowledging the lease. The default,
-//!   [`FileLeaseStore`], keeps one file per interface.
+//!   [`LeaseStore`] before acknowledging the lease.
+#![cfg_attr(
+    target_os = "linux",
+    doc = "  The default [`FileLeaseStore`] keeps one file per interface."
+)]
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod activation;
@@ -31,6 +34,7 @@ mod spec;
 mod store;
 pub(crate) use spec::PoolSpec;
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::RangeInclusive;
@@ -302,6 +306,9 @@ enum Lease {
     Probing(Probe),
     Offered(Binding),
     Bound(Binding),
+    /// A saved lease displaced by new policy. Only its original client can
+    /// release it. It cannot renew or prevent that client getting another IP.
+    Retired(Binding),
     Quarantined(Lifetime),
 }
 
@@ -322,7 +329,11 @@ enum LeaseEvent<'a> {
         outcome: ProbeOutcome,
     },
     Bind(&'a Client, Lifetime),
-    Restore(&'a Client, Lifetime),
+    Restore {
+        client: &'a Client,
+        lifetime: Lifetime,
+        eligible: bool,
+    },
     Release(&'a Client),
     Decline(&'a Client),
     /// The client took another address.
@@ -368,6 +379,8 @@ pub struct Pool<L = LocalRateLimiter> {
     ntp_wire: Vec<Ipv4Addr>,
     start_u32: u32,
     extra_reserved: Vec<Ipv4Addr>,
+    // Saved claims outside the current layout. Never candidates for allocation.
+    withdrawn: BTreeMap<Ipv4Addr, persistence::Claim>,
     slots: Vec<Slot>,
     next_free: usize,
     limiter: L,
@@ -385,6 +398,7 @@ impl<L: Clone> Clone for Pool<L> {
             ntp_wire: self.ntp_wire.clone(),
             start_u32: self.start_u32,
             extra_reserved: self.extra_reserved.clone(),
+            withdrawn: self.withdrawn.clone(),
             slots: self.slots.clone(),
             next_free: self.next_free,
             limiter: self.limiter.clone(),
@@ -458,7 +472,7 @@ pub enum AddressState {
     Offered,
     /// Bound to a client: an active lease.
     Bound,
-    /// Withheld after a conflict or a decline.
+    /// Withheld after a conflict, a decline or a change in reservations.
     Quarantined,
 }
 
@@ -635,6 +649,7 @@ impl<L: RateLimiter> Pool<L> {
             ntp_wire,
             start_u32: start,
             extra_reserved,
+            withdrawn: BTreeMap::new(),
             slots,
             next_free: 0,
             limiter,
@@ -662,7 +677,9 @@ impl<L> Pool<L> {
                 }
                 Lease::Offered(b) => (AddressState::Offered, Some(b.client), Some(b.lifetime)),
                 Lease::Bound(b) => (AddressState::Bound, Some(b.client), Some(b.lifetime)),
-                Lease::Quarantined(lifetime) => (AddressState::Quarantined, None, Some(lifetime)),
+                Lease::Retired(Binding { lifetime, .. }) | Lease::Quarantined(lifetime) => {
+                    (AddressState::Quarantined, None, Some(lifetime))
+                }
             };
             AddressView {
                 addr: self.ip_of(idx),
@@ -692,10 +709,14 @@ impl<L> Pool<L> {
     /// 4. A reserved slot is only ever held by its owner MAC, and a MAC with a
     ///    reservation only ever holds its reserved IP.
     /// 5. No two live bindings share a client key.
+    /// 6. Withdrawn addresses have no allocatable slot.
     #[must_use]
     pub fn invariant_holds(&self, now: MonoTime) -> bool {
         let slot_count = self.slots.len();
-        if self.next_free >= slot_count || slot_count > MAX_POOL_SIZE {
+        if self.next_free >= slot_count
+            || slot_count > MAX_POOL_SIZE
+            || self.withdrawn.keys().any(|&ip| self.index_of(ip).is_some())
+        {
             return false;
         }
 

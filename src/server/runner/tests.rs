@@ -659,7 +659,7 @@ impl Server {
         self.booted = self.store.now;
         let iface = self.lanes[0].iface;
         self.lanes = [Lane::new(iface, vec![Pool::new(self.cfg.clone()).unwrap()])];
-        load_leases(&mut self.store, &iface, &mut self.lanes[0].pools).unwrap();
+        self.lanes[0].restore(&mut self.store).unwrap();
     }
 
     /// Check that a server restarted now would hold `ip` bound to `mac` for
@@ -793,4 +793,287 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
         acks > 10 * runs && restarts > 10 * runs / 3 && failures > 10 * runs,
         "{acks} {restarts} {failures}"
     );
+}
+
+/// A client has already received a one-hour ACK for the first address.
+fn leased_server() -> (Server, Packet, Ipv4Addr) {
+    use crate::wire::{ClientIdentity, decode, encode_discover};
+
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan,server=10.0.1.1,cidr=10.0.1.0/24,lease=1h,start=10.0.1.10,end=10.0.1.11",
+    )
+    .unwrap();
+    let mut server = Server::new(cfg);
+    let (raw, n) = encode_discover(1, client_mac(0), 0, &ClientIdentity::default(), &[]);
+    let discover = decode(&raw[..n]).unwrap();
+    let offer = server.ask(&discover).unwrap();
+    let ip = offer.yiaddr;
+    assert_eq!(ip, server.cfg.pool_start.get());
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            requested_ip: Some(ip),
+            server_id: offer.server_id,
+            ..discover
+        })
+        .unwrap();
+    assert_eq!(
+        (ack.msg_type, ack.lease_time),
+        (MessageType::Ack, Some(3600))
+    );
+    server.store.now = Duration::from_secs(10);
+    (server, discover, ip)
+}
+
+#[test]
+fn changed_reservation_waits_for_the_previous_lease() {
+    let (mut server, original, ip) = leased_server();
+    let next = Packet {
+        mac: client_mac(1),
+        ..original
+    };
+    server
+        .cfg
+        .reservations
+        .push((next.mac, server.cfg.pool_start));
+    server.restart(true);
+
+    // Neither a fresh offer, a probe nor an INIT-REBOOT can take the address.
+    assert!(server.ask(&next).is_none());
+    assert!(
+        server.lanes[0].pools[0]
+            .handle_probed(&next, secs(0))
+            .is_none()
+    );
+    let request = Packet {
+        msg_type: MessageType::Request,
+        requested_ip: Some(ip),
+        ..next
+    };
+    assert_eq!(server.ask(&request).unwrap().msg_type, MessageType::Nak);
+    let view = server.lanes[0].pools[0].addresses(secs(0)).next().unwrap();
+    assert_eq!(view.state, crate::server::AddressState::Quarantined);
+    assert_eq!(view.holder, None);
+    assert_eq!(view.remaining, Duration::from_secs(3590));
+
+    // A second snapshot must keep more than the ordinary 600s quarantine.
+    server.restart(false);
+    server.store.now = Duration::from_secs(3599);
+    assert!(server.ask(&next).is_none());
+    server.store.now = Duration::from_secs(3600);
+    assert_eq!(server.ask(&next).unwrap().yiaddr, ip);
+    assert_eq!(server.ask(&request).unwrap().msg_type, MessageType::Ack);
+}
+
+#[test]
+fn moved_reservation_keeps_the_old_ip_until_its_holder_releases_it() {
+    let (mut server, original, ip) = leased_server();
+    server
+        .cfg
+        .reservations
+        .push((original.mac, server.cfg.pool_end));
+    server.restart(false);
+    let other = Packet {
+        mac: client_mac(1),
+        requested_ip: Some(ip),
+        ..original
+    };
+    let offer = server.ask(&original).unwrap();
+    assert_eq!(offer.yiaddr, server.cfg.pool_end.get());
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            server_id: offer.server_id,
+            requested_ip: Some(offer.yiaddr),
+            ..original
+        })
+        .unwrap();
+    assert_eq!(ack.msg_type, MessageType::Ack);
+    // Rolling back the reservation must prefer the newer binding, even
+    // when the previous address sorts first in the pool.
+    server.cfg.reservations.clear();
+    server.restart(true);
+    assert_eq!(server.ask(&original).unwrap().yiaddr, offer.yiaddr);
+    let release = Packet {
+        msg_type: MessageType::Release,
+        ciaddr: ip,
+        server_id: offer.server_id,
+        ..original
+    };
+    server.ask(&Packet {
+        mac: other.mac,
+        ..release
+    });
+    assert!(server.ask(&other).is_none());
+    server.ask(&release);
+    server.restart(true);
+    assert_eq!(server.ask(&other).unwrap().yiaddr, ip);
+    assert_eq!(server.ask(&original).unwrap().yiaddr, offer.yiaddr);
+}
+
+#[test]
+fn shorter_leases_do_not_cut_short_an_earlier_ack() {
+    let (mut server, original, ip) = leased_server();
+    server.cfg.lease_secs = std::num::NonZeroU32::new(60).unwrap();
+    server.restart(true);
+    server.assert_durable(
+        (ip, original.mac, Duration::from_secs(3590)),
+        "after restart",
+    );
+    let other = Packet {
+        mac: client_mac(1),
+        requested_ip: Some(ip),
+        ..original
+    };
+    server.store.now = Duration::from_secs(71);
+    assert_ne!(server.ask(&other).unwrap().yiaddr, ip);
+    // A renewal now advertises 60s, but that ACK might never reach the client.
+    let ack = server
+        .ask(&Packet {
+            msg_type: MessageType::Request,
+            ciaddr: ip,
+            ..original
+        })
+        .unwrap();
+    assert_eq!((ack.msg_type, ack.lease_time), (MessageType::Ack, Some(60)));
+    server.restart(true);
+    server.store.now = Duration::from_secs(3599);
+    assert_ne!(server.ask(&other).unwrap().yiaddr, ip);
+    server.store.now = Duration::from_secs(3600);
+    assert_eq!(
+        server
+            .ask(&Packet {
+                mac: client_mac(2),
+                ..other
+            })
+            .unwrap()
+            .yiaddr,
+        ip
+    );
+}
+
+#[test]
+fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
+    use std::fmt::Write as _;
+
+    let (mut server, _, ip) = leased_server();
+    let iface = server.lanes[0].iface;
+    let other = server.cfg.pool_end.get();
+    server
+        .cfg
+        .reservations
+        .push((client_mac(1), server.cfg.pool_start));
+    // The displaced lease outlives another device on the same interface.
+    writeln!(
+        server.store.tables.get_mut(&iface).unwrap().0,
+        "02:00:00:00:00:03 {other} 70 01020304"
+    )
+    .unwrap();
+    server.restart(true);
+    let lane = &mut server.lanes[0];
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
+    assert!(lane.snapshot(secs(59), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.saves, 0);
+    server.store.now = Duration::from_secs(70);
+    assert!(lane.snapshot(secs(60), &mut server.store, &mut server.buf, false));
+    assert_eq!(
+        server.store.tables[&iface].0,
+        format!("02:00:00:00:00:01 {ip} 3530\n")
+    );
+    assert_eq!(
+        lane.maintenance_in(secs(60)),
+        Some(Duration::from_secs(3530))
+    );
+    server.store.now = Duration::from_secs(3600);
+    assert!(lane.snapshot(secs(3590), &mut server.store, &mut server.buf, false));
+    assert_eq!(server.store.tables[&iface].0, "");
+    assert_eq!(lane.maintenance_in(secs(3590)), None);
+    assert!(lane.snapshot(secs(6000), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.saves, 2);
+}
+
+#[test]
+fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
+    let (mut server, _, _) = leased_server();
+    server.store.now = Duration::from_secs(3601);
+    server.restart(true);
+    let lane = &mut server.lanes[0];
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
+    server.store.fail = true;
+    assert!(!lane.snapshot(secs(0), &mut server.store, &mut server.buf, false));
+    assert_eq!(lane.maintenance_in(secs(0)), Some(SNAPSHOT_RETRY));
+    server.store.fail = false;
+    assert!(lane.snapshot(
+        MonoTime::new(SNAPSHOT_RETRY),
+        &mut server.store,
+        &mut server.buf,
+        false
+    ));
+    assert_eq!(server.store.tables[&lane.iface].0, "");
+    assert_eq!(lane.maintenance_in(secs(10)), None);
+    assert_eq!((lane.saves, lane.saves_failed), (1, 1));
+}
+
+#[test]
+fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
+    let (iface, cfg) = parse_pool_spec(
+        "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
+    )
+    .unwrap();
+    let mut store = MemoryStore::default();
+    let saved = "02:00:00:00:00:01 192.0.2.201 90 010203\ndeclined 192.0.2.202 120\n";
+    store.save(&iface, saved).unwrap();
+    store.now = Duration::from_secs(30);
+    let mut lane = Lane::new(iface, vec![Pool::new(cfg.clone()).unwrap()]);
+    lane.restore(&mut store).unwrap();
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
+    let mut buf = String::new();
+    store.fail = true;
+    assert!(!lane.snapshot(secs(60), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, saved);
+    store.now = Duration::from_secs(95);
+    store.fail = false;
+    assert!(lane.snapshot(secs(65), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, "declined 192.0.2.202 25\n");
+    let mut restarted = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
+    restarted.restore(&mut store).unwrap();
+    assert_eq!(
+        restarted.maintenance_in(secs(24)),
+        Some(Duration::from_secs(1))
+    );
+    assert!(restarted.snapshot(secs(25), &mut store, &mut buf, false));
+    assert_eq!(store.tables[&iface].0, "");
+}
+
+#[test]
+fn withdrawn_lease_accepts_only_the_original_client_key_for_release() {
+    use crate::server::Client;
+    use crate::wire::ClientId;
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
+    )
+    .unwrap();
+    let mut pool = Pool::new(cfg).unwrap();
+    let saved = concat!(
+        "02:00:00:00:00:01 192.0.2.201 90 010203\n",
+        "declined 192.0.2.201 12\n",
+        "declined 192.0.3.201 12\n",
+        "declined 192.0.2.255 12\n",
+    );
+    assert_eq!(pool.load_leases(saved, secs(0)), 1);
+    let ip = Ipv4Addr::new(192, 0, 2, 201);
+    let mac = [2, 0, 0, 0, 0, 1];
+    pool.release(&mac.into(), ip, secs(1));
+    assert!(!pool.take_dirty());
+    assert_eq!(
+        pool.dump_leases(secs(1)),
+        "02:00:00:00:00:01 192.0.2.201 89 010203\n"
+    );
+    let original = Client {
+        mac,
+        id: ClientId::from_bytes(&[1, 2, 3]),
+    };
+    pool.release(&original, ip, secs(2));
+    assert!(pool.take_dirty());
+    assert_eq!(pool.dump_leases(secs(2)), "");
 }
