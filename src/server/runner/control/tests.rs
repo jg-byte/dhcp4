@@ -262,7 +262,7 @@ fn address_queries_tell_unknown_from_unassigned_and_active() {
     let free = leases(ask("lan0", Ipv4Addr::new(10, 0, 0, 150)));
     assert_eq!(free.items[0].state, AddressState::Free);
     let active = leases(ask("lan0", bound));
-    let lease = active.items[0];
+    let lease = &active.items[0];
     assert_eq!(
         (lease.state, lease.mac),
         (AddressState::Bound, Some([2, 0, 0, 0, 0, 1]))
@@ -301,7 +301,7 @@ fn identities_are_shown_only_to_privileged_peers() {
 
     let hidden = leases(answer(&all, &lanes, &ctx(false), at(2)));
     assert!(hidden.withheld);
-    assert_eq!(hidden.items[0], shown.items[0].withheld());
+    assert_eq!(hidden.items[0], shown.items[0].clone().withheld());
     for query in [Query::Hardware(mac), Query::Client(id)] {
         assert_eq!(
             answer(&Request::Lease(query), &lanes, &ctx(false), at(2)),
@@ -309,7 +309,7 @@ fn identities_are_shown_only_to_privileged_peers() {
         );
     }
     let reserved = Request::Lease(Query::Address(iface("lan0"), Ipv4Addr::new(10, 0, 0, 10)));
-    let reserved = leases(answer(&reserved, &lanes, &ctx(false), at(2))).items[0];
+    let reserved = &leases(answer(&reserved, &lanes, &ctx(false), at(2))).items[0];
     assert_eq!((reserved.reserved, reserved.reserved_for), (true, None));
 }
 
@@ -404,7 +404,7 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
         let page = leases(answer(&request, &lanes, &role, at(2)));
         assert!(page.withheld);
         assert_eq!(page.items.len(), 1);
-        let row = page.items[0];
+        let row = &page.items[0];
         assert!(row.reserved);
         assert_eq!(
             (row.mac, row.client_id, row.reserved_for),
@@ -436,6 +436,72 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
 }
 
 #[test]
+fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
+    use crate::server::runner::Origin;
+    use crate::server::{Assign, LeaseStore};
+    let mut links = lanes();
+    let lane = &mut links[0];
+    lane.pools[0].cfg.preserve_client_name = true;
+    let origin = Origin {
+        source: "0.0.0.0:68".parse().unwrap(),
+        hops: 0,
+    };
+    let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
+    for i in 1..=u8::try_from(PAGE_LEN).unwrap() {
+        take(&mut lane.pools[0], [2, 0, 0, 0, 0, i], None, false, at(0));
+    }
+    let mac = [2, 0, 0, 0, 0, 99];
+    let ip = take(&mut lane.pools[0], mac, Some(&id), false, at(0));
+    let mut renew = Packet {
+        ciaddr: ip,
+        client_id: Some(id),
+        ..packet(mac, MessageType::Request)
+    };
+    let ask = |lane: &mut Lane, pkt: &Packet, name, now| {
+        lane.handle::<dyn LeaseStore>(
+            (pkt, name),
+            origin,
+            now,
+            Assign::Directly,
+            None,
+            &mut String::new(),
+        )
+    };
+    assert!(ask(lane, &renew, Some("printer"), at(1)).is_some());
+    let request = Request::NamedInventory { cursor: 0 };
+    assert_eq!(
+        answer(&request, &links, &ctx(false), at(1)),
+        Response::Refused(Refusal::Forbidden)
+    );
+    let reader = Context {
+        access: super::Access::Inventory,
+        ..ctx(false)
+    };
+    let read = |request, links: &mut [Lane]| {
+        let response = crate::control::follow(request, |q| {
+            let reply = super::dispatch(&q.encode(), links, &reader, at(2), false);
+            Ok(Response::decode(&reply.bytes).unwrap())
+        })
+        .unwrap();
+        leases(response).items.pop().unwrap()
+    };
+    let plain = read(Request::Inventory { cursor: 0 }, &mut links);
+    let mut named = read(request, &mut links);
+    assert_eq!(named.hostname.take().unwrap().as_str(), "printer");
+    assert_eq!(plain, named);
+    assert_eq!(
+        (plain.addr, plain.client_id, plain.reserved_for),
+        (ip, None, None)
+    );
+    renew.mac[5] += 1;
+    assert!(ask(&mut links[0], &renew, None, at(2)).is_some());
+    assert!(read(request, &mut links).hostname.is_none());
+    assert!(ask(&mut links[0], &renew, Some("new-client"), at(3)).is_some());
+    links[0].prune(at(603));
+    assert!(links[0].names.is_empty());
+}
+
+#[test]
 fn displaced_clients_are_private_even_before_their_lease_expires() {
     let mut lanes = lanes();
     let old = [2, 0, 0, 0, 0, 7];
@@ -450,7 +516,7 @@ fn displaced_clients_are_private_even_before_their_lease_expires() {
     for role in [monitor, ctx(true)] {
         let page = leases(answer(&request, &lanes, &role, at(1)));
         assert_eq!(page.items.len(), 1);
-        let row = page.items[0];
+        let row = &page.items[0];
         assert_eq!(row.state, AddressState::Quarantined);
         assert_eq!(
             (row.mac, row.client_id, row.reserved_for),

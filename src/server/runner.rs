@@ -4,10 +4,13 @@
 
 use crate::netlink::IfaceName;
 use crate::server::{
-    Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool, RateLimiter,
+    Action, Assign, Decision, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool,
+    RateLimiter, Reply, ReplyDecision,
 };
-use crate::wire::{MessageType, Packet};
+use crate::wire::{Hostname, MessageType, Packet, UnicastMac};
+use std::collections::BTreeMap;
 use std::io;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 mod control;
@@ -38,10 +41,19 @@ struct Origin {
     hops: u8,
 }
 
+// An address belongs to just one pool per interface. Keep its stable
+// position for expiry checks, without copying the client's identifier.
+struct ClientName {
+    pool: usize,
+    slot: usize,
+    name: Hostname,
+}
+
 /// One socket and snapshot per interface. The first pool serves direct clients.
 struct Lane<L = LocalRateLimiter> {
     iface: IfaceName,
     pools: Vec<Pool<L>>,
+    names: BTreeMap<Ipv4Addr, ClientName>,
     /// First saved lease or quarantine to expire, even on an idle network.
     expiry: Option<Lifetime>,
     /// When the latest snapshot failed to save, if it did.
@@ -56,6 +68,7 @@ impl<L> Lane<L> {
         Self {
             iface,
             pools,
+            names: BTreeMap::new(),
             failed_at: None,
             expiry: None,
             saves: 0,
@@ -72,6 +85,12 @@ impl<L> Lane<L> {
     /// Drop expired slot contents and cache the next expiry. Recompute only
     /// when the table changes, never by scanning the slots on every poll.
     fn prune(&mut self, now: MonoTime) {
+        self.names.retain(|_, label| {
+            matches!(
+                self.pools[label.pool].slots[label.slot].active(now),
+                Lease::Bound(_)
+            )
+        });
         let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
         let managed = slots
             .filter_map(|slot| {
@@ -165,9 +184,20 @@ impl<L> Lane<L> {
         })
     }
 
+    // A client ID can move to another MAC and a reserved MAC can change
+    // identifiers. Carry a label forward only across an exact renewal.
+    fn renewal(&self, pkt: &Packet, now: MonoTime) -> Option<Ipv4Addr> {
+        let ip = pkt.requested_ip.unwrap_or(pkt.ciaddr);
+        let label = self.names.get(&ip)?;
+        let Lease::Bound(binding) = self.pools[label.pool].slots[label.slot].active(now) else {
+            return None;
+        };
+        (binding.client.mac == pkt.mac && binding.client.id == pkt.client_id).then_some(ip)
+    }
+
     fn handle<S: LeaseStore + ?Sized>(
         &mut self,
-        pkt: &Packet,
+        (pkt, hostname): (&Packet, Option<&str>),
         origin: Origin,
         now: MonoTime,
         assign: Assign,
@@ -178,7 +208,25 @@ impl<L> Lane<L> {
         L: RateLimiter,
     {
         let pool = self.select_pool(pkt, origin)?;
-        let action = self.pools[pool].dispatch(pkt, now, assign);
+        let keep_names = self.pools[pool].config().preserve_client_name;
+        let renewal = if keep_names && pkt.msg_type == MessageType::Request {
+            self.renewal(pkt, now)
+        } else {
+            None
+        };
+        let decision = self.pools[pool].decide(pkt, now, assign);
+        let binding = match decision {
+            Some(Decision::Reply(ReplyDecision {
+                reply: Reply::LeaseAck(ip),
+                ..
+            })) if keep_names => Some(ip),
+            _ => None,
+        };
+        if let Some(ip) = binding
+            && renewal != Some(ip)
+        {
+            self.names.remove(&ip);
+        }
 
         // RELEASE and DECLINE change the table even without a reply.
         // Never return a binding ACK before its snapshot is durable.
@@ -188,7 +236,14 @@ impl<L> Lane<L> {
         {
             return None;
         }
-        action.map(|action| (pool, action))
+        if let Some(ip) = binding
+            && UnicastMac::new(pkt.mac).is_some()
+            && let Some(name) = hostname.and_then(Hostname::parse)
+            && let Some(slot) = self.pools[pool].index_of(ip)
+        {
+            self.names.insert(ip, ClientName { pool, slot, name });
+        }
+        decision.map(|d| (pool, self.pools[pool].respond(d, pkt)))
     }
 }
 

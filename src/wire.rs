@@ -23,7 +23,7 @@ use std::net::Ipv4Addr;
 use zerocopy::byteorder::big_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-pub use decoder::{ResolverOptions, decode, decode_client};
+pub use decoder::{ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
 pub use encoder::{
     ClientIdentity, ReplyOptions, encode_decline, encode_discover, encode_release, encode_reply,

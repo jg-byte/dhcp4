@@ -110,7 +110,7 @@ fn exchange<S: LeaseStore + ?Sized>(
     buf: &mut String,
 ) -> Option<Packet> {
     match lane
-        .handle(pkt, origin, now, Assign::Directly, store, buf)?
+        .handle((pkt, None), origin, now, Assign::Directly, store, buf)?
         .1
     {
         Action::Reply(_, raw, n) => Some(crate::wire::decode(&raw[..n]).unwrap()),
@@ -298,6 +298,68 @@ fn memory_only_server_holds_a_lease_without_serializing_it() {
 }
 
 #[test]
+fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
+    use crate::wire::{ClientId, ClientIdentity, decode_server, encode_request};
+
+    let mut lane = lane("lan", 1);
+    let mut memory = MemoryStore::default();
+    let ip = lane.pools[0].config().pool_start;
+    let mac = client_mac(1);
+    lane.pools[0]
+        .replace_reservations(vec![(mac, ip)], secs(0))
+        .unwrap();
+    let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
+    let label = Hostname::parse("office-printer").unwrap();
+    let identity = ClientIdentity {
+        hostname: Some(&label),
+        client_id: Some(&id),
+        ..ClientIdentity::default()
+    };
+    let (raw, n) = encode_request(7, mac, 0, ip.get(), None, None, &identity, &[]);
+    let (mut request, name) = decode_server(&raw[..n]).unwrap();
+    assert_eq!(name, Some(label.as_str()));
+    let ask = |lane: &mut Lane, pkt: &Packet, name, t, store: &mut MemoryStore| {
+        lane.handle(
+            (pkt, name),
+            direct(),
+            secs(t),
+            Assign::Directly,
+            Some(store),
+            &mut String::new(),
+        )
+    };
+    let (_, Action::Reply(_, ack, n)) = ask(&mut lane, &request, name, 1, &mut memory).unwrap()
+    else {
+        panic!("expected ACK");
+    };
+    assert_eq!(decode_server(&ack[..n]).unwrap().1, None);
+    assert!(lane.names.is_empty());
+
+    lane.pools[0].cfg.preserve_client_name = true;
+    memory.fail = true;
+    assert!(ask(&mut lane, &request, name, 2, &mut memory).is_none());
+    assert!(lane.names.is_empty());
+    memory.fail = false;
+    assert!(ask(&mut lane, &request, name, 8, &mut memory).is_some());
+    assert_eq!(lane.names[&ip.get()].name, label);
+    assert!(!memory.tables[&lane.iface].0.contains(label.as_str()));
+    assert!(!format!("{label:?} {request:?}").contains(label.as_str()));
+    for (t, name) in [(9, None), (10, Some("not a hostname"))] {
+        assert!(ask(&mut lane, &request, name, t, &mut memory).is_some());
+        assert_eq!(lane.names[&ip.get()].name, label);
+    }
+
+    request.client_id = None;
+    assert!(ask(&mut lane, &request, None, 11, &mut memory).is_some());
+    assert!(lane.names.is_empty());
+    assert!(ask(&mut lane, &request, name, 12, &mut memory).is_some());
+    request.msg_type = MessageType::Release;
+    request.server_id = Some(lane.pools[0].config().server_id.get());
+    ask(&mut lane, &request, None, 13, &mut memory);
+    assert!(lane.names.is_empty());
+}
+
+#[test]
 fn acks_wait_for_the_injected_lease_store() {
     check_ack_persistence(Assign::Directly);
 }
@@ -318,7 +380,7 @@ fn check_ack_persistence(assign: Assign) {
     let mut pkt = decode(&raw[..n]).unwrap();
     let (pool, action) = lan
         .handle(
-            &pkt,
+            (&pkt, None),
             direct(),
             millis(0),
             assign,
@@ -342,7 +404,7 @@ fn check_ack_persistence(assign: Assign) {
     pkt.server_id = offer.server_id;
     pkt.requested_ip = Some(offer.yiaddr);
     let mut request = |now, store: &mut MemoryStore| {
-        lan.handle(&pkt, direct(), now, assign, Some(store), &mut buf)
+        lan.handle((&pkt, None), direct(), now, assign, Some(store), &mut buf)
     };
 
     memory.fail = true;

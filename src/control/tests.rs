@@ -31,6 +31,8 @@ fn requests() -> Vec<Request> {
         Request::Statistics,
         Request::Inventory { cursor: 0 },
         Request::Inventory { cursor: u32::MAX },
+        Request::NamedInventory { cursor: 0 },
+        Request::NamedInventory { cursor: u32::MAX },
         Request::Pools { cursor: 0 },
         Request::Pools { cursor: u32::MAX },
         Request::Lease(Query::Address(
@@ -66,7 +68,17 @@ fn lease(state: AddressState) -> Lease {
         reserved_for: Some([2, 0, 0, 0, 0, 0xaa]),
         mac: Some([2, 0, 0, 0, 0, 0xaa]),
         client_id: Some(client_id(255)),
+        hostname: None,
         remaining: Duration::from_secs(3_599),
+    }
+}
+
+fn named_lease() -> Lease {
+    Lease {
+        hostname: crate::wire::Hostname::parse("printer"),
+        client_id: None,
+        reserved_for: None,
+        ..lease(AddressState::Bound)
     }
 }
 
@@ -143,6 +155,11 @@ fn responses() -> Vec<Response> {
             items: Vec::new(),
             next: None,
             withheld: false,
+        }),
+        Response::Leases(Page {
+            items: vec![named_lease()],
+            next: None,
+            withheld: true,
         }),
         Response::Refused(Refusal::Malformed),
         Response::Refused(Refusal::Version),
@@ -226,7 +243,7 @@ fn malformed_requests_are_named() {
     let mut bad = good;
     bad[0] = VERSION + 1;
     assert_eq!(Request::decode(&bad), Err(DecodeError::Version));
-    for kind in [0, 7, 0x81, 0xff] {
+    for kind in [0, 8, 0x81, 0xff] {
         let mut bad = good;
         bad[1] = kind;
         assert_eq!(Request::decode(&bad), Err(DecodeError::Kind));
@@ -323,7 +340,7 @@ fn malformed_responses_are_named() {
 #[test]
 fn withholding_keeps_states_and_drops_identities() {
     let shown = lease(AddressState::Bound);
-    let withheld = shown.withheld();
+    let withheld = shown.clone().withheld();
     assert_eq!(
         (withheld.state, withheld.reserved, withheld.remaining),
         (shown.state, shown.reserved, shown.remaining)
@@ -402,7 +419,7 @@ fn inventory_checks_each_page_before_joining() {
     let request = Request::Inventory { cursor: 0 };
     let bound = lease(AddressState::Bound).withheld();
     let first = Response::Leases(Page {
-        items: vec![bound],
+        items: vec![bound.clone()],
         next: Some(1),
         withheld: true,
     });
@@ -420,9 +437,20 @@ fn inventory_checks_each_page_before_joining() {
             withheld,
         })
     };
-    assert!(fetch(page(bound, true)).is_ok());
+    assert!(fetch(page(bound.clone(), true)).is_ok());
+    assert!(fetch(page(named_lease(), true)).is_err());
+    assert!(
+        follow(
+            Request::Leases {
+                filter: Filter::default(),
+                cursor: 0
+            },
+            |_| Ok(page(named_lease(), true))
+        )
+        .is_err()
+    );
     for invalid in [
-        page(bound, false),
+        page(bound.clone(), false),
         page(lease(AddressState::Bound), true),
         page(lease(AddressState::Free).withheld(), true),
         page(
@@ -438,6 +466,39 @@ fn inventory_checks_each_page_before_joining() {
             fetch(invalid).unwrap_err().kind(),
             std::io::ErrorKind::InvalidData
         );
+    }
+}
+
+#[test]
+fn named_inventory_refuses_ambiguous_or_invalid_records() {
+    let valid = Response::Leases(Page {
+        items: vec![named_lease()],
+        next: None,
+        withheld: true,
+    })
+    .encode();
+    for end in 0..valid.len() {
+        assert!(Response::decode(&valid[..end]).is_err());
+    }
+    let mut bad = valid.clone();
+    bad[3] = 0; // Unredacted page.
+    assert!(Response::decode(&bad).is_err());
+    // State, holder/owner flags, multicast MAC, overlapping lengths, bad text and padding.
+    for (offset, value) in [
+        (20, 5),
+        (21, 1),
+        (21, 7),
+        (22, 1),
+        (34, 255),
+        (40, 7),
+        (41, 0xff),
+        (42, b' '),
+        (43, 0),
+        (48, b'x'),
+    ] {
+        let mut bad = valid.clone();
+        bad[HEADER_LEN + offset] = value;
+        assert!(Response::decode(&bad).is_err(), "accepted byte {offset}");
     }
 }
 

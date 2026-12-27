@@ -19,6 +19,7 @@ fn lease(state: AddressState) -> Lease {
         reserved: true,
         reserved_for: Some([2, 0, 0, 0, 0, 0xaa]),
         mac: Some([2, 0, 0, 0, 0, 0xaa]),
+        hostname: None,
         client_id: ClientId::from_bytes(&[1, 2, 0, 0, 0, 0, 0, 0xaa]),
         remaining: Duration::from_secs(60),
     }
@@ -83,12 +84,30 @@ fn an_unmanaged_address_is_unknown_to_leasequery() {
 
 #[test]
 fn inventory_exposes_only_bound_address_fields() {
-    let row = lease(AddressState::Bound);
-    let data = super::inventory(&Page {
-        items: vec![row],
-        next: None,
-        withheld: true,
-    });
+    let row = Lease {
+        hostname: crate::wire::Hostname::parse("printer"),
+        ..lease(AddressState::Bound)
+    };
+    let data = super::inventory(
+        &Page {
+            items: vec![row.clone()],
+            next: None,
+            withheld: true,
+        },
+        false,
+    );
+    let named = super::inventory(
+        &Page {
+            items: vec![row],
+            next: None,
+            withheld: true,
+        },
+        true,
+    );
+    let mut expected = data.clone();
+    expected["version"] = json!(2);
+    expected["leases"][0]["hostname"] = json!("printer");
+    assert_eq!(named, expected);
     assert_eq!(
         data,
         json!({"version":1,"leases":[{

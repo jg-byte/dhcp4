@@ -329,7 +329,11 @@ enum CtlCommand {
     /// Counts since dhcp4d started.
     Statistics,
     /// Bound addresses and quarantines, without client IDs or reservation owners.
-    Inventory,
+    Inventory {
+        /// Include client-advertised names on opted-in pools.
+        #[arg(long)]
+        names: bool,
+    },
     /// Replace reservation lists atomically. Keep out-of-range assignments unchanged.
     ReloadReservations {
         /// Reservation document, read locally by dhcp4ctl.
@@ -423,7 +427,8 @@ pub fn ctl_action(
     let a = CtlArgs::try_parse_from(args)?;
     let request = match a.command {
         CtlCommand::ReloadReservations { file } => return Ok((a.socket, CtlAction::Reload(file))),
-        CtlCommand::Inventory => Request::Inventory { cursor: 0 },
+        CtlCommand::Inventory { names: false } => Request::Inventory { cursor: 0 },
+        CtlCommand::Inventory { names: true } => Request::NamedInventory { cursor: 0 },
         CtlCommand::Status => Request::Status,
         CtlCommand::Statistics => Request::Statistics,
         CtlCommand::Pools => Request::Pools { cursor: 0 },

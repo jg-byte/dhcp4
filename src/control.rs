@@ -3,8 +3,8 @@
 //! The management protocol between `dhcp4d` and `dhcp4ctl`.
 //!
 //! Reservation reloads use a two-byte header, [2, 1], followed by the
-//! reservation JSON document. The reply is JSON. The read-only version 1
-//! format below is unchanged.
+//! reservation JSON document. The reply is JSON. Read-only queries use
+//! the fixed-size version 1 format below.
 //!
 //! Each request and each response is one `SOCK_SEQPACKET` message, so the
 //! kernel keeps their boundaries. Requests have one fixed layout; responses a
@@ -23,7 +23,7 @@
 //! | Offset | Size | Field |
 //! | ------ | ---- | ----- |
 //! | 0      | 1    | version, [`VERSION`] |
-//! | 1      | 1    | kind: 1 status, 2 statistics, 3 pools, 4 lease, 5 leases, 6 inventory |
+//! | 1      | 1    | kind: 1 status, 2 statistics, 3 pools, 4 lease, 5 leases, 6 inventory, 7 named inventory |
 //! | 4      | 4    | cursor (pools, leases, inventory), big-endian |
 //! | 8      | 1    | lease: query 1 address, 2 hardware, 3 client; leases: state set |
 //! | 9      | 1    | leases: 1 for reserved addresses only |
@@ -47,9 +47,13 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use zerocopy::{
+    FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, byteorder::big_endian::U32,
+};
+
 use crate::netlink::IfaceName;
 use crate::server::AddressState;
-use crate::wire::ClientId;
+use crate::wire::{ClientId, Hostname};
 
 /// Where `dhcp4d` listens for `dhcp4ctl` when it makes the listener itself.
 pub(crate) const DEFAULT_SOCKET: &str = "/run/dhcp4d/control";
@@ -89,6 +93,11 @@ pub enum Request {
     /// Bound addresses and quarantines. Never includes client IDs or reservation owners.
     Inventory {
         /// Where the page starts: 0, or the previous page's `next`.
+        cursor: u32,
+    },
+    /// Inventory including any retained Option 12 labels.
+    NamedInventory {
+        /// Where the page starts.
         cursor: u32,
     },
     /// The leases one query names.
@@ -389,7 +398,7 @@ impl Counts {
 }
 
 /// One managed address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lease {
     /// Interface whose pool manages the address.
     pub iface: IfaceName,
@@ -405,18 +414,21 @@ pub struct Lease {
     pub mac: Option<[u8; 6]>,
     /// The holder's client identifier, if it sent one and the peer may see it.
     pub client_id: Option<ClientId>,
+    /// A retained Option 12 label, only for named inventory.
+    pub hostname: Option<Hostname>,
     /// Until the state lapses, in whole seconds rounded up; zero if never.
     pub remaining: Duration,
 }
 
 impl Lease {
-    /// The same lease without hardware addresses or client identifiers.
+    /// The same lease without hardware addresses, client identifiers or names.
     #[must_use]
     pub fn withheld(self) -> Self {
         Self {
             reserved_for: None,
             mac: None,
             client_id: None,
+            hostname: None,
             ..self
         }
     }
@@ -543,6 +555,7 @@ impl Request {
             Self::Lease(_) => 4,
             Self::Leases { .. } => 5,
             Self::Inventory { .. } => 6,
+            Self::NamedInventory { .. } => 7,
         }
     }
 
@@ -554,7 +567,9 @@ impl Request {
         out[1] = self.kind();
         match self {
             Self::Status | Self::Statistics => {}
-            Self::Pools { cursor } | Self::Inventory { cursor } => {
+            Self::Pools { cursor }
+            | Self::Inventory { cursor }
+            | Self::NamedInventory { cursor } => {
                 out[4..8].copy_from_slice(&cursor.to_be_bytes());
             }
             Self::Lease(Query::Address(iface, addr)) => {
@@ -615,6 +630,9 @@ impl Request {
                 _ => return Err(DecodeError::Invalid(8)),
             }),
             6 => Self::Inventory {
+                cursor: get_u32(&bytes[4..8]),
+            },
+            7 => Self::NamedInventory {
                 cursor: get_u32(&bytes[4..8]),
             },
             5 => Self::Leases {
@@ -683,7 +701,7 @@ impl Response {
             }
             Self::Leases(page) => {
                 for lease in &page.items {
-                    out.extend_from_slice(&encode_lease(lease));
+                    out.extend_from_slice(LeaseRecord::from(lease).as_bytes());
                 }
                 (0x84, page.items.len(), page.next, page.withheld)
             }
@@ -771,7 +789,10 @@ impl Response {
                 items: records(LEASE_LEN)?
                     .enumerate()
                     .map(|(i, r)| {
-                        decode_lease(r).ok_or(DecodeError::Invalid(HEADER_LEN + i * LEASE_LEN))
+                        LeaseRecord::ref_from_bytes(r)
+                            .ok()
+                            .and_then(|r| r.decode(withheld))
+                            .ok_or(DecodeError::Invalid(HEADER_LEN + i * LEASE_LEN))
                     })
                     .collect::<Result<_, _>>()?,
                 next,
@@ -807,62 +828,122 @@ fn decode_pool(r: &[u8]) -> Option<Pool> {
     })
 }
 
-fn encode_lease(lease: &Lease) -> [u8; LEASE_LEN] {
-    let mut record = [0; LEASE_LEN];
-    put_iface(&mut record[..IFACE_LEN], Some(&lease.iface));
-    record[16..20].copy_from_slice(&lease.addr.octets());
-    record[20] = state_code(lease.state);
-    record[21] = u8::from(lease.reserved)
-        | u8::from(lease.reserved_for.is_some()) << 1
-        | u8::from(lease.mac.is_some()) << 2;
-    record[22..28].copy_from_slice(&lease.mac.unwrap_or_default());
-    record[28..34].copy_from_slice(&lease.reserved_for.unwrap_or_default());
-    let secs = u32::try_from(lease.remaining.as_secs()).unwrap_or(u32::MAX);
-    record[36..40].copy_from_slice(&secs.to_be_bytes());
-    if let Some(id) = lease.client_id {
-        let id = id.as_bytes();
-        record[40] = u8::try_from(id.len()).unwrap_or(0);
-        record[41..41 + id.len()].copy_from_slice(id);
+// Existing lease layout. Byte 34 is zero except on a named inventory row.
+// A name and a client ID are mutually exclusive, with distinct lengths.
+#[repr(C)]
+#[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
+struct LeaseRecord {
+    iface: [u8; IFACE_LEN],
+    addr: [u8; 4],
+    state: u8,
+    flags: u8,
+    mac: [u8; 6],
+    reserved_for: [u8; 6],
+    name_len: u8,
+    padding: u8,
+    seconds: U32,
+    id_len: u8,
+    value: [u8; 255],
+}
+
+impl From<&Lease> for LeaseRecord {
+    fn from(lease: &Lease) -> Self {
+        let mut record = Self {
+            iface: [0; IFACE_LEN],
+            addr: lease.addr.octets(),
+            state: state_code(lease.state),
+            flags: u8::from(lease.reserved)
+                | u8::from(lease.reserved_for.is_some()) << 1
+                | u8::from(lease.mac.is_some()) << 2,
+            mac: lease.mac.unwrap_or_default(),
+            reserved_for: lease.reserved_for.unwrap_or_default(),
+            name_len: 0,
+            padding: 0,
+            seconds: u32::try_from(lease.remaining.as_secs())
+                .unwrap_or(u32::MAX)
+                .into(),
+            id_len: 0,
+            value: [0; 255],
+        };
+        put_iface(&mut record.iface, Some(&lease.iface));
+        let (length, bytes) = match (&lease.hostname, &lease.client_id) {
+            (Some(name), None) => (&mut record.name_len, name.as_bytes()),
+            (None, Some(id)) => (&mut record.id_len, id.as_bytes()),
+            _ => return record,
+        };
+        *length = u8::try_from(bytes.len()).unwrap_or(0);
+        record.value[..bytes.len()].copy_from_slice(bytes);
+        record
     }
-    record
 }
 
-fn decode_lease(r: &[u8]) -> Option<Lease> {
-    let id_len = usize::from(r[40]);
-    Some(Lease {
-        iface: get_iface(&r[..IFACE_LEN])?,
-        addr: get_addr(&r[16..20]),
-        state: state_from(r[20])?,
-        reserved: r[21] & 1 != 0,
-        reserved_for: (r[21] & 2 != 0).then(|| get_mac(&r[28..34])),
-        mac: (r[21] & 4 != 0).then(|| get_mac(&r[22..28])),
-        client_id: match id_len {
-            0 => None,
-            len => Some(ClientId::from_bytes(&r[41..41 + len])?),
-        },
-        remaining: Duration::from_secs(u64::from(get_u32(&r[36..40]))),
-    })
+impl LeaseRecord {
+    fn decode(&self, withheld: bool) -> Option<Lease> {
+        let state = state_from(self.state)?;
+        let reserved_for = (self.flags & 2 != 0).then_some(self.reserved_for);
+        let mac = (self.flags & 4 != 0).then_some(self.mac);
+        let (hostname, client_id) = match (self.name_len, self.id_len) {
+            (0, 0) => (None, None),
+            (0, n) => (
+                None,
+                Some(ClientId::from_bytes(&self.value[..usize::from(n)])?),
+            ),
+            (n, 0) if withheld && state == AddressState::Bound && reserved_for.is_none() => {
+                crate::wire::UnicastMac::new(mac?)?;
+                let text = std::str::from_utf8(&self.value[..usize::from(n)]).ok()?;
+                (Some(Hostname::parse(text)?), None)
+            }
+            _ => return None,
+        };
+        Some(Lease {
+            iface: get_iface(&self.iface)?,
+            addr: self.addr.into(),
+            state,
+            reserved: self.flags & 1 != 0,
+            reserved_for,
+            mac,
+            client_id,
+            hostname,
+            remaining: Duration::from_secs(u64::from(self.seconds.get())),
+        })
+    }
 }
 
-const _: () = assert!(CLIENT_ID_LEN == 1 + 255 && 41 + 255 == LEASE_LEN);
+const _: () = assert!(size_of::<LeaseRecord>() == LEASE_LEN);
 const _: () = assert!(36 + CLIENT_ID_LEN == REQUEST_LEN);
 
-/// Check each page before joining. A later page must never inherit a
-/// redaction flag from an earlier one.
-fn valid_inventory(response: &Response) -> bool {
-    match response {
-        Response::Refused(_) => true,
-        Response::Leases(page) => {
+// Check each page before joining. Never let another query opt into names.
+fn checked_reply(request: &Request, response: Response) -> io::Result<Response> {
+    let valid = match (request, &response) {
+        (_, Response::Refused(_)) => true,
+        (Request::Inventory { .. } | Request::NamedInventory { .. }, Response::Leases(page)) => {
+            let names = matches!(request, Request::NamedInventory { .. });
             page.withheld
                 && page.items.iter().all(|row| {
                     row.client_id.is_none()
                         && row.reserved_for.is_none()
-                        && (row.state == AddressState::Bound
-                            || (row.state == AddressState::Quarantined && row.mac.is_none()))
+                        && match row.state {
+                            AddressState::Bound => {
+                                row.hostname.is_none() || names && row.mac.is_some()
+                            }
+                            AddressState::Quarantined => {
+                                row.mac.is_none() && row.hostname.is_none()
+                            }
+                            _ => false,
+                        }
                 })
         }
-        _ => false,
+        (Request::Inventory { .. } | Request::NamedInventory { .. }, _) => false,
+        (_, Response::Leases(page)) => page.items.iter().all(|row| row.hostname.is_none()),
+        _ => true,
+    };
+    if !valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected inventory reply",
+        ));
     }
+    Ok(response)
 }
 
 /// Ask for `request` with `ask`, and for each page after the first until
@@ -883,13 +964,7 @@ pub fn follow(
         whole
     }
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
-    let mut checked = |req: &Request| {
-        let reply = ask(req)?;
-        if matches!(req, Request::Inventory { .. }) && !valid_inventory(&reply) {
-            return Err(invalid("unexpected inventory reply"));
-        }
-        Ok(reply)
-    };
+    let mut checked = |req: &Request| checked_reply(req, ask(req)?);
     let mut asked = request;
     let mut whole = checked(&asked)?;
     loop {
@@ -902,15 +977,17 @@ pub fn follow(
         else {
             return Ok(whole);
         };
-        asked = match asked {
-            Request::Inventory { cursor } if next > cursor => Request::Inventory { cursor: next },
-            Request::Pools { cursor } if next > cursor => Request::Pools { cursor: next },
-            Request::Leases { filter, cursor } if next > cursor => Request::Leases {
-                filter,
-                cursor: next,
-            },
+        match &mut asked {
+            Request::Inventory { cursor }
+            | Request::NamedInventory { cursor }
+            | Request::Pools { cursor }
+            | Request::Leases { cursor, .. }
+                if next > *cursor =>
+            {
+                *cursor = next;
+            }
             _ => return Err(invalid("dhcp4d's next page does not follow")),
-        };
+        }
         whole = match (whole, checked(&asked)?) {
             (Response::Pools(whole), Response::Pools(page)) => Response::Pools(join(whole, page)),
             (Response::Leases(whole), Response::Leases(page)) => {

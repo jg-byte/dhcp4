@@ -22,7 +22,7 @@ use crate::netlink::IfaceName;
 use crate::netlink::linux::{UDP_RX_BUF_LEN, recv_dhcp_udp};
 use crate::server::{Action, Assign, LeaseStore, MonoTime, RateLimiter, ReplyTarget};
 use crate::sys::Shutdown;
-use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, decode};
+use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, decode_server};
 use helper::Helper;
 use management::Management;
 use poll::Poller;
@@ -105,7 +105,7 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 self.stats.dhcp_malformed += 1;
                 continue;
             };
-            let Ok(pkt) = decode(bytes) else {
+            let Ok((pkt, hostname)) = decode_server(bytes) else {
                 self.stats.dhcp_malformed += 1;
                 continue;
             };
@@ -114,10 +114,10 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 source,
                 hops: bytes[3],
             };
-            let now = self.now();
+            let now = MonoTime::new(self.start.elapsed());
             let lane = &mut self.lanes[ingress];
             let Some((pool, action)) = lane.handle(
-                &pkt,
+                (&pkt, hostname),
                 origin,
                 now,
                 assign,

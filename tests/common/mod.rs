@@ -54,6 +54,7 @@ pub fn base_pool_cfg() -> PoolConfig {
             gateway: uip(10, 0, 40, 2),
         }],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))],
     }
 }

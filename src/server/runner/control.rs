@@ -63,6 +63,7 @@ fn lease(iface: IfaceName, view: &AddressView, privileged: bool) -> control::Lea
         reserved_for: view.reserved_for,
         mac: view.holder.map(|(mac, _)| mac),
         client_id: view.holder.and_then(|(_, id)| id),
+        hostname: None,
         remaining: whole_seconds(view.remaining),
     };
     if privileged { lease } else { lease.withheld() }
@@ -74,15 +75,22 @@ fn addresses<L>(
     lanes: &[Lane<L>],
     now: MonoTime,
 ) -> impl Iterator<Item = (u32, IfaceName, AddressView)> + '_ {
+    entries(lanes, now).map(|(n, lane, view)| (n, lane.iface, view))
+}
+
+fn entries<L>(
+    lanes: &[Lane<L>],
+    now: MonoTime,
+) -> impl Iterator<Item = (u32, &Lane<L>, AddressView)> {
     lanes
         .iter()
         .flat_map(move |lane| {
             lane.pools
                 .iter()
-                .flat_map(move |pool| pool.addresses(now).map(move |view| (lane.iface, view)))
+                .flat_map(move |pool| pool.addresses(now).map(move |view| (lane, view)))
         })
         .zip(0..)
-        .map(|((iface, view), n)| (n, iface, view))
+        .map(|((lane, view), n)| (n, lane, view))
 }
 
 /// Take a page from `items`, numbered as the cursor counts, starting at
@@ -221,22 +229,28 @@ fn answer<L>(request: &Request, lanes: &[Lane<L>], ctx: &Context, now: MonoTime)
             saves_failed: lanes.iter().map(|l| l.saves_failed).sum(),
             ..ctx.statistics
         }),
-        Request::Inventory { cursor } => {
+        Request::Inventory { cursor } | Request::NamedInventory { cursor } => {
             if ctx.access == Access::Observer {
                 return Response::Refused(Refusal::Forbidden);
             }
-            let rows = addresses(lanes, now).filter_map(|(n, iface, view)| {
-                if !matches!(view.state, Bound | Quarantined) {
-                    return None;
-                }
-                // Start with the redacted view, then grant only the bound MAC.
-                let mut row = lease(iface, &view, false);
-                if view.state == Bound {
-                    row.mac = view.holder.map(|(mac, _)| mac);
-                }
-                Some((n, row))
+            let names = matches!(request, Request::NamedInventory { .. });
+            let rows = entries(lanes, now).filter_map(|(n, lane, view)| {
+                matches!(view.state, Bound | Quarantined).then_some((n, (lane, view)))
             });
-            let (items, next) = page(rows, *cursor);
+            let (rows, next) = page(rows, *cursor);
+            let items = rows
+                .into_iter()
+                .map(|(lane, view)| {
+                    let mut row = lease(lane.iface, &view, false);
+                    if view.state == Bound {
+                        row.mac = view.holder.map(|(mac, _)| mac);
+                        if names && let Some(label) = lane.names.get(&view.addr) {
+                            row.hostname = Some(label.name.clone());
+                        }
+                    }
+                    row
+                })
+                .collect();
             Response::Leases(Page {
                 items,
                 next,

@@ -20,7 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The socket cannot be reached, or the answer is missing or not one this
 /// protocol defines.
 pub fn query(path: &Path, request: &Request) -> io::Result<Response> {
-    ask(&connect_path(path, TIMEOUT)?, request)
+    super::checked_reply(request, ask(&connect_path(path, TIMEOUT)?, request)?)
 }
 
 fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {
@@ -88,8 +88,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let channel = connect_path(&socket, TIMEOUT).map_err(failed)?;
     let response = follow(request, |r| ask(&channel, r)).map_err(failed)?;
-    if let (Request::Inventory { .. }, Response::Leases(page)) = (request, &response) {
-        println!("{}", super::json::inventory(page));
+    if let (Request::Inventory { .. } | Request::NamedInventory { .. }, Response::Leases(page)) =
+        (request, &response)
+    {
+        println!(
+            "{}",
+            super::json::inventory(page, matches!(request, Request::NamedInventory { .. }))
+        );
         return Ok(());
     }
     println!("{:#}", to_json(&response));
