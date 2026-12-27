@@ -7,8 +7,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::super::Lane;
-use super::{Helper, Management, Server};
+use super::{Helper, Lane, Management, Server};
 use rustix::thread::CapabilitySet;
 
 use crate::cli::Identity;
