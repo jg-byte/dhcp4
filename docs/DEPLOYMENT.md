@@ -22,6 +22,10 @@ Set `leaseDir` to save leases before acknowledging them. Library users can
 provide their own [rate limiter](../src/server/rate_limit.rs) and lease store
 through `RateLimiter` and `LeaseStore`.
 
+Lease files contain IP and MAC addresses, remaining lifetimes and optional
+client IDs. Keep them private. The server removes expired records even
+when the network is idle.
+
 ### Changing reservations or lease duration
 
 With `leaseDir` enabled, a restart preserves unexpired leases on each
