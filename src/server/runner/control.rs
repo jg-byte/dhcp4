@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use super::{Lane, reservations::Reload};
+use crate::control::reload::{self, ReloadError};
 use crate::control::{
-    self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, ReloadError,
-    Request, Response, Saving, Statistics, Status,
+    self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response,
+    Saving, Statistics, Status,
 };
 use crate::netlink::IfaceName;
 use crate::server::{
@@ -255,23 +256,6 @@ pub(super) struct Reply {
     pub end_batch: bool,
 }
 
-fn reload<L>(
-    payload: &[u8],
-    lanes: &mut [Lane<L>],
-    ctx: &Context,
-    now: MonoTime,
-    enabled: bool,
-) -> Result<usize, ReloadError> {
-    if !enabled || ctx.access != Access::Owner {
-        return Err(ReloadError::Forbidden);
-    }
-    if payload.is_empty() || payload.len() > control::MAX_RELOAD_LEN {
-        return Err(ReloadError::InvalidLength);
-    }
-    let batch: Reload = serde_json::from_slice(payload).map_err(|_| ReloadError::Malformed)?;
-    batch.apply(lanes, ctx.probing != Probing::Off, now)
-}
-
 /// Select the wire format once, before parsing the body.
 pub(super) fn dispatch<L>(
     message: &[u8],
@@ -280,10 +264,14 @@ pub(super) fn dispatch<L>(
     now: MonoTime,
     allow_reload: bool,
 ) -> Reply {
-    if let Some(payload) = message.strip_prefix(&control::RELOAD) {
-        let result = reload(payload, lanes, ctx, now, allow_reload);
+    if let Some(payload) = message.strip_prefix(&reload::HEADER) {
+        let result = if allow_reload && ctx.access == Access::Owner {
+            Reload::decode(payload).and_then(|batch| batch.apply(lanes, now))
+        } else {
+            Err(ReloadError::Forbidden)
+        };
         return Reply {
-            bytes: control::json::reload(result).to_string().into_bytes(),
+            bytes: reload::report(result).to_string().into_bytes(),
             refused: result.is_err(),
             end_batch: true,
         };

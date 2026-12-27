@@ -237,11 +237,14 @@ fuzz_target!(|input: Input| {
             Event::Reload(entries) => {
                 let prior = pool.config().clone();
                 let saved = pool.dump_leases(now);
-                let changes = entries.iter().take(4).map(|&(m, o)| (mac(m), uip(local(o)))).collect();
-                if pool.replace_reservations(changes, now).is_err() {
+                let range = prior.pool_start.get()..=prior.pool_end.get();
+                let fixed = prior.reservations.iter().copied().filter(|(_, ip)| !range.contains(&ip.get()));
+                let edits = entries.iter().take(4).map(|&(m, o)| (mac(m), uip(local(o))));
+                if pool.replace_reservations(fixed.chain(edits).collect(), now).is_err() {
                     assert_eq!(pool.config(), &prior);
-                    assert_eq!(pool.dump_leases(now), saved);
                 }
+                assert_eq!(pool.dump_leases(now), saved);
+                assert!(pool.config().allocatable().eq(prior.allocatable()));
                 assert!(pool.invariant_holds(now));
                 continue;
             }

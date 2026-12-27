@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use serde::Deserialize;
 
 use super::{IfaceName, Lane, MonoTime};
-use crate::control::{PoolTarget, RELOAD_POOLS, ReloadError};
+use crate::config::Object;
+use crate::control::reload::{MAX_LEN, Outcome, POOL_COUNT, PoolTarget, ReloadError};
 use crate::lease::UnicastIpv4;
 use crate::server::{
     PoolError, ReservationError, clock::whole_secs_rounded_up, spec::ReservationList,
@@ -16,7 +17,7 @@ use crate::server::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reload {
-    pools: Vec<Replacement>,
+    pools: Vec<Object<Replacement>>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +32,7 @@ struct Replacement {
 impl PoolTarget {
     fn rejected(self, error: &ReservationError) -> ReloadError {
         match error {
+            ReservationError::RequiresRestart => ReloadError::RequiresRestart(self),
             ReservationError::Conflict {
                 address,
                 state,
@@ -59,19 +61,22 @@ impl PoolTarget {
 }
 
 impl Reload {
-    pub(super) fn apply<L>(
-        self,
-        lanes: &mut [Lane<L>],
-        probing: bool,
-        now: MonoTime,
-    ) -> Result<usize, ReloadError> {
-        // Bound staging memory even for tiny requests clearing large pools.
+    pub(super) fn decode(payload: &[u8]) -> Result<Self, ReloadError> {
+        if payload.is_empty() || payload.len() > MAX_LEN {
+            return Err(ReloadError::InvalidLength);
+        }
+        serde_json::from_slice(payload)
+            .map(|Object(batch)| batch)
+            .map_err(|_| ReloadError::Malformed)
+    }
+
+    pub(super) fn apply<L>(self, lanes: &mut [Lane<L>], now: MonoTime) -> Outcome {
         let count = self.pools.len();
-        if !RELOAD_POOLS.contains(&count) {
+        if !POOL_COUNT.contains(&count) {
             return Err(ReloadError::PoolCount);
         }
         let mut plans = BTreeMap::new();
-        for change in self.pools {
+        for Object(change) in self.pools {
             let target = PoolTarget {
                 interface: change.iface,
                 server: change.server,
@@ -97,10 +102,6 @@ impl Reload {
             let plan = link.pools[at]
                 .prepare_reservations(entries, now)
                 .map_err(|error| target.rejected(&error))?;
-            // The direct pool keeps the helper's startup scope even while disconnected.
-            if probing && at == 0 && plan.extra.iter().any(|&ip| !link.probe_scope.contains(ip)) {
-                return Err(ReloadError::RequiresRestart(target));
-            }
             entry.insert(plan);
         }
         // No fallible operations or DHCP dispatch between validation and commit.

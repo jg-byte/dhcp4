@@ -624,6 +624,14 @@ fn live_reservations_require_control_and_explicit_opt_in() {
 }
 
 #[test]
+fn server_policy_requires_named_settings() {
+    let server = br#"[[{"iface":"lan0","server":"10.0.0.1","cidr":"10.0.0.0/24","lease":"600s"}],null,false,null,true,true,null]"#;
+    let pool = br#"{"control":true,"pools":[["lan0","10.0.0.1","10.0.0.0/24",null,null,null,"600s",null,[],[],null,null,null,[],[],null]]}"#;
+    assert!(ServerOptions::from_json(server).is_err());
+    assert!(ServerOptions::from_json(pool).is_err());
+}
+
+#[test]
 fn reservation_owners_must_be_unicast_in_every_configuration_path() {
     let spec = "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
     for mac in [

@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Validate a replacement against live state before changing any pool.
+//! Reservation policy for a fixed set of DHCP addresses.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use super::{AddressState, MonoTime, Pool, PoolError, Slot, UnicastIpv4};
+use super::{
+    AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError, UnicastIpv4,
+    is_valid_subnet_host,
+};
+use crate::wire::UnicastMac;
+
+/// A hardware address and the IPv4 address reserved for it.
+pub type Reservation = ([u8; 6], UnicastIpv4);
 
 /// Why a reservation update could not be applied. No client identifiers.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -14,6 +21,9 @@ pub enum ReservationError {
     /// Invalid configuration, checked exactly as at startup.
     #[error(transparent)]
     Invalid(#[from] PoolError),
+    /// Only reservations inside the dynamic range can change while running.
+    #[error("changing a reservation outside the dynamic range requires a restart")]
+    RequiresRestart,
     /// Applying the new policy would displace an existing claim.
     #[error("{address} is {state:?} for another {remaining:?}")]
     Conflict {
@@ -26,22 +36,69 @@ pub enum ReservationError {
     },
 }
 
-pub(super) struct Plan {
-    reservations: Vec<([u8; 6], UnicastIpv4)>,
-    slots: Vec<Slot>,
-    pub(super) extra: Vec<Ipv4Addr>,
+// Both startup and reload need unique addresses and owners. Reuse the
+// validation indexes to check live claims in both directions.
+#[derive(Default)]
+pub(super) struct ReservationIndex {
+    by_ip: BTreeMap<Ipv4Addr, [u8; 6]>,
+    by_mac: BTreeMap<[u8; 6], Ipv4Addr>,
+    pub(super) extra_count: usize,
+}
+
+impl PoolConfig {
+    pub(super) fn check_reservations(
+        &self,
+        reservations: &[Reservation],
+    ) -> Result<ReservationIndex, PoolError> {
+        if reservations.len() > MAX_POOL_SIZE {
+            return Err(PoolError::Capacity);
+        }
+        let range = self.dynamic_range();
+        let mut index = ReservationIndex::default();
+        for &(mac, ip) in reservations {
+            UnicastMac::new(mac).ok_or(PoolError::InvalidReservationMac)?;
+            if ip == self.server_id
+                || !is_valid_subnet_host(ip.get(), self.server_id.get(), self.subnet_mask)
+            {
+                return Err(PoolError::Host("reservation", ip));
+            }
+            if index.by_mac.insert(mac, ip.get()).is_some()
+                || index.by_ip.insert(ip.get(), mac).is_some()
+            {
+                return Err(PoolError::DuplicateReservation(ip));
+            }
+            if !range.contains(&ip.get()) {
+                index.extra_count += 1;
+            }
+        }
+        for ip in self
+            .router
+            .into_iter()
+            .chain(self.relays.iter().map(|r| r.gateway))
+        {
+            if range.contains(&ip.get()) || index.by_ip.contains_key(&ip.get()) {
+                return Err(PoolError::IncludesGateway(ip));
+            }
+        }
+        Ok(index)
+    }
+}
+
+pub(super) struct ReservationPlan {
+    reservations: Vec<Reservation>,
+    changes: Vec<(usize, Option<[u8; 6]>)>,
 }
 
 impl<L> Pool<L> {
-    /// Replace this pool's reservations without cancelling probes, offers,
-    /// leases or quarantines. Existing budgets and probe IDs survive.
+    /// Replace the complete list of reservations. Include any reservations
+    /// outside the dynamic range unchanged. Input order is immaterial.
     ///
     /// # Errors
     ///
-    /// Invalid or conflicting changes leave the pool unchanged.
+    /// Invalid, conflicting or out-of-range changes leave the pool unchanged.
     pub fn replace_reservations(
         &mut self,
-        reservations: Vec<([u8; 6], UnicastIpv4)>,
+        reservations: Vec<Reservation>,
         now: MonoTime,
     ) -> Result<(), ReservationError> {
         let plan = self.prepare_reservations(reservations, now)?;
@@ -51,73 +108,60 @@ impl<L> Pool<L> {
 
     pub(super) fn prepare_reservations(
         &self,
-        reservations: Vec<([u8; 6], UnicastIpv4)>,
+        mut reservations: Vec<Reservation>,
         now: MonoTime,
-    ) -> Result<Plan, ReservationError> {
-        let (mut slots, extra) = self.cfg.layout(&reservations)?;
-        for &address in &extra {
-            if let Some(claim) = self.withdrawn.get(&address)
-                && !claim.lifetime.passed(now)
-            {
-                return Err(ReservationError::Conflict {
-                    address,
-                    state: AddressState::Quarantined,
-                    remaining: claim.lifetime.remaining(now),
-                });
-            }
+    ) -> Result<ReservationPlan, ReservationError> {
+        let index = self.cfg.check_reservations(&reservations)?;
+        let span = self.slots.len() - self.extra_reserved.len();
+        if index.extra_count != self.extra_reserved.len() {
+            return Err(ReservationError::RequiresRestart);
         }
-        let span = slots.len() - extra.len();
-        let outside: BTreeMap<_, _> = extra.iter().copied().zip(span..).collect();
-        let by_mac: BTreeMap<_, _> = reservations.iter().copied().collect();
-
-        // Dynamic slots keep their indices. Extra addresses can move when
-        // the file is reordered, so carry their claims by address.
+        let mut changes = Vec::new();
         for (i, view) in self.addresses(now).enumerate() {
-            if view.state == AddressState::Free {
-                continue;
+            let owner = index.by_ip.get(&view.addr).copied();
+            if i >= span && owner != view.reserved_for {
+                return Err(ReservationError::RequiresRestart);
             }
-            let conflict = ReservationError::Conflict {
-                address: view.addr,
-                state: view.state,
-                remaining: view.remaining,
-            };
-            let dest = if i < span {
-                i
-            } else if let Some(&idx) = outside.get(&view.addr) {
-                idx
-            } else {
-                return Err(conflict);
-            };
-            let owner = slots[dest].reserved_for;
-            let displaced = match view.holder {
+            // Even an unchanged slot can have a holder newly reserved elsewhere.
+            let conflict = match view.holder {
                 Some((mac, _)) => {
                     owner.is_some_and(|m| m != mac)
-                        || by_mac.get(&mac).is_some_and(|ip| ip.get() != view.addr)
+                        || index.by_mac.get(&mac).is_some_and(|&ip| ip != view.addr)
                 }
-                // Includes retired leases. Never reveal the former holder.
-                None => view.reserved_for != owner,
+                None => view.state != AddressState::Free && owner != view.reserved_for,
             };
-            if displaced {
-                return Err(conflict);
+            if conflict {
+                return Err(ReservationError::Conflict {
+                    address: view.addr,
+                    state: view.state,
+                    remaining: view.remaining,
+                });
             }
-            slots[dest].lease = self.slots[i].lease;
+            if owner != view.reserved_for {
+                changes.push((i, owner));
+            }
         }
-        Ok(Plan {
+
+        // Keep allocatable() and inventory cursors in the original slot order.
+        let range = self.cfg.dynamic_range();
+        reservations.retain(|(_, ip)| range.contains(&ip.get()));
+        reservations.extend(
+            self.cfg
+                .reservations
+                .iter()
+                .copied()
+                .filter(|(_, ip)| !range.contains(&ip.get())),
+        );
+        Ok(ReservationPlan {
             reservations,
-            slots,
-            extra,
+            changes,
         })
     }
 
-    pub(super) fn apply_reservations(&mut self, plan: Plan) {
-        // Validation ruled out live holds. Forget expired entries even if
-        // this update precedes the next idle sweep.
-        for ip in &plan.extra {
-            self.withdrawn.remove(ip);
+    pub(super) fn apply_reservations(&mut self, plan: ReservationPlan) {
+        for (i, owner) in plan.changes {
+            self.slots[i].reserved_for = owner;
         }
         self.cfg.reservations = plan.reservations;
-        self.slots = plan.slots;
-        self.extra_reserved = plan.extra;
-        self.next_free %= self.slots.len();
     }
 }

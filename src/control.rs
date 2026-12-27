@@ -54,9 +54,9 @@ use crate::wire::ClientId;
 /// Where `dhcp4d` listens for `dhcp4ctl` when it makes the listener itself.
 pub(crate) const DEFAULT_SOCKET: &str = "/run/dhcp4d/control";
 
-/// The protocol version this build speaks.
+/// Version of the fixed-size query protocol.
 pub const VERSION: u8 = 1;
-/// Length of every request.
+/// Length of each version 1 query.
 pub const REQUEST_LEN: usize = 292;
 /// The most records in one page.
 pub const PAGE_LEN: usize = 64;
@@ -928,60 +928,10 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{query, run};
 
-pub(crate) mod json;
+mod json;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod reload;
 
-#[cfg(any(target_os = "linux", test))]
-pub(crate) const RELOAD: [u8; 2] = [2, 1];
-#[cfg(any(target_os = "linux", test))]
-pub(crate) const MAX_RELOAD_LEN: usize = 192 * 1024;
-#[cfg(any(target_os = "linux", test))]
-pub(crate) const RELOAD_POOLS: std::ops::RangeInclusive<usize> = 1..=32;
-
-#[cfg(any(target_os = "linux", test))]
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PoolTarget {
-    #[serde(serialize_with = "json::display")]
-    pub interface: IfaceName,
-    #[serde(serialize_with = "json::display")]
-    pub server: crate::lease::UnicastIpv4,
-}
-
-/// A refusal includes pool details only after the caller passes authorization.
-#[cfg(any(target_os = "linux", test))]
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(
-    tag = "error",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub(crate) enum ReloadError {
-    Forbidden,
-    InvalidLength,
-    Malformed,
-    PoolCount,
-    UnknownPool(PoolTarget),
-    DuplicatePool(PoolTarget),
-    InvalidMac(PoolTarget),
-    InvalidPool(PoolTarget),
-    RequiresRestart(PoolTarget),
-    DuplicateReservation {
-        #[serde(flatten)]
-        pool: PoolTarget,
-        address: Ipv4Addr,
-    },
-    InvalidAddress {
-        #[serde(flatten)]
-        pool: PoolTarget,
-        address: Ipv4Addr,
-    },
-    Conflict {
-        #[serde(flatten)]
-        pool: PoolTarget,
-        address: Ipv4Addr,
-        state: AddressState,
-        remaining_seconds: u64,
-    },
-}
 pub use json::to_json;
 
 #[cfg(test)]

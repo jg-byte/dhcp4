@@ -2,6 +2,7 @@
 
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
+use crate::config::Object;
 use crate::wire::Mtu;
 use serde::Deserialize;
 use std::net::Ipv4Addr;
@@ -100,7 +101,7 @@ fn parse_dnr(v: &str) -> Result<DnrOption, String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reservation {
+struct ReservationSpec {
     mac: String,
     ip: UnicastIpv4,
 }
@@ -109,13 +110,13 @@ struct Reservation {
 /// so a reload can report the offending pool without echoing its input.
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
-pub(super) struct ReservationList(Vec<Reservation>);
+pub(super) struct ReservationList(Vec<Object<ReservationSpec>>);
 
 impl ReservationList {
-    pub(super) fn resolve(&self) -> Result<Vec<([u8; 6], UnicastIpv4)>, InvalidUnicastMac> {
+    pub(super) fn resolve(&self) -> Result<Vec<super::Reservation>, InvalidUnicastMac> {
         self.0
             .iter()
-            .map(|entry| Ok((entry.mac.parse::<UnicastMac>()?.get(), entry.ip)))
+            .map(|Object(entry)| Ok((entry.mac.parse::<UnicastMac>()?.get(), entry.ip)))
             .collect()
     }
 }
@@ -208,10 +209,10 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "dnr" => pool.dnr = Some(v.to_owned()),
             "reserve" => {
                 let (mac, ip) = v.split_once('=').ok_or("reserve expects MAC=IP")?;
-                pool.reservations.0.push(Reservation {
+                pool.reservations.0.push(Object(ReservationSpec {
                     mac: mac.to_owned(),
                     ip: ip.parse().map_err(|e| format!("reserve IP {ip:?}: {e}"))?,
-                });
+                }));
             }
             "relay" => {
                 let (source, gateway) = v.split_once('=').ok_or("relay expects SOURCE=GATEWAY")?;

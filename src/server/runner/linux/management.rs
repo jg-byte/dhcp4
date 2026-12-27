@@ -6,13 +6,13 @@ use std::error::Error;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use super::super::control::{Access, Context, dispatch};
 use super::poll::Ready;
 use super::{Lane, MAX_BATCH};
 use crate::config::Features;
-use crate::control::{self, Probing, Statistics};
+use crate::control::{self, Probing, Statistics, reload};
 use crate::seqpacket::{Channel, Listener, Received, adopt_listener};
 use crate::server::MonoTime;
+use crate::server::runner::control::{Access, Context, dispatch};
 
 /// The most management connections at once. One more replaces the
 /// connection idle longest, so no peer can keep management to itself.
@@ -56,7 +56,7 @@ impl Management {
             return Err("inventoryUid must differ from the DHCP server UID".into());
         }
         let capacity = if features.allow_reservation_reload {
-            control::MAX_RELOAD_LEN + control::RELOAD.len()
+            reload::MAX_LEN + reload::HEADER.len()
         } else {
             control::REQUEST_LEN
         };
@@ -142,18 +142,11 @@ impl Management {
         ctx: &Context,
         now: MonoTime,
     ) -> bool {
-        let Self {
-            connections,
-            stats,
-            buf,
-            allow_reload,
-            ..
-        } = self;
-        let connection = &mut connections[at];
+        let connection = &mut self.connections[at];
         let buf = if connection.access == Access::Owner {
-            buf.as_mut_slice()
+            self.buf.as_mut_slice()
         } else {
-            &mut buf[..control::REQUEST_LEN]
+            &mut self.buf[..control::REQUEST_LEN]
         };
         for _ in 0..MAX_REQUESTS {
             let message = match connection.channel.recv(buf) {
@@ -161,23 +154,23 @@ impl Management {
                 Ok(Some(Received::Oversized)) => {
                     // An opcode without a body always fails. Keep only that
                     // header so the refusal uses the caller's wire format.
-                    let (header, truncated) = buf.split_at_mut(control::RELOAD.len());
+                    let (header, truncated) = buf.split_at_mut(reload::HEADER.len());
                     truncated.fill(0);
                     header
                 }
                 Ok(None) => return true,
                 Ok(Some(Received::Closed)) | Err(_) => return false,
             };
-            stats.control_requests += 1;
+            self.stats.control_requests += 1;
             connection.last = now;
             let context = Context {
                 access: connection.access,
-                statistics: ctx.statistics + *stats,
+                statistics: ctx.statistics + self.stats,
                 ..*ctx
             };
-            let reply = dispatch(message, lanes, &context, now, *allow_reload);
+            let reply = dispatch(message, lanes, &context, now, self.allow_reload);
             message.fill(0);
-            stats.control_refused += u64::from(reply.refused);
+            self.stats.control_refused += u64::from(reply.refused);
             // A peer that does not read its answers is not waited for.
             if !matches!(connection.channel.send(&reply.bytes), Ok(true)) {
                 return false;

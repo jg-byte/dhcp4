@@ -38,7 +38,7 @@ for its account if they are missing. Otherwise they must already exist.
 | `arpProbe` | `false` | Checks through [`dhcp4arp`](DEPLOYMENT.md#conflict-probing) that an address is unused before offering it. |
 | `arpHelper` | none | The `socket` that joins `dhcp4d` and `dhcp4arp`, and the user IDs they run as, `serverUid` and `helperUid`. |
 | `control` | `false` | Answers [`dhcp4ctl`](DEPLOYMENT.md#lease-inventory) queries at `/run/dhcp4d/control`, or on a socket passed by a launcher. |
-| `allowReservationReload` | `false` | Lets root and the server user [replace reservations](DEPLOYMENT.md#live-reservation-changes) on the running server. Requires `control`. |
+| `allowReservationReload` | `false` | Lets root and the server user [change in-range reservations](DEPLOYMENT.md#live-reservation-changes). Requires `control`. |
 | `inventoryUid` | none | A non-root account that may also list current leases. Requires `control`. |
 
 ### Pools

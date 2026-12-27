@@ -290,7 +290,7 @@ struct ServerInline {
     /// Enable the dhcp4ctl listener, inherited or created at /run/dhcp4d/control.
     #[arg(long)]
     control: bool,
-    /// Let root and the server user replace reservations over the control socket.
+    /// Let root and the server user change reservations in the dynamic range.
     #[arg(long, requires = "control")]
     allow_reservation_reload: bool,
 }
@@ -330,7 +330,7 @@ enum CtlCommand {
     Statistics,
     /// Bound addresses and quarantines, without client IDs or reservation owners.
     Inventory,
-    /// Atomically replace reservations in the pools listed in a JSON file.
+    /// Replace reservation lists atomically. Keep out-of-range assignments unchanged.
     ReloadReservations {
         /// Reservation document, read locally by dhcp4ctl.
         file: PathBuf,

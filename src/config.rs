@@ -38,6 +38,29 @@ deserialize_text!(
     VendorClass,
 );
 
+/// Serde also accepts positional arrays for structs. Require named fields
+/// for policy documents, including an explicit reservations field to clear.
+pub(crate) struct Object<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        de.deserialize_map(Named(std::marker::PhantomData))
+            .map(Self)
+    }
+}
+
 /// Configuration errors occur before the service accesses any network interfaces.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -271,7 +294,7 @@ pub struct ArpHelper {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServerFile {
-    pools: Vec<PoolSpec>,
+    pools: Vec<Object<PoolSpec>>,
     lease_dir: Option<PathBuf>,
     #[serde(default)]
     arp_probe: bool,
@@ -318,12 +341,12 @@ impl ServerOptions {
 
     /// Parse a JSON document and check all pools offline.
     pub fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let file: ServerFile = serde_json::from_slice(bytes)?;
+        let Object(file): Object<ServerFile> = serde_json::from_slice(bytes)?;
         let pools = file
             .pools
             .into_iter()
             .enumerate()
-            .map(|(i, spec)| {
+            .map(|(i, Object(spec))| {
                 spec.resolve().map_err(|reason| ConfigError::Spec {
                     index: i + 1,
                     reason,
@@ -441,8 +464,7 @@ impl<L> ServerOptions<L> {
         self.arp_probe
     }
 
-    /// Answer read-only management queries from `dhcp4ctl` on a listener
-    /// inherited as `control`.
+    /// Enable the management listener. Disabling it also revokes reload access.
     #[must_use]
     pub fn with_control(mut self, control: bool) -> Self {
         self.control = control;
