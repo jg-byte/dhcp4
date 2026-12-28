@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Responses as JSON, for people and scripts. Only `dhcp4ctl` uses this:
-//! `dhcp4d` speaks only the binary protocol.
+//! Responses as JSON, for people and scripts.
 
 use std::fmt::Write as _;
 
@@ -19,16 +18,6 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
         out
     })
-}
-
-fn state(state: AddressState) -> &'static str {
-    match state {
-        AddressState::Free => "free",
-        AddressState::Probing => "probing",
-        AddressState::Offered => "offered",
-        AddressState::Bound => "bound",
-        AddressState::Quarantined => "quarantined",
-    }
 }
 
 fn status(s: &Status) -> Value {
@@ -95,7 +84,7 @@ pub fn lease(l: &Lease) -> Value {
     json!({
         "iface": l.iface.to_string(),
         "address": l.addr.to_string(),
-        "state": state(l.state),
+        "state": l.state,
         "leasequery": if l.state == AddressState::Bound { "active" } else { "unassigned" },
         "reserved": l.reserved,
         "reservedFor": l.reserved_for.map(mac),
@@ -128,7 +117,7 @@ pub(super) fn inventory(page: &Page<Lease>) -> Value {
                 "role": "server",
                 "interface": l.iface.to_string(),
                 "address": l.addr.to_string(),
-                "state": state(l.state),
+                "state": l.state,
                 "reserved": l.reserved,
                 "mac": l.mac.map(mac),
                 "remainingSeconds": l.remaining.as_secs(),

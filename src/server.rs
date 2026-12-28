@@ -28,6 +28,7 @@ mod clock;
 mod persistence;
 mod protocol;
 pub mod rate_limit;
+mod reservations;
 #[cfg(any(target_os = "linux", test))]
 pub mod runner;
 mod spec;
@@ -51,6 +52,7 @@ pub use clock::MonoTime;
 pub use rate_limit::{
     DEFAULT_GCRA, DEFAULT_PER_MAC_GCRA, Gcra, LocalRateLimiter, PerMacGcra, RateLimiter,
 };
+pub use reservations::{Reservation, ReservationError};
 pub use spec::{default_pool_range, parse_pool_spec};
 #[cfg(target_os = "linux")]
 pub use store::{BootClock, FileLeaseStore};
@@ -115,6 +117,9 @@ pub enum PoolError {
     /// The pool has more addresses than it may.
     #[error("pool and reservations exceed {MAX_POOL_SIZE} hosts")]
     Capacity,
+    /// A reservation needs an individual, nonzero hardware address.
+    #[error("reservation requires a nonzero unicast MAC")]
+    InvalidReservationMac,
     /// Two reservations share an address or a hardware address. Holds the
     /// address.
     #[error("duplicate reservation MAC or IP at {0}")]
@@ -180,7 +185,7 @@ pub struct PoolConfig {
     /// The most relay hops a relayed request may count.
     pub relay_hops: u8,
     /// Hardware addresses and the address reserved for each.
-    pub reservations: Vec<([u8; 6], UnicastIpv4)>,
+    pub reservations: Vec<Reservation>,
 }
 
 impl PoolConfig {
@@ -207,16 +212,20 @@ impl PoolConfig {
         self.relays.iter().any(|r| r.gateway.get() == giaddr)
     }
 
+    fn dynamic_range(&self) -> RangeInclusive<Ipv4Addr> {
+        self.pool_start.get()..=self.pool_end.get()
+    }
+
     /// The addresses a pool built from this configuration allocates, as
     /// [`Pool::addresses`] lists them: its range, then each reserved address
     /// outside it.
     pub fn allocatable(&self) -> impl Iterator<Item = RangeInclusive<Ipv4Addr>> + '_ {
-        let range = self.pool_start.get()..=self.pool_end.get();
+        let range = self.dynamic_range();
         let outside = self
             .reservations
             .iter()
             .map(|(_, ip)| ip.get())
-            .filter(move |ip| !(self.pool_start.get()..=self.pool_end.get()).contains(ip));
+            .filter(move |ip| !self.dynamic_range().contains(ip));
         std::iter::once(range).chain(outside.map(|ip| ip..=ip))
     }
 
@@ -352,7 +361,7 @@ enum Allocation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slot {
     lease: Lease,
-    /// Immutable static reservation owner set once in `Pool::new` (O(1) lookup).
+    /// Reservation owner for this address (O(1) lookup).
     reserved_for: Option<[u8; 6]>,
 }
 
@@ -462,7 +471,8 @@ impl PendingOffer {
 }
 
 /// What an address managed by a pool is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AddressState {
     /// No client has it.
     Free,
@@ -583,31 +593,9 @@ impl<L: RateLimiter> Pool<L> {
             .and_then(|n| n.checked_add(1))
             .filter(|n| *n <= MAX_POOL_SIZE)
             .ok_or(PoolError::Capacity)?;
-        if cfg.reservations.len() > MAX_POOL_SIZE {
-            return Err(PoolError::Capacity);
-        }
-        let mut extra_count = 0;
-        let mut macs = std::collections::BTreeSet::new();
-        let mut ips = std::collections::BTreeSet::new();
-        for &(mac, ip) in &cfg.reservations {
-            if !is_valid_subnet_host(ip.get(), srv_ip, prefix) || ip == cfg.server_id {
-                return Err(PoolError::Host("reservation", ip));
-            }
-            if !macs.insert(mac) || !ips.insert(ip.get()) {
-                return Err(PoolError::DuplicateReservation(ip));
-            }
-            if !(start..=end).contains(&u32::from(ip.get())) {
-                extra_count += 1;
-            }
-        }
+        let extra_count = cfg.check_reservations(&cfg.reservations)?.extra_count;
         if span + extra_count > MAX_POOL_SIZE {
             return Err(PoolError::Capacity);
-        }
-        let allocated = |ip: UnicastIpv4| {
-            (start..=end).contains(&u32::from(ip.get())) || ips.contains(&ip.get())
-        };
-        if let Some(router) = cfg.router.filter(|&ip| allocated(ip)) {
-            return Err(PoolError::IncludesGateway(router));
         }
         if !(1..=MAX_RELAY_HOPS).contains(&cfg.relay_hops) {
             return Err(PoolError::RelayHops);
@@ -616,9 +604,6 @@ impl<L: RateLimiter> Pool<L> {
             let gateway = relay.gateway;
             if !is_valid_subnet_host(gateway.get(), srv_ip, prefix) || gateway == cfg.server_id {
                 return Err(PoolError::Host("relay gateway", gateway));
-            }
-            if allocated(gateway) {
-                return Err(PoolError::IncludesGateway(gateway));
             }
             if cfg.relays[..i].contains(relay) {
                 return Err(PoolError::DuplicateRelay(relay.source, gateway));

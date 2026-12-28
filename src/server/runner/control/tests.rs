@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use super::{Context, answer};
+use crate::control::reload;
 use crate::control::{
     Counts, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response, Saving, States,
     Statistics,
@@ -463,4 +464,185 @@ fn displaced_clients_are_private_even_before_their_lease_expires() {
             []
         );
     }
+}
+
+fn reload(
+    lanes: &mut [Lane],
+    context: &Context,
+    now: MonoTime,
+    doc: &serde_json::Value,
+) -> serde_json::Value {
+    let result = reload::send(doc.to_string().as_bytes(), |message| {
+        let reply = super::dispatch(message, lanes, context, now, true);
+        assert!(reply.end_batch);
+        Ok(reply.bytes)
+    })
+    .unwrap();
+    reload::report(result)
+}
+
+#[test]
+fn dispatch_keeps_queries_and_reloads_separate() {
+    let mut links = lanes();
+    let mut dispatch =
+        |msg: &[u8], enabled| super::dispatch(msg, &mut links, &ctx(true), at(1), enabled);
+    let mut query = Request::Status.encode();
+    let status = dispatch(&query, false);
+    assert!(!status.end_batch && !status.refused);
+    assert!(matches!(
+        Response::decode(&status.bytes),
+        Ok(Response::Status(_))
+    ));
+    query[0] = 99;
+    assert_eq!(
+        Response::decode(&dispatch(&query, true).bytes),
+        Ok(Response::Refused(Refusal::Version))
+    );
+
+    let mut message = reload::HEADER.to_vec();
+    for (length, enabled, reason) in [
+        (0, true, "invalidLength"),
+        (1, false, "forbidden"),
+        (reload::MAX_LEN + 1, true, "invalidLength"),
+    ] {
+        message.resize(reload::HEADER.len() + length, b' ');
+        let reply = dispatch(&message, enabled);
+        assert!(reply.end_batch && reply.refused);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply.bytes).unwrap()["error"],
+            reason
+        );
+    }
+}
+
+#[test]
+fn reload_is_atomic_across_pools_and_reports_only_the_blocking_claim() {
+    use serde_json::json;
+    let mut links = lanes();
+    let mut second = lanes().remove(0);
+    second.iface = iface("lan1");
+    let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
+    take(&mut second.pools[0], OWNER, Some(&id), false, at(0));
+    links.push(second);
+    let change = json!({"pools": [
+        {"iface":"lan0","server":"10.0.0.1","reservations":[]},
+        {"iface":"lan1","server":"10.0.0.1","reservations":[
+            {"ip":"10.0.0.10","mac":"02:00:00:00:00:bb"}]}
+    ]});
+    for (field, value, error) in [
+        ("mac", "01:00:00:00:00:01", "invalidMac"),
+        ("ip", "10.0.0.1", "invalidAddress"),
+        ("ip", "10.0.0.200", "requiresRestart"),
+    ] {
+        let mut invalid = change.clone();
+        invalid["pools"][1]["reservations"][0][field] = json!(value);
+        let result = reload(&mut links, &ctx(true), at(1), &invalid);
+        assert_eq!(result["error"], error);
+        for link in &links {
+            assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+        }
+    }
+    let refused = reload(
+        &mut links,
+        &ctx(true),
+        MonoTime::new(Duration::from_millis(1500)),
+        &change,
+    );
+    assert_eq!(
+        refused,
+        json!({
+            "version":2,"applied":false,"error":"conflict","interface":"lan1",
+            "server":"10.0.0.1","address":"10.0.0.10","state":"bound","remainingSeconds":599
+        })
+    );
+    for link in &links {
+        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+    }
+    let applied = reload(&mut links, &ctx(true), at(600), &change);
+    assert_eq!(applied, json!({"version":2,"applied":true,"pools":2}));
+    assert_eq!(links[0].pools[0].config().reservations, []);
+    assert_eq!(links[1].pools[0].config().reservations[0].0[5], 0xbb);
+}
+
+#[test]
+fn reload_requires_owner_explicit_enable_and_an_unambiguous_document() {
+    use serde_json::json;
+    let mut links = lanes();
+    let clear = json!({"iface":"lan0","server":"10.0.0.1","reservations":[]});
+    let doc = json!({"pools":[clear]});
+    let mut reader = ctx(false);
+    reader.access = super::Access::Inventory;
+    for user in [reader, ctx(false)] {
+        assert_eq!(reload(&mut links, &user, at(1), &doc)["error"], "forbidden");
+    }
+    let ambiguous = br#"{"pools":[{"iface":"lan0","server":"10.0.0.1","reservations":[{"ip":"10.0.0.10","mac":"02:00:00:00:00:ee"}],"reservations":[]}]}"#;
+    let message = [reload::HEADER.as_slice(), ambiguous].concat();
+    for end in 0..=message.len() {
+        let reply = super::dispatch(&message[..end], &mut links, &ctx(true), at(1), true);
+        assert!(reply.refused, "accepted ambiguous document at byte {end}");
+    }
+    for (bad, reason) in [
+        (json!({"pools":[clear,clear]}), "duplicatePool"),
+        (json!({"pools":[]}), "poolCount"),
+        (json!([[clear]]), "malformed"),
+        (json!({"pools":[["lan0","10.0.0.1",[]]]}), "malformed"),
+        (
+            json!({"pools":[{"iface":"lan0","server":"10.0.0.1",
+            "reservations":[["02:00:00:00:00:01","10.0.0.10"]]}]}),
+            "malformed",
+        ),
+        (
+            json!({"pools":[{"iface":"lan0","server":"10.0.0.1"}]}),
+            "malformed",
+        ),
+        (json!({"pools":[clear],"leaseDir":"/etc"}), "malformed"),
+        (
+            json!({"pools":[{"iface":"lan0","server":"10.0.0.2","reservations":[]}]}),
+            "unknownPool",
+        ),
+    ] {
+        assert_eq!(reload(&mut links, &ctx(true), at(1), &bad)["error"], reason);
+    }
+    assert_eq!(links[0].pools[0].config().reservations[0].0, OWNER);
+}
+
+#[test]
+fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
+    let (name, cfg) = parse_pool_spec(
+        "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,start=10.0.0.10,end=10.0.0.159,\
+         reserve=02:00:00:00:00:fe=10.0.0.200,reserve=02:00:00:00:00:fd=10.0.0.201",
+    )
+    .unwrap();
+    let mut links = vec![Lane::new(name, vec![Pool::new(cfg).unwrap()])];
+    let pool = &mut links[0].pools[0];
+    // The two fixed addresses straddle the page boundary.
+    for id in (1..u8::try_from(PAGE_LEN).unwrap()).chain([0xfe, 0xfd]) {
+        take(pool, [2, 0, 0, 0, 0, id], None, false, at(0));
+    }
+    let expected: Vec<_> = pool
+        .addresses(at(1))
+        .filter(|v| v.state == AddressState::Bound)
+        .map(|v| v.addr)
+        .collect();
+    let doc = serde_json::json!({"pools":[{"iface":"lan0","server":"10.0.0.1","reservations":[
+        {"mac":"02:00:00:00:00:fd","ip":"10.0.0.201"},
+        {"mac":"02:00:00:00:00:ee","ip":"10.0.0.150"},
+        {"mac":"02:00:00:00:00:fe","ip":"10.0.0.200"}
+    ]}]});
+    let rows = crate::control::follow(Request::Inventory { cursor: 0 }, |req| {
+        if matches!(req, Request::Inventory { cursor } if *cursor != 0) {
+            assert_eq!(reload(&mut links, &ctx(true), at(1), &doc)["applied"], true);
+        }
+        Ok(answer(req, &links, &ctx(true), at(1)))
+    })
+    .unwrap();
+    assert_eq!(expected.len(), PAGE_LEN + 1);
+    assert_eq!(
+        leases(rows)
+            .items
+            .iter()
+            .map(|l| l.addr)
+            .collect::<Vec<_>>(),
+        expected
+    );
 }

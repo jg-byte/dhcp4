@@ -2,6 +2,7 @@
 
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
+use crate::config::Object;
 use crate::wire::Mtu;
 use serde::Deserialize;
 use std::net::Ipv4Addr;
@@ -9,7 +10,7 @@ use std::net::Ipv4Addr;
 use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4, parse_lease_duration};
 use crate::netlink::IfaceName;
 use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay, is_valid_subnet_host};
-use crate::wire::{DnrOption, DomainName, parse_mac};
+use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, UnicastMac};
 
 /// Offset inside large (`span >= 150`) subnets reserved below dynamic DHCP leases
 /// for static infrastructure / gateway / host reservations (e.g. `.1..=.99`).
@@ -100,9 +101,24 @@ fn parse_dnr(v: &str) -> Result<DnrOption, String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reservation {
+struct ReservationSpec {
     mac: String,
     ip: UnicastIpv4,
+}
+
+/// Startup and live updates accept the same list. Resolve MACs after decoding
+/// so a reload can report the offending pool without echoing its input.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub(super) struct ReservationList(Vec<Object<ReservationSpec>>);
+
+impl ReservationList {
+    pub(super) fn resolve(&self) -> Result<Vec<super::Reservation>, InvalidUnicastMac> {
+        self.0
+            .iter()
+            .map(|Object(entry)| Ok((entry.mac.parse::<UnicastMac>()?.get(), entry.ip)))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -131,7 +147,7 @@ pub(crate) struct PoolSpec {
     mtu: Option<u16>,
     dnr: Option<String>,
     #[serde(default)]
-    reservations: Vec<Reservation>,
+    reservations: ReservationList,
     #[serde(default)]
     relays: Vec<RelaySpec>,
     hops: Option<u8>,
@@ -193,10 +209,10 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "dnr" => pool.dnr = Some(v.to_owned()),
             "reserve" => {
                 let (mac, ip) = v.split_once('=').ok_or("reserve expects MAC=IP")?;
-                pool.reservations.push(Reservation {
+                pool.reservations.0.push(Object(ReservationSpec {
                     mac: mac.to_owned(),
                     ip: ip.parse().map_err(|e| format!("reserve IP {ip:?}: {e}"))?,
-                });
+                }));
             }
             "relay" => {
                 let (source, gateway) = v.split_once('=').ok_or("relay expects SOURCE=GATEWAY")?;
@@ -232,13 +248,8 @@ impl PoolSpec {
             .map_err(|e| format!("lease: {e}"))?;
         let reservations = self
             .reservations
-            .into_iter()
-            .map(|r| {
-                parse_mac(&r.mac)
-                    .map(|mac| (mac, r.ip))
-                    .map_err(|e| format!("reserve MAC: {e}"))
-            })
-            .collect::<Result<_, _>>()?;
+            .resolve()
+            .map_err(|e| format!("reserve MAC: {e}"))?;
         let mtu = self
             .mtu
             .map(|v| Mtu::new(v).ok_or("invalid MTU"))

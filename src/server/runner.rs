@@ -12,6 +12,7 @@ use std::time::Duration;
 
 mod control;
 mod probes;
+mod reservations;
 
 /// Load the table saved for `iface` into each of its pools.
 fn load_leases<L, S: LeaseStore + ?Sized>(

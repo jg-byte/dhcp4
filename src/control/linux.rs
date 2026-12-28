@@ -6,7 +6,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{MAX_RESPONSE_LEN, Request, Response, follow, to_json};
+use super::{MAX_RESPONSE_LEN, Request, Response, follow, reload, to_json};
+use crate::cli::CtlAction;
 use crate::seqpacket::{Channel, Received, connect_path};
 
 /// How long `dhcp4d` has to answer.
@@ -23,7 +24,12 @@ pub fn query(path: &Path, request: &Request) -> io::Result<Response> {
 }
 
 fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {
-    if !channel.send(&request.encode())? {
+    let bytes = exchange(channel, &request.encode())?;
+    Response::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn exchange(channel: &Channel, message: &[u8]) -> io::Result<Vec<u8>> {
+    if !channel.send(message)? {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "dhcp4d is not reading requests",
@@ -52,7 +58,8 @@ fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {
         }
         Err(e) => return Err(e),
     };
-    Response::decode(&buf[..len]).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    buf.truncate(len);
+    Ok(buf)
 }
 
 /// Run `dhcp4ctl` from process arguments: print the whole answer as JSON.
@@ -61,8 +68,24 @@ fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {
 ///
 /// Bad arguments, `dhcp4d` cannot be asked, or it refused (after printing).
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let (socket, request) = crate::cli::ctl(std::env::args_os())?;
+    let (socket, action) = crate::cli::ctl_action(std::env::args_os())?;
     let failed = |e: io::Error| format!("{}: {e}", socket.display());
+    let request = match action {
+        CtlAction::Query(request) => *request,
+        CtlAction::Reload(file) => {
+            let file =
+                std::fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let result = reload::send(file, |msg| {
+                let channel = connect_path(&socket, TIMEOUT)?;
+                exchange(&channel, msg)
+            })
+            .map_err(failed)?;
+            println!("{}", reload::report(result));
+            return result
+                .map(|_| ())
+                .map_err(|_| "dhcp4d refused the reload".into());
+        }
+    };
     let channel = connect_path(&socket, TIMEOUT).map_err(failed)?;
     let response = follow(request, |r| ask(&channel, r)).map_err(failed)?;
     if let (Request::Inventory { .. }, Response::Leases(page)) = (request, &response) {

@@ -121,6 +121,39 @@ socket access can still read status, counts and redacted address states.
 Root and the server account can request inventory without `inventoryUid`.
 Only those two accounts can search by identity in ordinary lease queries.
 
+## Live reservation changes
+
+Enable `control` and `allowReservationReload` or pass
+`--control --allow-reservation-reload`. Only root and the server UID can
+run `dhcp4ctl reload-reservations FILE`. The inventory reader stays read-only.
+
+Supply the complete reservation list for each selected pool in a private file.
+
+```json
+{
+  "pools": [{
+    "iface": "eth1",
+    "server": "192.168.50.1",
+    "reservations": [
+      { "mac": "02:00:00:00:00:01", "ip": "192.168.50.100" }
+    ]
+  }]
+}
+```
+
+The server applies all listed pools together or rejects the request.
+You can change reservations in the dynamic range, including reserving a
+client's current address. Keep out-of-range entries unchanged. Adding,
+removing or reassigning one returns `requiresRestart`. An empty list clears
+a pool with no out-of-range reservations. Omitted pools stay unchanged.
+
+A conflicting probe, offer, lease or quarantine returns `conflict` with
+the address, state and remaining seconds. Removing a reservation leaves
+the lease and its renewal rights intact. The command exits nonzero on refusal.
+
+Each request covers 1 to 32 pools and up to 192 KiB. Changes last until
+restart. Update the startup configuration to keep them.
+
 ## Socket activation
 
 This is optional. A launcher can open the sockets instead, so that the daemon

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The management protocol between `dhcp4d` and `dhcp4ctl`: read-only
-//! queries of the server's state, over the inherited `control` listener.
+//! The management protocol between `dhcp4d` and `dhcp4ctl`.
+//!
+//! Reservation reloads use a two-byte header, [2, 1], followed by the
+//! reservation JSON document. The reply is JSON. The read-only version 1
+//! format below is unchanged.
 //!
 //! Each request and each response is one `SOCK_SEQPACKET` message, so the
 //! kernel keeps their boundaries. Requests have one fixed layout; responses a
@@ -51,9 +54,9 @@ use crate::wire::ClientId;
 /// Where `dhcp4d` listens for `dhcp4ctl` when it makes the listener itself.
 pub(crate) const DEFAULT_SOCKET: &str = "/run/dhcp4d/control";
 
-/// The protocol version this build speaks.
+/// Version of the fixed-size query protocol.
 pub const VERSION: u8 = 1;
-/// Length of every request.
+/// Length of each version 1 query.
 pub const REQUEST_LEN: usize = 292;
 /// The most records in one page.
 pub const PAGE_LEN: usize = 64;
@@ -926,6 +929,9 @@ mod linux;
 pub use linux::{query, run};
 
 mod json;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod reload;
+
 pub use json::to_json;
 
 #[cfg(test)]

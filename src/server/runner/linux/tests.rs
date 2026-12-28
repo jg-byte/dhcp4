@@ -153,7 +153,7 @@ fn readiness_tracks_clients_across_disconnects_and_helper_loss() {
     let second = client();
     let service = |management: &mut Management, ready: &poll::Ready| {
         management.service::<crate::server::LocalRateLimiter>(
-            &[],
+            &mut [],
             ready,
             Duration::ZERO,
             Probing::Off,

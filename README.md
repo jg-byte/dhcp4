@@ -19,7 +19,7 @@ DHCPv4 client and server for Linux, written in Rust.
 | `dhcp4net` | Client helper, optional | Makes network changes for `dhcp4c`; never reads packets |
 | `dhcp4d` | Server | Leases addresses on one or more interfaces; supports reservations, DNS, NTP and relays |
 | `dhcp4arp` | Server helper, optional | Checks that an address is unused before `dhcp4d` offers it |
-| `dhcp4ctl` | Server query tool | Prints status, pools and leases as JSON |
+| `dhcp4ctl` | Server management | Prints status, pools and leases as JSON and can [reload reservations](docs/DEPLOYMENT.md#live-reservation-changes) when enabled |
 
 The crate also provides a [Rust library](src/lib.rs).
 

@@ -2165,3 +2165,113 @@ fn an_offer_is_finished_only_by_the_pool_that_made_it() {
         Some(Action::Reply(..))
     ));
 }
+
+#[test]
+fn reload_preserves_pending_probes_offers_and_quarantines() {
+    let mut pool = test_pool();
+    let owner = [2, 0, 0, 0, 0, 1];
+    let other = [2, 0, 0, 0, 0, 2];
+    let discover = req(owner, MessageType::Discover, None);
+    let Some(Action::Probe(pending)) = pool.handle_probed(&discover, secs(0)) else {
+        panic!("expected a probe");
+    };
+    let addr = pending.addr();
+    let ip = UnicastIpv4::new(addr).unwrap();
+    let conflict = |pool: &mut Pool, now, state| {
+        let before = pool.config().clone();
+        let Err(ReservationError::Conflict {
+            address,
+            state: actual,
+            remaining,
+        }) = pool.replace_reservations(vec![(other, ip)], now)
+        else {
+            panic!("expected a conflict with {state:?}")
+        };
+        assert_eq!((address, actual), (addr, state));
+        assert!(!remaining.is_zero());
+        assert_eq!(pool.config(), &before);
+    };
+    conflict(&mut pool, secs(1), AddressState::Probing);
+    pool.replace_reservations(vec![(owner, ip)], secs(1))
+        .unwrap();
+    assert!(matches!(
+        pool.finish_probe(pending, ProbeOutcome::NoConflict, secs(2)),
+        Some(Action::Reply(..))
+    ));
+    conflict(&mut pool, secs(3), AddressState::Offered);
+    pool.replace_reservations(vec![], secs(3)).unwrap();
+    assert!(pool.decline(
+        &Client {
+            mac: owner,
+            id: None
+        },
+        addr,
+        secs(4)
+    ));
+    conflict(&mut pool, secs(5), AddressState::Quarantined);
+    pool.replace_reservations(vec![(other, ip)], secs(604))
+        .unwrap();
+}
+
+#[test]
+fn reload_updates_policy_in_place_without_moving_a_binding() {
+    let mut pool = test_pool();
+    let mac = [2, 0, 0, 0, 0, 1];
+    let ip = pool.config().pool_start;
+    let client = Client::from(mac);
+    assert!(pool.commit(&client, ip.get(), secs(0)));
+    assert!(pool.take_dirty());
+    let slots = pool.slots.as_ptr();
+    let lease = pool.slots[0].lease;
+    let before = pool.dump_leases(secs(1));
+
+    // A free target still conflicts when the proposed owner is bound elsewhere.
+    assert!(matches!(
+        pool.replace_reservations(vec![(mac, pool.config().pool_end)], secs(1)),
+        Err(ReservationError::Conflict {
+            state: AddressState::Bound,
+            ..
+        })
+    ));
+    assert_eq!(pool.config().reservations, []);
+    for reservations in [vec![(mac, ip)], vec![]] {
+        pool.replace_reservations(reservations, secs(1)).unwrap();
+        assert_eq!(pool.slots.as_ptr(), slots);
+        assert_eq!(pool.slots[0].lease, lease);
+        assert_eq!(pool.dump_leases(secs(1)), before);
+        assert!(!pool.take_dirty());
+    }
+    assert!(pool.commit(&client, ip.get(), secs(2)));
+    pool.release(&client, ip.get(), secs(3));
+    pool.replace_reservations(vec![(mac, pool.config().pool_end)], secs(3))
+        .unwrap();
+}
+
+#[test]
+fn reload_preserves_fixed_addresses_and_retired_claims() {
+    let mut cfg = test_pool().config().clone();
+    let fixed = ([2, 0, 0, 0, 0, 1], uip(192, 0, 2, 50));
+    let owner = ([2, 0, 0, 0, 0, 2], cfg.pool_start);
+    cfg.reservations = vec![fixed, owner];
+    let mut pool = Pool::new(cfg).unwrap();
+    assert_eq!(
+        pool.load_leases("02:00:00:00:00:03 192.0.2.10 60\n", secs(0)),
+        1
+    );
+    assert!(matches!(pool.slots[0].lease, Lease::Retired(_)));
+    for invalid in [vec![owner], vec![owner, ([2, 0, 0, 0, 0, 4], fixed.1)]] {
+        assert_eq!(
+            pool.replace_reservations(invalid, secs(1)),
+            Err(ReservationError::RequiresRestart)
+        );
+    }
+    assert!(matches!(
+        pool.replace_reservations(vec![fixed], secs(1)),
+        Err(ReservationError::Conflict {
+            state: AddressState::Quarantined,
+            ..
+        })
+    ));
+    pool.replace_reservations(vec![fixed], secs(60)).unwrap();
+    assert_eq!(pool.config().reservations, [fixed]);
+}
