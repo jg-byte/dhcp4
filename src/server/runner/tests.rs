@@ -15,6 +15,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[cfg(not(any(kani, miri)))]
+mod properties;
+
+#[cfg(not(any(kani, miri)))]
 mod sqlite;
 
 #[cfg(target_os = "linux")]
