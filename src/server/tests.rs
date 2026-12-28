@@ -62,6 +62,7 @@ fn enforces_reservations_quarantine_and_option_omission() {
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![(pinned_mac, uip(10, 0, 10, 10))],
     })
     .unwrap();
@@ -140,6 +141,7 @@ fn test_pool() -> Pool {
         dnr: None,
         relays: vec![relay()],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![],
     })
     .unwrap()
@@ -1379,6 +1381,7 @@ fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![(pinned_mac, pinned_ip)],
     };
     let mut pool = Pool::new(cfg.clone()).unwrap();
@@ -1437,6 +1440,7 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
             gateway: uip(10, 0, 10, 2),
         }],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![],
     })
     .unwrap();
@@ -1505,6 +1509,7 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![([2, 0, 0, 0, 0, 0xaa], uip(10, 0, 99, 10))],
     };
     assert!(Pool::new(bad_cfg).is_none());
@@ -1527,6 +1532,7 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![(pinned_mac, pinned_ip)],
     })
     .unwrap();
@@ -1607,6 +1613,7 @@ fn server_filters_optional_reply_fields_by_client_param_req_list() {
         dnr: Some(dnr),
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![],
     })
     .unwrap();
@@ -1662,6 +1669,7 @@ fn reserved_mac_reclaims_static_ip_across_option61_changes() {
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![(res_mac, uip(192, 0, 2, 10))],
     })
     .unwrap();
@@ -1771,6 +1779,7 @@ fn dump_and_load_leases_persists_declined_quarantine_and_clamps_ttl() {
         dnr: None,
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations: vec![],
     };
     let mut pool = Pool::new(cfg()).unwrap();

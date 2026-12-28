@@ -87,17 +87,16 @@ impl Reply {
 
 impl<L: RateLimiter> Pool<L> {
     /// Apply admission once, including when a direct request requires probing.
-    pub(super) fn dispatch(
+    pub(super) fn decide(
         &mut self,
         pkt: &Packet,
         now: MonoTime,
         assign: Assign,
-    ) -> Option<Action> {
+    ) -> Option<Decision> {
         if pkt.op != OP_BOOTREQUEST || !self.limiter.admit(pkt.mac, now) {
             return None;
         }
-        let decision = self.step(pkt, now, assign)?;
-        Some(self.respond(decision, pkt))
+        self.step(pkt, now, assign)
     }
 
     /// Handle an incoming client DHCPv4 packet at `now` and return `(target, packet, len)`.
@@ -106,7 +105,8 @@ impl<L: RateLimiter> Pool<L> {
         pkt: &Packet,
         now: MonoTime,
     ) -> Option<(ReplyTarget, [u8; MAX_PACKET_LEN], usize)> {
-        match self.dispatch(pkt, now, Assign::Directly)? {
+        let decision = self.decide(pkt, now, Assign::Directly)?;
+        match self.respond(decision, pkt) {
             Action::Reply(target, raw, len) => Some((target, raw, len)),
             Action::Probe(_) => None,
         }
@@ -124,7 +124,8 @@ impl<L: RateLimiter> Pool<L> {
     /// DISCOVER and its address is probed like any other. Relayed requests
     /// are never probed: the relay's segment is not this one.
     pub fn handle_probed(&mut self, pkt: &Packet, now: MonoTime) -> Option<Action> {
-        self.dispatch(pkt, now, Assign::AfterProbe)
+        let decision = self.decide(pkt, now, Assign::AfterProbe)?;
+        Some(self.respond(decision, pkt))
     }
 }
 
@@ -298,7 +299,7 @@ impl<L> Pool<L> {
         (d.target, raw, len)
     }
 
-    fn respond(&self, decision: Decision, pkt: &Packet) -> Action {
+    pub(super) fn respond(&self, decision: Decision, pkt: &Packet) -> Action {
         match decision {
             Decision::Reply(d) => {
                 let (target, raw, len) = self.encode(d, pkt);

@@ -108,12 +108,12 @@ fn refusal(r: Refusal) -> Value {
 
 /// A portable read-only lease inventory. Explicitly select the public fields.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn inventory(page: &Page<Lease>) -> Value {
+pub(super) fn inventory(page: &Page<Lease>, names: bool) -> Value {
     let items: Vec<_> = page
         .items
         .iter()
         .map(|l| {
-            json!({
+            let mut item = json!({
                 "role": "server",
                 "interface": l.iface.to_string(),
                 "address": l.addr.to_string(),
@@ -121,10 +121,17 @@ pub(super) fn inventory(page: &Page<Lease>) -> Value {
                 "reserved": l.reserved,
                 "mac": l.mac.map(mac),
                 "remainingSeconds": l.remaining.as_secs(),
-            })
+            });
+            if names
+                && l.state == AddressState::Bound
+                && let Some(name) = &l.hostname
+            {
+                item["hostname"] = json!(name.as_str());
+            }
+            item
         })
         .collect();
-    json!({"version":1,"leases":items})
+    json!({"version":if names { 2 } else { 1 },"leases":items})
 }
 
 /// `response` as JSON.

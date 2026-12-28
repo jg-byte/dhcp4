@@ -159,6 +159,7 @@ fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
             .into_iter()
             .collect(),
         relay_hops: DEFAULT_RELAY_HOPS,
+        preserve_client_name: false,
         reservations,
     })
 }

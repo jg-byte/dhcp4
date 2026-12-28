@@ -314,8 +314,14 @@ impl core::fmt::Display for InvalidHostname {
 impl std::error::Error for InvalidHostname {}
 
 /// Validated RFC 1123 ASCII hostname for Option 12 (`1..=63` bytes).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Hostname(String);
+
+impl core::fmt::Debug for Hostname {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Hostname(<redacted>)")
+    }
+}
 
 impl Hostname {
     /// Accept a valid host name.

@@ -121,6 +121,12 @@ socket access can still read status, counts and redacted address states.
 Root and the server account can request inventory without `inventoryUid`.
 Only those two accounts can search by identity in ordinary lease queries.
 
+Enable `preserveClientName` per pool to include valid Option 12 names from
+acknowledged DHCPREQUESTs in `dhcp4ctl inventory --names` (version 2).
+Only bound rows may include `hostname`. Names are untrusted and stay in
+memory until the binding ends, its MAC or client ID changes, or the server
+restarts. Plain inventory stays at version 1.
+
 ## Live reservation changes
 
 Enable `control` and `allowReservationReload` or pass

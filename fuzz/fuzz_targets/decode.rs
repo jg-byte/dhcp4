@@ -22,13 +22,15 @@ mod common;
 
 use libfuzzer_sys::fuzz_target;
 use dhcp4::wire::{
-    OPT_CLIENT_ID, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD, OPT_PARAM_REQ_LIST,
-    OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER,
-    OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, ParamReqList, decode, has_option,
+    OPT_CLIENT_ID, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD,
+    OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
+    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, ParamReqList, decode,
+    decode_server, has_option,
 };
 
-const STORED: [u8; 12] = [
+const STORED: [u8; 13] = [
     OPT_MESSAGE_TYPE,
+    OPT_HOSTNAME,
     OPT_SUBNET_MASK,
     OPT_ROUTER,
     OPT_MTU,
@@ -62,7 +64,9 @@ fuzz_target!(|data: &[u8]| {
 
     let first = decode(data);
     assert_eq!(first, decode(data), "decode nondeterministic");
-    let Ok(pkt) = first else {
+    let server = decode_server(data);
+    assert_eq!(first.as_ref(), server.as_ref().map(|(packet, _)| packet));
+    let Ok((pkt, name)) = server else {
         return;
     };
 
@@ -93,6 +97,10 @@ fuzz_target!(|data: &[u8]| {
 
     // Typed values are exactly the wire bytes.
     let get = |code| common::find(&opts, code);
+    assert_eq!(
+        name,
+        get(OPT_HOSTNAME).and_then(|v| std::str::from_utf8(v).ok())
+    );
     assert_eq!(get(OPT_MESSAGE_TYPE), Some(&[pkt.msg_type as u8][..]));
     assert_eq!(pkt.subnet_mask, get(OPT_SUBNET_MASK).map(common::ipv4));
     assert_eq!(pkt.router, get(OPT_ROUTER).map(common::ipv4));

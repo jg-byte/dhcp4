@@ -184,6 +184,8 @@ pub struct PoolConfig {
     pub relays: Vec<Relay>,
     /// The most relay hops a relayed request may count.
     pub relay_hops: u8,
+    /// Retain valid DHCPREQUEST Option 12 names for active server inventory.
+    pub preserve_client_name: bool,
     /// Hardware addresses and the address reserved for each.
     pub reservations: Vec<Reservation>,
 }

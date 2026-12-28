@@ -11,6 +11,7 @@ use std::io;
 use std::time::Duration;
 
 mod control;
+mod names;
 mod probes;
 mod reservations;
 
@@ -42,6 +43,7 @@ struct Origin {
 struct Lane<L = LocalRateLimiter> {
     iface: IfaceName,
     pools: Vec<Pool<L>>,
+    names: names::ClientNames,
     /// First saved lease or quarantine to expire, even on an idle network.
     expiry: Option<Lifetime>,
     /// When the latest snapshot failed to save, if it did.
@@ -56,6 +58,7 @@ impl<L> Lane<L> {
         Self {
             iface,
             pools,
+            names: names::ClientNames::default(),
             failed_at: None,
             expiry: None,
             saves: 0,
@@ -72,6 +75,7 @@ impl<L> Lane<L> {
     /// Drop expired slot contents and cache the next expiry. Recompute only
     /// when the table changes, never by scanning the slots on every poll.
     fn prune(&mut self, now: MonoTime) {
+        self.names.prune(&self.pools, now);
         let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
         let managed = slots
             .filter_map(|slot| {
@@ -167,7 +171,7 @@ impl<L> Lane<L> {
 
     fn handle<S: LeaseStore + ?Sized>(
         &mut self,
-        pkt: &Packet,
+        (pkt, hostname): (&Packet, Option<&str>),
         origin: Origin,
         now: MonoTime,
         assign: Assign,
@@ -178,7 +182,9 @@ impl<L> Lane<L> {
         L: RateLimiter,
     {
         let pool = self.select_pool(pkt, origin)?;
-        let action = self.pools[pool].dispatch(pkt, now, assign);
+        let renewal = self.names.renewal(&self.pools, pkt, now);
+        let decision = self.pools[pool].decide(pkt, now, assign);
+        let binding = self.names.prepare_ack(&self.pools[pool], decision, renewal);
 
         // RELEASE and DECLINE change the table even without a reply.
         // Never return a binding ACK before its snapshot is durable.
@@ -188,7 +194,10 @@ impl<L> Lane<L> {
         {
             return None;
         }
-        action.map(|action| (pool, action))
+        if let (Some(ip), Some(name)) = (binding, hostname) {
+            self.names.record(&self.pools, pool, ip, pkt.mac, name);
+        }
+        decision.map(|d| (pool, self.pools[pool].respond(d, pkt)))
     }
 }
 

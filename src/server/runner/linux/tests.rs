@@ -15,7 +15,7 @@ use crate::config::Features;
 use crate::control;
 use crate::seqpacket::{Channel, Received, adopt_channel};
 use crate::server::{AddressState, Pool, parse_pool_spec};
-use crate::wire::{ClientIdentity, encode_discover};
+use crate::wire::{ClientIdentity, decode, encode_discover};
 
 fn channels() -> (Channel, Channel) {
     let (a, b) = socketpair(

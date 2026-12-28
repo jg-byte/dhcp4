@@ -213,7 +213,7 @@ impl ResolverOptions<'_> {
 /// Rejects options that run past the end of the packet, repeated
 /// single-valued options, and Option 52 (option overload).
 pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
-    decode_client(buf, false).map(|(packet, _)| packet)
+    decode_packet(buf, false).map(|(packet, _)| packet)
 }
 
 /// Read resolver metadata alongside the packet. Only replies may use overload
@@ -222,6 +222,30 @@ pub fn decode_client(
     buf: &[u8],
     accept_overload: bool,
 ) -> Result<(Packet, ResolverOptions<'_>), DecodeError> {
+    let (packet, opts) = decode_packet(buf, accept_overload)?;
+    Ok((
+        packet,
+        ResolverOptions {
+            dns: opts.dns,
+            domain: opts.domain.and_then(|b| std::str::from_utf8(b).ok()),
+        },
+    ))
+}
+
+/// Borrow the client's Option 12 without copying it into a packet or reply.
+/// The server validates it only when retaining a name for an accepted lease.
+pub fn decode_server(buf: &[u8]) -> Result<(Packet, Option<&str>), DecodeError> {
+    let (packet, opts) = decode_packet(buf, false)?;
+    Ok((
+        packet,
+        opts.hostname.and_then(|b| std::str::from_utf8(b).ok()),
+    ))
+}
+
+fn decode_packet(
+    buf: &[u8],
+    accept_overload: bool,
+) -> Result<(Packet, DecodedOptions<'_>), DecodeError> {
     let Ok((hdr, _)) = BootpHeader::ref_from_prefix(buf) else {
         return Err(DecodeError::TooShort);
     };
@@ -293,11 +317,5 @@ pub fn decode_client(
         param_req_list,
         relay_agent_info,
     };
-    Ok((
-        packet,
-        ResolverOptions {
-            dns: opts.dns,
-            domain: opts.domain.and_then(|b| std::str::from_utf8(b).ok()),
-        },
-    ))
+    Ok((packet, opts))
 }
