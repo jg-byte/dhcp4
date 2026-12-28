@@ -4,7 +4,6 @@
 
 mod link;
 mod network;
-mod phase;
 mod poll;
 mod sockets;
 
@@ -22,7 +21,8 @@ use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop, probe_jitter_ms, recv_conflict}
 use crate::arp::{Observation, build_arp_announce_frame};
 use crate::cli::Identity;
 use crate::client::{
-    AcquireState, Action, ClientConfig, ClientRequest, LeasePhase, RenewTarget, State,
+    AppliedLease, BootTime, ClientConfig, ClientRequest, InstallPolicy, PacerState, Received,
+    RenewTarget, Session, Start, Timer, TransactionId, Transmission,
 };
 use crate::config::ClientOptions;
 use crate::lease::{Lease, Mtu};
@@ -32,12 +32,11 @@ use crate::privileges::{check_writable, parent};
 use crate::server::activation::{self, Inherited};
 use crate::sys::{Renewals, Shutdown, boot_time, random_u32};
 use crate::wire::{
-    ClientIdentity, ResolverOptions, UnicastMac, decode_client, encode_decline, encode_discover,
-    encode_release, encode_request, wan_prl,
+    ClientIdentity, ResolverOptions, UnicastMac, decode_client, encode_decline, encode_release,
+    wan_prl,
 };
 use link::LinkWatch;
 use network::Network;
-use phase::{Exchange, Phase};
 use poll::{ControlFds, Ready, ReceiveBudget};
 use sockets::Sockets;
 
@@ -90,12 +89,10 @@ impl ConflictBackoff {
 struct ClientRunner<'a> {
     iface: &'a IfaceName,
     ifindex: IfIndex,
-    cfg: ClientConfig<'a>,
+    mac: [u8; 6],
     id: ClientIdentity<'a>,
     prl: &'static [u8],
     accept_overload: bool,
-    no_default_route: bool,
-    baseline_mtu: Option<Mtu>,
     lease_file: Option<DirFile>,
     resolver: Resolver,
     network: Network,
@@ -104,21 +101,26 @@ struct ClientRunner<'a> {
     renewals: Renewals,
     last_renewal: Option<Instant>,
     sockets: Sockets,
-    phase: Phase,
-    exchange: Exchange,
+    session: Session<'a>,
+    epoch: Instant,
+    pacer: PacerState,
     backoff: ConflictBackoff,
     next_announcement: Option<Instant>,
 }
 
 impl ClientRunner<'_> {
-    fn restart(&mut self) {
+    fn reset_transport(&mut self) {
         self.sockets.end_acquisition();
-        self.phase = Phase::start(None);
-        self.exchange.reset();
+        self.pacer.reset();
         self.next_announcement = None;
     }
 
     fn clear_active(&mut self) -> io::Result<()> {
+        let previous = self.session.reset();
+        self.deconfigure(previous)
+    }
+
+    fn deconfigure(&mut self, previous: Option<AppliedLease>) -> io::Result<()> {
         self.backoff.unbound(Instant::now());
         self.resolver = Resolver::default();
         if let Some(file) = &self.lease_file
@@ -126,10 +128,10 @@ impl ClientRunner<'_> {
         {
             eprintln!("dhcp4c: removing {}: {e}", file.path.display());
         }
-        if let Some(applied) = self.phase.applied() {
+        if let Some(applied) = previous {
             self.network.release(applied)?;
         }
-        self.restart();
+        self.reset_transport();
         Ok(())
     }
 
@@ -137,45 +139,21 @@ impl ClientRunner<'_> {
     fn send_release(&self, lease: Lease) {
         let Ok(xid) = random_u32() else { return };
         let server = lease.server_id.get();
-        let (raw, len) = encode_release(xid, self.cfg.mac, lease.ip.get(), server, &self.id);
+        let (raw, len) = encode_release(xid, self.mac, lease.ip.get(), server, &self.id);
         let _ = self.sockets.send_udp(&raw[..len], server);
     }
 
-    fn send_request(&mut self, req: ClientRequest) -> io::Result<()> {
-        let secs = self.exchange.secs(req, boot_time()?);
-        let mac = self.cfg.mac;
-        let prl = self.prl;
-        let request = |xid, ip, server| {
-            encode_request(
-                xid,
-                mac,
-                secs,
-                Ipv4Addr::UNSPECIFIED,
-                Some(ip),
-                server,
-                &self.id,
-                prl,
-            )
-        };
-        let ((raw, len), attempt) = match req {
-            ClientRequest::Discover { xid, attempt } => {
+    fn send_request(&mut self, Transmission { request: req, secs }: Transmission) {
+        let mac = self.mac;
+        let (raw, len) = req.encode(mac, secs, &self.id, self.prl);
+        let attempt = match req {
+            ClientRequest::Discover { attempt, .. } => {
                 self.resolver = Resolver::default();
-                (encode_discover(xid, mac, secs, &self.id, prl), attempt)
+                attempt
             }
-            ClientRequest::Request {
-                xid,
-                offer,
-                attempt,
-            } => (
-                request(xid, offer.ip.get(), Some(offer.server_id.get())),
-                attempt,
-            ),
-            ClientRequest::RebootRequest { xid, ip, attempt } => {
-                (request(xid, ip.get(), None), attempt)
-            }
+            ClientRequest::Request { attempt, .. }
+            | ClientRequest::RebootRequest { attempt, .. } => attempt,
             ClientRequest::Renew {
-                xid,
-                ciaddr,
                 target,
                 remaining_secs,
                 ..
@@ -184,110 +162,62 @@ impl ClientRunner<'_> {
                     RenewTarget::Unicast(srv) => srv.get(),
                     RenewTarget::Broadcast => Ipv4Addr::BROADCAST,
                 };
-                let (raw, len) =
-                    encode_request(xid, mac, secs, ciaddr.get(), None, None, &self.id, prl);
                 if let Err(e) = self.sockets.send_udp(&raw[..len], dst) {
                     eprintln!("dhcp4c: send_to({dst}): {e}");
                 }
                 let now = Instant::now();
                 self.last_renewal = Some(now);
-                self.exchange.record_renewal(now, remaining_secs);
-                return Ok(());
+                self.pacer
+                    .record_renew_tx(now.duration_since(self.epoch).as_secs(), remaining_secs);
+                return;
             }
         };
         if let Err(e) = self.sockets.broadcast(&raw[..len], mac) {
             eprintln!("dhcp4c: packet send_dhcp_broadcast: {e}");
         }
         let jitter = random_u32().unwrap_or(1).to_ne_bytes()[0];
-        self.exchange.record_tx(Instant::now(), attempt, jitter);
+        self.pacer
+            .record_tx(self.epoch.elapsed().as_secs(), attempt, jitter);
+    }
+
+    fn drive_timers(&mut self, manual: bool) -> io::Result<()> {
+        let due = self.pacer.due(self.epoch.elapsed().as_secs());
+        let tick = self
+            .session
+            .on_timer(BootTime(boot_time()?), due, manual, |start| {
+                match start {
+                    Start::Acquisition => self.sockets.begin_acquisition()?,
+                    Start::Renewal => self.sockets.drain_udp(),
+                }
+                random_u32().map(TransactionId::new)
+            })?;
+        match tick {
+            Timer::Wait => (),
+            Timer::Restart => self.reset_transport(),
+            Timer::Expired(old) => return self.deconfigure(Some(old)),
+            Timer::Send(tx) => self.send_request(tx),
+        }
         Ok(())
     }
 
-    /// Only a new acquisition or the first renewal needs a fresh XID.
-    fn drive_timers(&mut self, manual: bool) -> io::Result<()> {
-        let elapsed = self.phase.lease_elapsed(boot_time()?);
-        let state = self.phase.state();
-        let fresh_xid = match state {
-            State::Acquiring(AcquireState::Init | AcquireState::InitReboot { .. }) => {
-                self.sockets.begin_acquisition()?;
-                random_u32()?
-            }
-            State::Leased(leased)
-                if matches!(leased.phase, LeasePhase::Bound)
-                    && (manual || elapsed >= u64::from(leased.lease.timers.t1_secs()))
-                    && elapsed < u64::from(leased.lease.timers.lease_secs()) =>
-            {
-                self.sockets.drain_udp();
-                let xid = random_u32()?;
-                return self.step(state.on_renew(elapsed, xid), ResolverOptions::default());
-            }
-            _ => 0,
-        };
-        let due = self.exchange.retry_secs(Instant::now()) == 0;
-        self.step(
-            state.on_tick(elapsed, due, fresh_xid),
-            ResolverOptions::default(),
-        )
-    }
-
-    fn receive(&mut self, buf: &mut [u8; UDP_RX_BUF_LEN]) -> io::Result<()> {
-        let Some(bytes) = self.sockets.recv(self.phase.state(), buf) else {
-            return Ok(());
-        };
-        let Ok((packet, resolver)) = decode_client(bytes, self.accept_overload) else {
-            return Ok(());
-        };
-        self.step(
-            self.phase.on_packet(&self.cfg, &packet, boot_time()?),
-            resolver,
-        )
-    }
-
-    /// Commit a new binding only after the network changes succeed.
-    fn step(
-        &mut self,
-        (next, action): (State, Action),
-        resolver: ResolverOptions<'_>,
-    ) -> io::Result<()> {
-        match action {
-            Action::ReleaseAndDeconfig(lease) => {
-                self.send_release(lease);
-                self.clear_active()
-            }
-            Action::Deconfig => self.clear_active(),
-            Action::ApplyLease(lease) => self.apply_lease(lease, resolver),
-            Action::None => {
-                if next == State::INIT {
-                    self.restart();
-                }
-                Ok(())
-            }
-            Action::Send(req) => {
-                self.phase.prepare_send(next)?;
-                if self.lease_file.is_some() && matches!(req, ClientRequest::Request { .. }) {
-                    self.resolver.merge(resolver);
-                }
-                self.send_request(req)
-            }
-        }
-    }
-
     fn carrier_down(&mut self) -> io::Result<()> {
-        self.step(
-            self.phase.state().on_carrier_down(),
-            ResolverOptions::default(),
-        )
+        if let Some(old) = self.session.reset() {
+            self.deconfigure(Some(old))
+        } else {
+            self.reset_transport();
+            Ok(())
+        }
     }
 
     fn send_decline(&self, lease: Lease) -> io::Result<()> {
         let (raw, len) = encode_decline(
             random_u32()?,
-            self.cfg.mac,
+            self.mac,
             lease.ip.get(),
             lease.server_id.get(),
             &self.id,
         );
-        self.sockets.broadcast(&raw[..len], self.cfg.mac)
+        self.sockets.broadcast(&raw[..len], self.mac)
     }
 
     fn decline(&mut self, lease: Lease) -> io::Result<()> {
@@ -308,86 +238,86 @@ impl ClientRunner<'_> {
     }
 
     fn bound_arp(&self) -> Option<(&ArpSocket, Lease)> {
-        Some((self.sockets.arp.as_ref()?, self.phase.state().lease()?))
+        Some((
+            self.sockets.arp.as_ref()?,
+            self.session.live_lease(BootTime(boot_time().ok()?))?,
+        ))
     }
 
     fn announce(&self) {
         if let Some((arp, lease)) = self.bound_arp() {
-            let frame = build_arp_announce_frame(self.cfg.mac, lease.ip.get());
+            let frame = build_arp_announce_frame(self.mac, lease.ip.get());
             if let Err(e) = arp.socket().send(&frame) {
                 eprintln!("dhcp4c: {}: ARP announcement failed: {e}", self.iface);
             }
         }
     }
 
-    fn check_acd(&mut self, lease: Lease) -> io::Result<bool> {
-        let Some(arp) = &self.sockets.arp else {
-            return Ok(true);
+    fn receive(&mut self, buf: &mut [u8; UDP_RX_BUF_LEN]) -> io::Result<()> {
+        let Some(bytes) = self.sockets.recv(self.session.state(), buf) else {
+            return Ok(());
         };
-        let initial_delay_ms = probe_jitter_ms(random_u32()?);
-        let conflict = match Stop::Signal(&self.shutdown).detect_conflict(
-            self.ifindex,
-            Some(arp.socket()),
-            self.cfg.mac,
-            lease.ip,
-            initial_delay_ms,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("dhcp4c: {}: ARP conflict detection failed: {e}", self.iface);
-                self.backoff.retry_at = Some(Instant::now() + ConflictBackoff::PROBE_RETRY);
-                return Ok(false);
+        let Ok((packet, resolver)) = decode_client(bytes, self.accept_overload) else {
+            return Ok(());
+        };
+        let previous = self.session.applied();
+        let pending = match self.session.on_packet(&packet, BootTime(boot_time()?)) {
+            Received::Wait => return Ok(()),
+            Received::Deconfigure(old) => return self.deconfigure(old),
+            Received::Send(tx) => {
+                if self.lease_file.is_some() {
+                    self.resolver.merge(resolver);
+                }
+                self.send_request(tx);
+                return Ok(());
             }
+            Received::Apply(pending) => pending,
         };
-        if self.shutdown.requested() {
-            return Ok(false);
-        }
-        if conflict {
-            self.decline(lease)?;
-        }
-        Ok(!conflict)
-    }
 
-    fn apply_lease(&mut self, lease: Lease, resolver: ResolverOptions<'_>) -> io::Result<()> {
-        let previous = self.phase.applied();
-        let Some(mut next) = self.exchange.assignment(lease, self.baseline_mtu)? else {
-            return Ok(());
-        };
-        // Keep the DHCP gateway for validation and publication. The recovery
-        // record and both network backends see only what gets installed.
-        if self.no_default_route {
-            next.gateway = None;
-        }
-        let new_ip = previous.is_none_or(|p| p.ip != next.ip);
-        if new_ip && !self.check_acd(lease)? {
-            return Ok(());
-        }
-        // Probing or network operations may consume the last seconds of
-        // either lease. Never restore or publish an expired assignment.
-        let live = |now| previous.is_none_or(|old| old.expires_at.boot_time() > now);
-        let now = boot_time()?;
-        if !live(now) || next.expires_at.lifetime(now).is_none() {
-            return self.clear_active();
-        }
+        // A renewal must keep the existing address. Only a new acquisition
+        // requires conflict detection and a switch from raw to UDP sockets.
         if previous.is_none() {
+            if let Some(arp) = &self.sockets.arp {
+                let lease = pending.lease();
+                let conflict = Stop::Signal(&self.shutdown).detect_conflict(
+                    self.ifindex,
+                    Some(arp.socket()),
+                    self.mac,
+                    lease.ip,
+                    probe_jitter_ms(random_u32()?),
+                );
+                match conflict {
+                    Err(e) => {
+                        eprintln!("dhcp4c: {}: ARP conflict detection failed: {e}", self.iface);
+                        self.backoff.retry_at = Some(Instant::now() + ConflictBackoff::PROBE_RETRY);
+                        return Ok(());
+                    }
+                    Ok(_) if self.shutdown.requested() => return Ok(()),
+                    Ok(true) => return self.decline(lease),
+                    Ok(false) => (),
+                }
+            }
             // Ignore signals received while acquiring or probing this address.
             self.renewals.take()?;
         }
-        let committed = self
-            .network
-            .update(previous, next, || boot_time().is_ok_and(live))?;
-        if !committed {
-            if !live(boot_time()?) {
+        // Network operations may consume the last seconds of either lease.
+        // Never restore or publish an expired assignment.
+        let live = |now| previous.is_none_or(|old| old.expires_at.boot_time() > now);
+        let installed = pending.install(BootTime(boot_time()?), |old, next| {
+            self.network
+                .update(old, next, || boot_time().is_ok_and(live))
+        })?;
+        let Some(next) = installed else {
+            if previous.is_none() || !live(boot_time()?) {
                 self.clear_active()?;
             }
             return Ok(());
-        }
+        };
         if previous.is_none() {
             self.sockets.end_acquisition();
             self.sockets.drain_udp();
         }
-        self.phase = Phase::bound(lease, next);
-        self.exchange.reset();
+        self.pacer.reset();
         self.backoff.bound(Instant::now());
         let now = boot_time()?;
         let remaining = next.expires_at.remaining(now);
@@ -395,7 +325,7 @@ impl ClientRunner<'_> {
             return self.clear_active();
         }
         self.publish(resolver, remaining);
-        if new_ip && self.sockets.arp.is_some() {
+        if previous.is_none() && self.sockets.arp.is_some() {
             self.announce();
             self.next_announcement = Some(Instant::now() + ANNOUNCE_INTERVAL);
         }
@@ -403,7 +333,7 @@ impl ClientRunner<'_> {
     }
 
     fn publish(&mut self, options: ResolverOptions<'_>, remaining: Duration) {
-        let (Some(file), Some(lease)) = (&self.lease_file, self.phase.state().lease()) else {
+        let (Some(file), Some(lease)) = (&self.lease_file, self.session.state().lease()) else {
             return;
         };
         self.resolver.merge(options);
@@ -445,9 +375,12 @@ impl ClientRunner<'_> {
             self.next_announcement = None;
             self.announce();
         }
+        let retry = self
+            .pacer
+            .secs_until_due(now.duration_since(self.epoch).as_secs());
         let mut wait = self
-            .phase
-            .timeout(boot_time()?, self.exchange.retry_secs(now));
+            .session
+            .timeout(BootTime(boot_time()?), Duration::from_secs(retry));
         if let Some(at) = self.next_announcement {
             wait = wait.min(at.saturating_duration_since(now));
         }
@@ -457,7 +390,7 @@ impl ClientRunner<'_> {
         if wait.is_zero() {
             return Ok(Ready::default());
         }
-        let packet = dhcp.permit(self.sockets.dhcp_fd(self.phase.state()), now, &mut wait);
+        let packet = dhcp.permit(self.sockets.dhcp_fd(self.session.state()), now, &mut wait);
         let arp_fd = self.bound_arp().map(|(socket, _)| socket.socket().as_fd());
         let arp = arp.permit(arp_fd, now, &mut wait);
         self.control_fds().wait(Some(wait), packet, arp)
@@ -496,7 +429,7 @@ impl ClientRunner<'_> {
                 arp.consume();
                 if recv_conflict(
                     socket.socket(),
-                    self.cfg.mac,
+                    self.mac,
                     lease.ip.get(),
                     Observation::Bound,
                 )? {
@@ -509,7 +442,15 @@ impl ClientRunner<'_> {
                 self.receive(&mut rx_buf)?;
             }
         }
-        self.step(self.phase.state().on_shutdown(), ResolverOptions::default())
+        if self.session.applied().is_some() {
+            if let Ok(now) = boot_time()
+                && let Some(lease) = self.session.live_lease(BootTime(now))
+            {
+                self.send_release(lease);
+            }
+            self.clear_active()?;
+        }
+        Ok(())
     }
 }
 
@@ -627,7 +568,7 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
     ClientRunner {
         iface: &args.iface,
         ifindex,
-        cfg,
+        mac: cfg.mac,
         id: ClientIdentity {
             hostname: args.hostname.as_ref(),
             vendor_class: args.vendor_class.as_ref(),
@@ -635,8 +576,6 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
         },
         prl: wan_prl(args.accept_mtu, args.lease_file.is_some()),
         accept_overload: args.accept_overload,
-        no_default_route: args.no_default_route,
-        baseline_mtu,
         lease_file,
         resolver: Resolver::default(),
         network,
@@ -645,8 +584,16 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
         renewals,
         last_renewal: None,
         sockets,
-        phase: Phase::start(previous),
-        exchange: Exchange::new(Instant::now()),
+        session: Session::new(
+            cfg,
+            previous,
+            InstallPolicy {
+                baseline_mtu,
+                no_default_route: args.no_default_route,
+            },
+        ),
+        epoch: Instant::now(),
+        pacer: PacerState::new(),
         backoff: ConflictBackoff::default(),
         next_announcement: None,
     }
