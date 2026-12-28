@@ -58,6 +58,7 @@ impl PoolConfig {
         for &(mac, ip) in reservations {
             UnicastMac::new(mac).ok_or(PoolError::InvalidReservationMac)?;
             if ip == self.server_id
+                || self.exclusions.contains(&ip.get())
                 || !is_valid_subnet_host(ip.get(), self.server_id.get(), self.subnet_mask)
             {
                 return Err(PoolError::Host("reservation", ip));
@@ -76,7 +77,9 @@ impl PoolConfig {
             .into_iter()
             .chain(self.relays.iter().map(|r| r.gateway))
         {
-            if range.contains(&ip.get()) || index.by_ip.contains_key(&ip.get()) {
+            if (range.contains(&ip.get()) && !self.exclusions.contains(&ip.get()))
+                || index.by_ip.contains_key(&ip.get())
+            {
                 return Err(PoolError::IncludesGateway(ip));
             }
         }
@@ -117,7 +120,7 @@ impl<L> Pool<L> {
             return Err(ReservationError::RequiresRestart);
         }
         let mut changes = Vec::new();
-        for (i, view) in self.addresses(now).enumerate() {
+        for (i, (_, view)) in self.slot_views(now).enumerate() {
             let owner = index.by_ip.get(&view.addr).copied();
             if i >= span && owner != view.reserved_for {
                 return Err(ReservationError::RequiresRestart);
@@ -125,7 +128,8 @@ impl<L> Pool<L> {
             // Even an unchanged slot can have a holder newly reserved elsewhere.
             let conflict = match view.holder {
                 Some((mac, _)) => {
-                    owner.is_some_and(|m| m != mac)
+                    (self.cfg.reservations_only && owner.is_none())
+                        || owner.is_some_and(|m| m != mac)
                         || index.by_mac.get(&mac).is_some_and(|&ip| ip != view.addr)
                 }
                 None => view.state != AddressState::Free && owner != view.reserved_for,

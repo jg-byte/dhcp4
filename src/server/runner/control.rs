@@ -87,10 +87,10 @@ fn entries<L>(
         .flat_map(move |lane| {
             lane.pools
                 .iter()
-                .flat_map(move |pool| pool.addresses(now).map(move |view| (lane, view)))
+                .flat_map(move |pool| pool.slot_views(now).map(move |view| (lane, view)))
         })
         .zip(0..)
-        .map(|((lane, view), n)| (n, lane, view))
+        .filter_map(|((lane, (visible, view)), n)| visible.then_some((n, lane, view)))
 }
 
 /// Take a page from `items`, numbered as the cursor counts, starting at

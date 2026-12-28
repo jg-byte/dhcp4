@@ -301,6 +301,8 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
         relays: Vec::new(),
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![(mac_res, uip(10, 0, 40, 50))],
     };
     let mut pool = Pool::new(cfg).unwrap();

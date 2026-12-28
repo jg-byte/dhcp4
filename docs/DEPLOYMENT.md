@@ -154,8 +154,11 @@ removing or reassigning one returns `requiresRestart`. An empty list clears
 a pool with no out-of-range reservations. Omitted pools stay unchanged.
 
 A conflicting probe, offer, lease or quarantine returns `conflict` with
-the address, state and remaining seconds. Removing a reservation leaves
-the lease and its renewal rights intact. The command exits nonzero on refusal.
+the address, state and remaining seconds. Removing a reservation in a dynamic
+pool leaves the lease and its renewal rights intact. A `reservationsOnly`
+pool refuses removal while the address has a live claim. Exclusions apply
+to reloads too. Change exclusions or the pool mode at restart. The command
+exits nonzero on refusal.
 
 Each request covers 1 to 32 pools and up to 192 KiB. Changes last until
 restart. Update the startup configuration to keep them.

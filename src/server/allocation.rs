@@ -11,6 +11,7 @@ use super::{
 
 impl Slot {
     pub(super) const FREE: Self = Self {
+        dynamic: true,
         lease: Lease::Free,
         reserved_for: None,
     };
@@ -50,9 +51,13 @@ impl Slot {
         )
     }
 
-    /// Guard: the slot's reservation, if any, is `client`'s hardware address.
-    fn open_to(&self, client: &Client) -> bool {
-        self.reserved_for.is_none_or(|mac| mac == client.mac)
+    pub(super) fn assignable(&self) -> bool {
+        self.dynamic || self.reserved_for.is_some()
+    }
+
+    pub(super) fn open_to(&self, client: &Client) -> bool {
+        self.reserved_for
+            .map_or(self.dynamic, |mac| mac == client.mac)
     }
 
     /// Guard: `client` may take over or extend the slot `holder` has: it is the
@@ -218,6 +223,9 @@ impl<L> Pool<L> {
                 return None;
             }
             return self.claim_slot(idx, client, now, assign);
+        }
+        if self.cfg.reservations_only {
+            return None;
         }
         if let Some(idx) = self.find_client(client, now) {
             return self.claim_slot(idx, client, now, assign);

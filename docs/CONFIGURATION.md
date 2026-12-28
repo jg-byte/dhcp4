@@ -66,11 +66,21 @@ yourself, keep the server reachable for unicast renewal and release.
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
 | `preserveClientName` | `false` | Keeps valid DHCPREQUEST Option 12 names in memory for [named inventory](DEPLOYMENT.md#lease-inventory). |
 | `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
+| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. A server, router or relay gateway inside the range must be explicitly excluded. |
+| `reservationsOnly` | `false` | Offers and renews leases only for MACs listed in this pool's `reservations`. An empty list disables allocation. MAC addresses can be spoofed. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
 The first pool on an interface serves clients connected to it directly. Any
 further pool on the same interface must list relays.
+
+For example, to keep two infrastructure addresses out of the range, set
+`"exclusions": ["192.168.50.110", "192.168.50.111"]`. In a `--pool`
+argument, use `exclude=192.168.50.110,exclude=192.168.50.111`. Add
+`reservationsOnly=true` to limit that pool to reserved clients.
+After a restart, previously granted leases that no longer qualify remain
+held until release or expiry. Wait for those claims to clear before
+assigning the addresses to infrastructure.
 
 ### Relays
 

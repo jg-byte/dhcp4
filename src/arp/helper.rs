@@ -64,7 +64,10 @@ impl Options {
         let mut links: Vec<(IfaceName, Allowed)> = Vec::new();
         for (iface, cfg) in server.pools() {
             if !links.iter().any(|(other, _)| other == iface) {
-                links.push((*iface, Allowed::new(cfg.allocatable())));
+                links.push((
+                    *iface,
+                    Allowed::new(cfg.probe_ranges(server.reservation_reload())),
+                ));
             }
         }
         let mut options = Self::new(links)?;

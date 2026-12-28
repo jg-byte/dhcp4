@@ -111,13 +111,15 @@ fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
     let pools = [
         spec(
             "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,start=192.0.2.100,\
-             end=192.0.2.150,reserve=02:00:00:00:00:01=192.0.2.7,reserve=02:00:00:00:00:02=192.0.2.120",
+             end=192.0.2.150,exclude=192.0.2.110,reserve=02:00:00:00:00:01=192.0.2.7,reserve=02:00:00:00:00:02=192.0.2.120",
         ),
         // Relayed clients on lan0's link are never probed.
         spec(
             "iface=lan0,server=198.51.100.1,cidr=198.51.100.0/24,lease=1h,relay=192.0.2.2=198.51.100.2",
         ),
-        spec("iface=lan1,server=203.0.113.1,cidr=203.0.113.0/28,lease=1h"),
+        spec(
+            "iface=lan1,server=203.0.113.1,cidr=203.0.113.0/28,lease=1h,reservationsOnly=true,reserve=02:00:00:00:00:03=203.0.113.5",
+        ),
     ];
     let server = ServerOptions::new(pools.clone(), None).unwrap();
     assert_eq!(

@@ -495,6 +495,12 @@ impl<L> ServerOptions<L> {
         self.control
     }
 
+    /// Whether in-range reservations can be changed without restarting the helpers.
+    #[must_use]
+    pub fn reservation_reload(&self) -> bool {
+        self.allow_reservation_reload
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn features(&self) -> Features {
         Features {
