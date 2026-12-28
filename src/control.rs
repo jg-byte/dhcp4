@@ -349,8 +349,11 @@ impl Statistics {
 pub struct PoolStatistics {
     /// Receiving interface.
     pub iface: IfaceName,
-    /// Server identifier distinguishing pools on that interface.
+    /// Option 54, which may be shared by several relayed networks.
     pub server_id: Ipv4Addr,
+    /// Client subnet when it does not contain the server. On-link pools
+    /// leave these bytes zero to preserve the original version 1 encoding.
+    pub remote_subnet: Option<crate::server::ClientSubnet>,
     /// Only reserved clients may acquire an address.
     pub reservations_only: bool,
     /// Number of addresses excluded by policy.
@@ -366,7 +369,7 @@ pub struct PoolStatistics {
 pub struct Pool {
     /// Interface the pool serves.
     pub iface: IfaceName,
-    /// The server's address on the clients' network.
+    /// The server identifier advertised to the clients.
     pub server_id: Ipv4Addr,
     /// Prefix length of that network.
     pub prefix_len: u8,
@@ -753,6 +756,10 @@ impl Response {
                     record[20] = u8::from(row.reservations_only);
                     record[22..24].copy_from_slice(&row.excluded.to_be_bytes());
                     record[24..26].copy_from_slice(&row.dynamic_free.to_be_bytes());
+                    if let Some(subnet) = row.remote_subnet {
+                        record[26] = subnet.prefix().get();
+                        record[28..32].copy_from_slice(&subnet.cidr().network().octets());
+                    }
                     record[32..40].copy_from_slice(&row.allocations.exhaustions.to_be_bytes());
                     record[40..48].copy_from_slice(&row.allocations.failures.to_be_bytes());
                     out.extend_from_slice(&record);
@@ -896,6 +903,16 @@ fn decode_pool_statistics(r: &[u8]) -> Option<PoolStatistics> {
     Some(PoolStatistics {
         iface: get_iface(&r[..16])?,
         server_id: get_addr(&r[16..20]),
+        remote_subnet: match r[26] {
+            0 => None,
+            prefix => {
+                let cidr = crate::lease::Ipv4Cidr::new(get_addr(&r[28..32]), prefix)?;
+                if cidr.contains(get_addr(&r[16..20])) {
+                    return None;
+                }
+                Some(cidr.try_into().ok()?)
+            }
+        },
         reservations_only: r[20] == 1,
         excluded: get_u16(&r[22..24]),
         dynamic_free: get_u16(&r[24..26]),

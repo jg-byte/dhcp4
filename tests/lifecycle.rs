@@ -15,7 +15,7 @@ use dhcp4::client::{
     Timer,
 };
 use dhcp4::config::{ClientOptions, ServerOptions};
-use dhcp4::lease::{Lease, Mtu, PrefixLen};
+use dhcp4::lease::{Lease, Mtu};
 use dhcp4::server::{DECLINE_QUARANTINE, DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig};
 use dhcp4::wire::{
     CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions, decode,
@@ -274,8 +274,8 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
 fn pool_exhaustion_reclamation_and_reservation_isolation() {
     let mac_res = [0x02, 0x99, 0x00, 0x00, 0x00, 0xaa];
     let cfg = PoolConfig {
-        server_id: uip(10, 0, 40, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 40, 1).into(),
+        subnet: "10.0.40.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 40, 11),
         pool_end: uip(10, 0, 40, 13),
         lease_secs: NonZeroU32::new(60).unwrap(),

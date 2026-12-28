@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use dhcp4::client::{BootTime, Received, Session, Timer, TransactionId, Transmission};
-use dhcp4::lease::{Lease, PrefixLen, UnicastIpv4};
+use dhcp4::lease::{Lease, UnicastIpv4};
 use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
 use dhcp4::wire::{DnrOption, DomainName, Mtu};
 
@@ -72,8 +72,8 @@ pub fn uip(a: u8, b: u8, c: u8, d: u8) -> UnicastIpv4 {
 pub fn base_pool_cfg() -> PoolConfig {
     let adn = DomainName::parse("dns.lan.arpa").unwrap();
     PoolConfig {
-        server_id: uip(10, 0, 40, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 40, 1).into(),
+        subnet: "10.0.40.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 40, 10),
         pool_end: uip(10, 0, 40, 14),
         lease_secs: NonZeroU32::new(3600).unwrap(),

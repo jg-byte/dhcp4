@@ -80,6 +80,9 @@ pub enum ConfigError {
     /// Pools on this interface have overlapping subnets.
     #[error("overlapping subnets on interface {0}")]
     Overlap(IfaceName),
+    /// Another pool on the same interface could offer the server address.
+    #[error("pool on {0} can allocate server address {1}")]
+    ServerAddress(IfaceName, UnicastIpv4),
     /// A pool's settings are invalid.
     #[error("pool {index}: {reason}")]
     Spec {
@@ -333,7 +336,7 @@ pub(crate) struct Features {
 }
 
 impl ServerOptions {
-    /// Build one direct pool per interface, with optional additional relay
+    /// Build up to one direct pool per interface, with optional additional relay
     /// subnets, each pacing requests in this process. Each configuration
     /// controls its own relay policy.
     pub fn new(
@@ -382,19 +385,21 @@ impl<L: RateLimiter> ServerOptions<L> {
         check_path(lease_dir.as_deref(), "leaseDir")?;
         let mut checked: Vec<(IfaceName, Pool<L>)> = Vec::new();
         for (iface, cfg) in pools {
-            // The first pool on an interface serves its directly attached
-            // clients. Other networks require a relay for acquisition.
+            // Only the first pool may serve directly attached clients.
+            // Other networks require a relay for acquisition.
             // Disjoint subnets also identify a unicast renewal's pool.
             for (_, pool) in checked.iter().filter(|(existing, _)| *existing == iface) {
                 if cfg.relays.is_empty() {
                     return Err(ConfigError::Duplicate(iface));
                 }
                 let other = pool.config();
-                let mask =
-                    u32::from(cfg.subnet_mask.to_mask()) & u32::from(other.subnet_mask.to_mask());
-                if u32::from(cfg.server_id.get()) & mask == u32::from(other.server_id.get()) & mask
-                {
+                if cfg.subnet.cidr().overlaps(other.subnet.cidr()) {
                     return Err(ConfigError::Overlap(iface));
+                }
+                for (client_pool, server) in [(&cfg, other.server_id), (other, cfg.server_id)] {
+                    if client_pool.may_assign(server.address()) {
+                        return Err(ConfigError::ServerAddress(iface, server.address()));
+                    }
                 }
             }
             let limiter = limiter(&iface, &cfg);

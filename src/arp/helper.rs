@@ -62,8 +62,9 @@ impl Options {
             );
         }
         let mut links: Vec<(IfaceName, Allowed)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (iface, cfg) in server.pools() {
-            if !links.iter().any(|(other, _)| other == iface) {
+            if seen.insert(*iface) && cfg.server_on_link() {
                 links.push((
                     *iface,
                     Allowed::new(cfg.probe_ranges(server.reservation_reload())),

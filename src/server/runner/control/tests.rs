@@ -760,3 +760,46 @@ fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
         expected
     );
 }
+
+#[test]
+fn shared_server_ids_require_the_client_subnet_for_reload() {
+    use serde_json::json;
+    let mut links = lanes();
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan0,server=10.0.0.1,cidr=10.1.0.0/24,lease=1h,relay=10.0.0.2=10.1.0.1,\
+         start=10.1.0.10,end=10.1.0.20,reserve=02:00:00:00:00:aa=10.1.0.10",
+    )
+    .unwrap();
+    links[0].pools.push(Pool::try_new(cfg).unwrap());
+    for query in [
+        Request::Pools { cursor: 0 },
+        Request::PoolStatistics { cursor: 0 },
+    ] {
+        let encoded = answer(&query, &links, &ctx(true), at(0)).encode();
+        let rows = crate::control::to_json(&Response::decode(&encoded).unwrap());
+        assert_eq!(rows["items"][1]["serverId"], "10.0.0.1");
+        assert_eq!(rows["items"][1]["cidr"], "10.1.0.0/24");
+    }
+    let mut change = json!({"pools":[{"iface":"lan0","server":"10.0.0.1","reservations":[]}]});
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(1), &change)["error"],
+        "ambiguousPool"
+    );
+    change["pools"][0]["cidr"] = json!("10.1.0.0/25");
+    let err = reload(&mut links, &ctx(true), at(1), &change);
+    assert_eq!(err["error"], "unknownPool");
+    assert_eq!(err["cidr"], "10.1.0.0/25");
+    assert!(
+        links[0]
+            .pools
+            .iter()
+            .all(|p| p.config().reservations.len() == 1)
+    );
+    change["pools"][0]["cidr"] = json!("10.1.0.0/24");
+    assert_eq!(
+        reload(&mut links, &ctx(true), at(1), &change)["applied"],
+        true
+    );
+    assert_eq!(links[0].pools[0].config().reservations.len(), 1);
+    assert_eq!(links[0].pools[1].config().reservations, []);
+}

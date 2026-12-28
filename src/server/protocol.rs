@@ -5,31 +5,18 @@
 use std::net::Ipv4Addr;
 
 use super::{
-    Action, Allocation, Assign, Client, Decision, Lease, LeaseEvent, MonoTime, PendingOffer, Pool,
-    ProbeOutcome, RateLimiter, Reply, ReplyDecision, ReplyTarget, is_valid_subnet_host,
+    Action, Assign, Client, Decision, Lease, LeaseEvent, MonoTime, Origin, PendingOffer, Pool,
+    ProbeOutcome, RateLimiter, Reply, ReplyDecision, ReplyTarget,
 };
-use crate::lease::{UnicastIpv4, is_usable_unicast_ipv4};
+use crate::lease::UnicastIpv4;
 use crate::wire::{
-    FLAG_BROADCAST, MAX_PACKET_LEN, MessageType, OP_BOOTREQUEST, OPT_DNS_SERVER, OPT_DOMAIN_NAME,
-    OPT_MTU, OPT_NTP_SERVER, OPT_ROUTER, OPT_V4_DNR, Option82, Packet, ReplyOptions, encode_reply,
+    MAX_PACKET_LEN, MessageType, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU, OPT_NTP_SERVER,
+    OPT_ROUTER, OPT_V4_DNR, Option82, Packet, ReplyOptions, encode_reply,
 };
 
-enum RequestState {
-    Selecting(Ipv4Addr),
-    InitReboot(Ipv4Addr),
-    RenewOrRebind(Ipv4Addr),
-}
-
-impl RequestState {
-    fn parse(pkt: &Packet) -> Option<Self> {
-        match (pkt.server_id, pkt.requested_ip, pkt.ciaddr.is_unspecified()) {
-            (Some(_), Some(ip), true) => Some(Self::Selecting(ip)),
-            (None, Some(ip), true) => Some(Self::InitReboot(ip)),
-            (None, None, false) => Some(Self::RenewOrRebind(pkt.ciaddr)),
-            _ => None,
-        }
-    }
-}
+mod admission;
+pub(super) use admission::route;
+use admission::{Admitted, RequestState};
 
 impl Reply {
     pub(super) fn wire_fields<'a, L>(
@@ -61,7 +48,7 @@ impl Reply {
         };
         if self != Self::Nak {
             let wants = |code: u8| pkt.param_req_list.is_none_or(|prl| prl.contains(code));
-            opts.subnet_mask = Some(cfg.subnet_mask.to_mask());
+            opts.subnet_mask = Some(cfg.subnet.prefix().to_mask());
             if wants(OPT_ROUTER) {
                 opts.router = cfg.router.map(UnicastIpv4::get);
             }
@@ -86,26 +73,29 @@ impl Reply {
 }
 
 impl<L: RateLimiter> Pool<L> {
-    /// Apply admission once, including when a direct request requires probing.
-    pub(super) fn decide(
+    /// Handle a packet with its actual transport sender and relay hop count.
+    /// Uses the same admission rules as a single-pool daemon interface.
+    /// Remote unicast renewals require a live binding for the sender.
+    pub fn handle_from(
         &mut self,
         pkt: &Packet,
+        origin: Origin,
         now: MonoTime,
         assign: Assign,
-    ) -> Option<Decision> {
-        if pkt.op != OP_BOOTREQUEST || !self.limiter.admit(pkt.mac, now) {
-            return None;
-        }
-        self.step(pkt, now, assign)
+    ) -> Option<Action> {
+        let (_, request) = route(std::slice::from_mut(self), pkt, origin, now)?;
+        let decision = request.decide(assign)?;
+        Some(self.respond(decision, pkt))
     }
 
-    /// Handle an incoming client DHCPv4 packet at `now` and return `(target, packet, len)`.
+    /// Handle a directly attached client and return `(target, packet, len)`.
+    /// Relayed packets and remote pools require [`Self::handle_from`].
     pub fn handle(
         &mut self,
         pkt: &Packet,
         now: MonoTime,
     ) -> Option<(ReplyTarget, [u8; MAX_PACKET_LEN], usize)> {
-        let decision = self.decide(pkt, now, Assign::Directly)?;
+        let decision = Admitted::local(self, pkt, now)?.decide(Assign::Directly)?;
         match self.respond(decision, pkt) {
             Action::Reply(target, raw, len) => Some((target, raw, len)),
             Action::Probe(_) => None,
@@ -121,10 +111,10 @@ impl<L: RateLimiter> Pool<L> {
     /// and a DISCOVER repeated while its address is probed is not answered. A
     /// reservation binds nothing by itself: a reserved client without a
     /// binding gets no ACK for INIT-REBOOT or renewal, so it falls back to
-    /// DISCOVER and its address is probed like any other. Relayed requests
-    /// are never probed: the relay's segment is not this one.
+    /// DISCOVER and its address is probed like any other. Use [`Self::handle_from`]
+    /// for relayed requests. Their segment is beyond the reach of local probes.
     pub fn handle_probed(&mut self, pkt: &Packet, now: MonoTime) -> Option<Action> {
-        let decision = self.decide(pkt, now, Assign::AfterProbe)?;
+        let decision = Admitted::local(self, pkt, now)?.decide(Assign::AfterProbe)?;
         Some(self.respond(decision, pkt))
     }
 }
@@ -132,13 +122,12 @@ impl<L: RateLimiter> Pool<L> {
 impl<L> Pool<L> {
     fn step_request(
         &mut self,
-        pkt: &Packet,
+        state: RequestState,
         client: &Client,
-        (target, relay_target): (ReplyTarget, Option<ReplyTarget>),
         assign: Assign,
         now: MonoTime,
-    ) -> Option<ReplyDecision> {
-        let reserved = self.reserved_ip_for_mac(pkt.mac);
+    ) -> Option<Reply> {
+        let reserved = self.reserved_ip_for_mac(client.mac);
         if self.cfg.reservations_only && reserved.is_none() {
             return None;
         }
@@ -151,7 +140,7 @@ impl<L> Pool<L> {
             .filter(|&idx| matches!(self.slots[idx].lease, Lease::Bound(_)))
             .map(|idx| self.ip_of(idx))
             .or(reservation);
-        let (ip, acceptable) = match RequestState::parse(pkt)? {
+        let (ip, acceptable) = match state {
             // SELECTING (including retransmission after a lost ACK).
             RequestState::Selecting(ip) => (
                 ip,
@@ -164,28 +153,19 @@ impl<L> Pool<L> {
             ),
             // INIT-REBOOT: wrong network -> NAK, unknown client on this network -> silence.
             RequestState::InitReboot(ip) => {
-                let mask = u32::from(self.cfg.subnet_mask.to_mask());
-                let on_link = u32::from(ip) & mask == u32::from(self.cfg.server_id.get()) & mask;
+                let on_link = self.cfg.subnet.cidr().contains(ip);
                 if on_link && bound.is_none() {
                     return None;
                 }
                 (ip, on_link && bound == Some(ip))
             }
             // RENEWING or REBINDING: extend only a known binding.
-            RequestState::RenewOrRebind(ip) => (ip, bound? == ip),
+            RequestState::RenewOrRebind(ip) => (ip.get(), bound? == ip.get()),
         };
         if acceptable && self.commit(client, ip, now) {
-            Some(ReplyDecision {
-                target,
-                reply: Reply::LeaseAck(ip),
-                flags: pkt.flags,
-            })
+            Some(Reply::LeaseAck(ip))
         } else {
-            Some(ReplyDecision {
-                target: relay_target.unwrap_or(ReplyTarget::Broadcast),
-                reply: Reply::Nak,
-                flags: pkt.flags | FLAG_BROADCAST,
-            })
+            Some(Reply::Nak)
         }
     }
 
@@ -198,103 +178,9 @@ impl<L> Pool<L> {
         }
     }
 
-    /// Apply the configured probe policy to direct clients. The server
-    /// cannot probe a remote segment, so relayed clients skip probing.
+    /// A probe retry has already passed rate limiting.
     pub(super) fn step(&mut self, pkt: &Packet, now: MonoTime, assign: Assign) -> Option<Decision> {
-        if pkt.op != OP_BOOTREQUEST {
-            return None;
-        }
-        if pkt
-            .server_id
-            .is_some_and(|srv| srv != self.cfg.server_id.get())
-        {
-            return None;
-        }
-        // RFC 2131 Section 4.1: a relayed request is answered only through a
-        // gateway this pool's relays name, a usable unicast address, and every
-        // reply goes back to that relay agent on UDP port 67. Who sent it is
-        // checked before the pool sees it (`PoolConfig::admits_relay`).
-        if !crate::resilience::relay_metadata_allowed(
-            pkt.giaddr.is_unspecified(),
-            self.cfg.relays_through(pkt.giaddr),
-        ) {
-            return None;
-        }
-        let relay_address = UnicastIpv4::new(pkt.giaddr);
-        let relay_target = relay_address.map(ReplyTarget::Relay);
-
-        // RFC 2131 Section 4.1: a nonzero ciaddr takes precedence over the broadcast bit.
-        let target = relay_target.unwrap_or_else(|| {
-            if let Some(uc) = (!pkt.ciaddr.is_unspecified())
-                .then(|| UnicastIpv4::new(pkt.ciaddr))
-                .flatten()
-            {
-                ReplyTarget::Unicast(uc)
-            } else {
-                ReplyTarget::Broadcast
-            }
-        });
-
-        let client = Client {
-            mac: pkt.mac,
-            id: pkt.client_id,
-        };
-        let assign = match relay_target {
-            None => assign,
-            Some(_) => Assign::Directly,
-        };
-        let decision = match pkt.msg_type {
-            MessageType::Discover => {
-                return Some(
-                    match self.allocate_offer(&client, pkt.requested_ip, now, assign)? {
-                        Allocation::Offer(ip) => Decision::Reply(ReplyDecision {
-                            target: relay_target.unwrap_or(ReplyTarget::Broadcast),
-                            reply: Reply::Offer(ip),
-                            flags: pkt.flags,
-                        }),
-                        Allocation::Probe(ip, id) => Decision::Probe(ip, id),
-                    },
-                );
-            }
-            MessageType::Request => {
-                self.step_request(pkt, &client, (target, relay_target), assign, now)
-            }
-            MessageType::Release => {
-                // RFC 2131 Section 4.3.4: only release if ciaddr matches the client's bound IP.
-                if pkt.server_id.is_some() && pkt.requested_ip.is_none() {
-                    self.release(&client, pkt.ciaddr, now);
-                }
-                None
-            }
-            MessageType::Decline => {
-                if let (Some(_), Some(ip), true) =
-                    (pkt.server_id, pkt.requested_ip, pkt.ciaddr.is_unspecified())
-                {
-                    let _ = self.decline(&client, ip, now);
-                }
-                None
-            }
-            MessageType::Inform
-                if relay_target.map_or_else(
-                    || {
-                        is_valid_subnet_host(
-                            pkt.ciaddr,
-                            self.cfg.server_id.get(),
-                            self.cfg.subnet_mask,
-                        )
-                    },
-                    |_| is_usable_unicast_ipv4(pkt.ciaddr),
-                ) =>
-            {
-                Some(ReplyDecision {
-                    target,
-                    reply: Reply::InformAck,
-                    flags: pkt.flags,
-                })
-            }
-            _ => None,
-        };
-        decision.map(Decision::Reply)
+        Admitted::local(self, pkt, now)?.apply(assign)
     }
 
     fn encode(&self, d: ReplyDecision, pkt: &Packet) -> (ReplyTarget, [u8; MAX_PACKET_LEN], usize) {

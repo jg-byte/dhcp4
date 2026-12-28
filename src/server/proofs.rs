@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use crate::lease::{Ipv4Cidr, PrefixLen};
 
 /// An accepted pool has its range in order, inside the subnet, without the network
 /// or broadcast address or the server's own. Covers ranges of up to five addresses
@@ -27,9 +28,14 @@ fn pool_new_validates_config_invariants() {
     let e = u32::from(pool_end.get());
     kani::assume(e < s || e - s <= 4 || e - s > MAX_POOL_SIZE as u32);
 
+    // The configured subnet is independent of the server identifier.
+    let network = Ipv4Addr::from(kani::any::<[u8; 4]>());
+    let Ok(subnet) = ClientSubnet::try_from(Ipv4Cidr::from_prefix(network, subnet_mask)) else {
+        return;
+    };
     let cfg = PoolConfig {
-        server_id,
-        subnet_mask,
+        server_id: server_id.into(),
+        subnet,
         pool_start,
         pool_end,
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -53,7 +59,8 @@ fn pool_new_validates_config_invariants() {
         let prefix = subnet_mask.get();
         let mask_u32 = u32::from(subnet_mask.to_mask());
         let srv_u32 = u32::from(server_id.get());
-        let net = srv_u32 & mask_u32;
+        let net = u32::from(network) & mask_u32;
+        assert_eq!(srv_u32 & mask_u32, net);
         assert_eq!(pool.slots.len() as u64, u64::from(e) + 1 - u64::from(s));
         assert_eq!(s & mask_u32, net);
         assert_eq!(e & mask_u32, net);

@@ -120,6 +120,7 @@ fn responses() -> Vec<Response> {
             items: vec![super::PoolStatistics {
                 iface: iface("br-lan"),
                 server_id: Ipv4Addr::new(192, 0, 2, 1),
+                remote_subnet: None,
                 reservations_only: true,
                 excluded: 17,
                 dynamic_free: 0,

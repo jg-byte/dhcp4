@@ -9,7 +9,7 @@ use std::net::Ipv4Addr;
 
 use dhcp4::lease::UnicastIpv4;
 use dhcp4::raw::{unwrap_ipv4_udp, wrap_ipv4_udp};
-use dhcp4::server::{Pool, ReplyTarget};
+use dhcp4::server::{Action, Assign, Origin, Pool, ReplyTarget};
 use dhcp4::wire::{
     DHCP_CLIENT_PORT, DHCP_SERVER_PORT, FLAG_BROADCAST, MessageType, OP_BOOTREQUEST, Option82,
     Packet, decode,
@@ -158,7 +158,16 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
     let relay_ip = Ipv4Addr::new(10, 0, 40, 2);
     renew.giaddr = relay_ip;
     renew.relay_agent_info = Option82::from_bytes(&[1, 2, b'e', b'0']);
-    let (target_relay, raw, len) = pool.handle(&renew, millis(3_000)).unwrap();
+    let origin = Origin {
+        source: std::net::SocketAddrV4::new(relay_ip, DHCP_SERVER_PORT),
+        hops: 1,
+    };
+    assert!(pool.handle(&renew, millis(3_000)).is_none());
+    let Some(Action::Reply(target_relay, raw, len)) =
+        pool.handle_from(&renew, origin, millis(3_000), Assign::Directly)
+    else {
+        panic!("missing relayed reply")
+    };
     assert_eq!(
         target_relay,
         ReplyTarget::Relay(UnicastIpv4::new(relay_ip).unwrap())

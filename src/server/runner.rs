@@ -2,9 +2,11 @@
 
 //! dhcp4d persistence and Linux event loop.
 
+use super::protocol::route;
 use crate::netlink::IfaceName;
 use crate::server::{
-    Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Pool, RateLimiter,
+    Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Origin, Pool,
+    RateLimiter,
 };
 use crate::wire::{MessageType, Packet};
 use std::io;
@@ -31,13 +33,6 @@ fn load_leases<L, S: LeaseStore + ?Sized>(
 
 /// How long to wait before retrying a lease snapshot that failed to save.
 const SNAPSHOT_RETRY: Duration = Duration::from_secs(5);
-
-/// Where a request came from: its sender, and the relay hops it counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Origin {
-    source: std::net::SocketAddrV4,
-    hops: u8,
-}
 
 /// One socket and snapshot per interface. The first pool serves direct clients.
 struct Lane<L = LocalRateLimiter> {
@@ -157,51 +152,6 @@ impl<L> Lane<L> {
         saved
     }
 
-    /// A client that acquired through a relay can renew or release by
-    /// unicast. Its ciaddr selects a unique subnet on this interface.
-    fn select_pool(&self, pkt: &Packet, origin: Origin, now: MonoTime) -> Option<usize> {
-        if !pkt.giaddr.is_unspecified() {
-            return self.pools.iter().position(|pool| {
-                pool.config()
-                    .admits_relay(origin.source, pkt.giaddr, origin.hops)
-            });
-        }
-        if pkt.ciaddr.is_unspecified() || self.pools.len() == 1 {
-            return Some(0);
-        }
-        let index = self.pools.iter().position(|pool| {
-            let cfg = pool.config();
-            super::is_valid_subnet_host(pkt.ciaddr, cfg.server_id.get(), cfg.subnet_mask)
-        })?;
-        if index == 0 {
-            return Some(0);
-        }
-        if *origin.source.ip() != pkt.ciaddr
-            || origin.source.port() != crate::wire::DHCP_CLIENT_PORT
-            || origin.hops != 0
-            || pkt.relay_agent_info.is_some()
-            || pkt.requested_ip.is_some()
-        {
-            return None;
-        }
-        match pkt.msg_type {
-            MessageType::Request if pkt.server_id.is_none() => {
-                // A reservation alone must never bypass relay admission.
-                let pool = &self.pools[index];
-                let slot = &pool.slots[pool.index_of(pkt.ciaddr)?];
-                let client = super::Client {
-                    mac: pkt.mac,
-                    id: pkt.client_id,
-                };
-                matches!(slot.active(now), Lease::Bound(b) if b.is(&client)).then_some(index)
-            }
-            // The pool checks the server and holder, including retired claims.
-            MessageType::Release if pkt.server_id.is_some() => Some(index),
-            MessageType::Inform if pkt.server_id.is_none() => Some(index),
-            _ => None,
-        }
-    }
-
     fn handle<S: LeaseStore + ?Sized>(
         &mut self,
         (pkt, hostname): (&Packet, Option<&str>),
@@ -214,9 +164,9 @@ impl<L> Lane<L> {
     where
         L: RateLimiter,
     {
-        let pool = self.select_pool(pkt, origin, now)?;
         let renewal = self.names.renewal(&self.pools, pkt, now);
-        let decision = self.pools[pool].decide(pkt, now, assign);
+        let (pool, request) = route(&mut self.pools, pkt, origin, now)?;
+        let decision = request.decide(assign);
         let binding = self.names.prepare_ack(&self.pools[pool], decision, renewal);
 
         // RELEASE and DECLINE change the table even without a reply.

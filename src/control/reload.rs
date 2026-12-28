@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{AddressState, IfaceName};
-use crate::lease::UnicastIpv4;
+use crate::lease::{Ipv4Cidr, UnicastIpv4};
 
 pub(crate) const HEADER: [u8; 2] = [2, 1];
 pub(crate) const MAX_LEN: usize = 192 * 1024;
@@ -21,6 +21,8 @@ pub(crate) struct PoolTarget {
     pub interface: IfaceName,
     #[serde(serialize_with = "display")]
     pub server: UnicastIpv4,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cidr: Option<Ipv4Cidr>,
 }
 
 /// A refusal includes pool details only after the caller passes authorization.
@@ -36,6 +38,7 @@ pub(crate) enum ReloadError {
     Malformed,
     PoolCount,
     UnknownPool(PoolTarget),
+    AmbiguousPool(PoolTarget),
     DuplicatePool(PoolTarget),
     InvalidMac(PoolTarget),
     InvalidPool(PoolTarget),

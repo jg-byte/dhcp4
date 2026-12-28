@@ -25,6 +25,7 @@
 pub(crate) mod activation;
 mod allocation;
 mod clock;
+mod network;
 mod persistence;
 mod protocol;
 pub mod rate_limit;
@@ -42,13 +43,13 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::lease::{
-    MAX_LEASE_SECS, MIN_LEASE_SECS, PrefixLen, UnicastIpv4, is_usable_unicast_ipv4,
-};
+use crate::lease::{MAX_LEASE_SECS, MIN_LEASE_SECS, UnicastIpv4};
 pub use crate::netlink::{IfaceName, InvalidIfaceName, MAX_IFACE_NAME_LEN, is_valid_iface_name};
 use crate::wire::{ClientId, DnrOption, DomainName, MAX_PACKET_LEN, Mtu, Packet};
 use clock::Lifetime;
 pub use clock::MonoTime;
+use network::AuthorizedRelay;
+pub use network::{ClientSubnet, ServerIdentifier};
 pub use rate_limit::{
     DEFAULT_GCRA, DEFAULT_PER_MAC_GCRA, Gcra, LocalRateLimiter, PerMacGcra, RateLimiter,
 };
@@ -57,28 +58,6 @@ pub use spec::{default_pool_range, parse_pool_spec};
 #[cfg(target_os = "linux")]
 pub use store::{BootClock, FileLeaseStore};
 pub use store::{LeaseStore, SavedLeases};
-
-/// True if `ip` is a usable host unicast address inside `(server_id & mask)` and
-/// is neither the subnet's network address nor its directed broadcast address.
-#[must_use]
-pub(crate) fn is_valid_subnet_host(ip: Ipv4Addr, server_id: Ipv4Addr, prefix: PrefixLen) -> bool {
-    if !is_usable_unicast_ipv4(ip) {
-        return false;
-    }
-    let mask = u32::from(prefix.to_mask());
-    let net = u32::from(server_id) & mask;
-    let v = u32::from(ip);
-    if (v & mask) != net {
-        return false;
-    }
-    if prefix.get() < 31 {
-        let bcast = net | !mask;
-        if v == net || v == bcast {
-            return false;
-        }
-    }
-    true
-}
 
 /// Maximum dynamic pool size (supports up to a `/20` subnet).
 pub const MAX_POOL_SIZE: usize = 4096;
@@ -101,9 +80,11 @@ pub enum PoolError {
     /// The lease duration is outside the accepted range.
     #[error("lease duration must be {MIN_LEASE_SECS}..={MAX_LEASE_SECS} seconds")]
     Lease,
-    /// An address, described by the text, is not a usable host in the server's
-    /// subnet.
-    #[error("{0} address {1} is not an available host in the server subnet")]
+    /// A server outside the client subnet can only serve it through a relay.
+    #[error("an off-subnet server requires a relay")]
+    MissingRelay,
+    /// An address is not a usable host in the client subnet.
+    #[error("{0} address {1} is not an available host in the client subnet")]
     Host(&'static str, UnicastIpv4),
     /// The dynamic range ends before it starts.
     #[error("pool start exceeds end")]
@@ -160,10 +141,10 @@ pub struct Relay {
 /// General-purpose DHCPv4 server pool configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
-    /// The server's address on the clients' network.
-    pub server_id: UnicastIpv4,
-    /// Prefix length of that network.
-    pub subnet_mask: PrefixLen,
+    /// Reachable server identifier (Option 54). Relayed pools can share it.
+    pub server_id: ServerIdentifier,
+    /// Address space from which this pool allocates client leases.
+    pub subnet: ClientSubnet,
     /// First address of the dynamic range.
     pub pool_start: UnicastIpv4,
     /// Last address of the dynamic range.
@@ -198,27 +179,15 @@ pub struct PoolConfig {
 }
 
 impl PoolConfig {
-    /// Whether this pool may answer a request relayed through `giaddr`,
-    /// counting `hops`, that arrived from `source` on the pool's interface:
-    /// sent from UDP port 67 by one of its [`Relay`]s, exactly as listed,
-    /// within [`PoolConfig::relay_hops`].
-    ///
-    /// Relays that send from other ports (RFC 8357) are refused on purpose.
-    /// Decide this before handing the request to the pool, which sees only
-    /// `giaddr`.
-    #[must_use]
-    pub fn admits_relay(&self, source: SocketAddrV4, giaddr: Ipv4Addr, hops: u8) -> bool {
-        source.port() == crate::wire::DHCP_SERVER_PORT
-            && hops <= self.relay_hops
-            && self
-                .relays
-                .iter()
-                .any(|r| r.source.get() == *source.ip() && r.gateway.get() == giaddr)
+    /// An off-link identifier requires relay admission even for the first pool.
+    pub(crate) fn server_on_link(&self) -> bool {
+        self.subnet.cidr().contains(self.server_id.get())
     }
 
-    /// Whether `giaddr` is the gateway of one of this pool's relays.
-    fn relays_through(&self, giaddr: Ipv4Addr) -> bool {
-        self.relays.iter().any(|r| r.gateway.get() == giaddr)
+    /// Include slots that a live reservation reload could enable later.
+    pub(crate) fn may_assign(&self, address: UnicastIpv4) -> bool {
+        (self.dynamic_range().contains(&address.get()) && !self.exclusions.contains(&address.get()))
+            || self.reservations.iter().any(|&(_, ip)| ip == address)
     }
 
     fn dynamic_range(&self) -> RangeInclusive<Ipv4Addr> {
@@ -396,6 +365,15 @@ struct Slot {
     reserved_for: Option<[u8; 6]>,
 }
 
+/// Transport metadata paired with a received request for [`Pool::handle_from`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// Source reported by the receiving socket.
+    pub source: SocketAddrV4,
+    /// The hops field in the BOOTP header.
+    pub hops: u8,
+}
+
 /// Where the server should send its reply (RFC 2131 Section 4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyTarget {
@@ -558,7 +536,7 @@ pub enum ProbeOutcome {
 
 /// How an address the client does not already hold is assigned to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Assign {
+pub enum Assign {
     /// Offered at once; a client's reservation counts as its binding.
     Directly,
     /// Offered only once a probe finds no other host using it. A reservation
@@ -611,14 +589,17 @@ impl<L: RateLimiter> Pool<L> {
         if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&cfg.lease_secs.get()) {
             return Err(PoolError::Lease);
         }
-        let prefix = cfg.subnet_mask;
+        let subnet = cfg.subnet.cidr();
         let srv_ip = cfg.server_id.get();
-        for (field, ip) in [
-            ("server", cfg.server_id),
-            ("start", cfg.pool_start),
-            ("end", cfg.pool_end),
-        ] {
-            if !is_valid_subnet_host(ip.get(), srv_ip, prefix) {
+        if subnet.contains(srv_ip) {
+            if !subnet.contains_host(srv_ip) {
+                return Err(PoolError::Host("server", cfg.server_id.address()));
+            }
+        } else if cfg.relays.is_empty() {
+            return Err(PoolError::MissingRelay);
+        }
+        for (field, ip) in [("start", cfg.pool_start), ("end", cfg.pool_end)] {
+            if !subnet.contains_host(ip.get()) {
                 return Err(PoolError::Host(field, ip));
             }
         }
@@ -644,7 +625,7 @@ impl<L: RateLimiter> Pool<L> {
         }
         for (i, relay) in cfg.relays.iter().enumerate() {
             let gateway = relay.gateway;
-            if !is_valid_subnet_host(gateway.get(), srv_ip, prefix) || gateway == cfg.server_id {
+            if !subnet.contains_host(gateway.get()) || gateway == cfg.server_id.address() {
                 return Err(PoolError::Host("relay gateway", gateway));
             }
             if cfg.relays[..i].contains(relay) {
@@ -781,9 +762,9 @@ impl<L> Pool<L> {
             if (slot.assignable()
                 && (ip == self.cfg.server_id.get()
                     || self.cfg.router.is_some_and(|router| router.get() == ip)
-                    || self.cfg.relays_through(ip)
+                    || self.cfg.relays.iter().any(|r| r.gateway.get() == ip)
                     || self.cfg.exclusions.contains(&ip)))
-                || !is_valid_subnet_host(ip, self.cfg.server_id.get(), self.cfg.subnet_mask)
+                || !self.cfg.subnet.cidr().contains_host(ip)
             {
                 return false;
             }
