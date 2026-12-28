@@ -157,16 +157,49 @@ impl<L> Lane<L> {
         saved
     }
 
-    /// Direct clients use the first pool. A relayed request can only
-    /// select a pool on the receiving interface that admits the relay.
-    fn select_pool(&self, pkt: &Packet, origin: Origin) -> Option<usize> {
-        if pkt.giaddr.is_unspecified() {
+    /// A client that acquired through a relay can renew or release by
+    /// unicast. Its ciaddr selects a unique subnet on this interface.
+    fn select_pool(&self, pkt: &Packet, origin: Origin, now: MonoTime) -> Option<usize> {
+        if !pkt.giaddr.is_unspecified() {
+            return self.pools.iter().position(|pool| {
+                pool.config()
+                    .admits_relay(origin.source, pkt.giaddr, origin.hops)
+            });
+        }
+        if pkt.ciaddr.is_unspecified() || self.pools.len() == 1 {
             return Some(0);
         }
-        self.pools.iter().position(|pool| {
-            pool.config()
-                .admits_relay(origin.source, pkt.giaddr, origin.hops)
-        })
+        let index = self.pools.iter().position(|pool| {
+            let cfg = pool.config();
+            super::is_valid_subnet_host(pkt.ciaddr, cfg.server_id.get(), cfg.subnet_mask)
+        })?;
+        if index == 0 {
+            return Some(0);
+        }
+        if *origin.source.ip() != pkt.ciaddr
+            || origin.source.port() != crate::wire::DHCP_CLIENT_PORT
+            || origin.hops != 0
+            || pkt.relay_agent_info.is_some()
+            || pkt.requested_ip.is_some()
+        {
+            return None;
+        }
+        match pkt.msg_type {
+            MessageType::Request if pkt.server_id.is_none() => {
+                // A reservation alone must never bypass relay admission.
+                let pool = &self.pools[index];
+                let slot = &pool.slots[pool.index_of(pkt.ciaddr)?];
+                let client = super::Client {
+                    mac: pkt.mac,
+                    id: pkt.client_id,
+                };
+                matches!(slot.active(now), Lease::Bound(b) if b.is(&client)).then_some(index)
+            }
+            // The pool checks the server and holder, including retired claims.
+            MessageType::Release if pkt.server_id.is_some() => Some(index),
+            MessageType::Inform if pkt.server_id.is_none() => Some(index),
+            _ => None,
+        }
     }
 
     fn handle<S: LeaseStore + ?Sized>(
@@ -181,7 +214,7 @@ impl<L> Lane<L> {
     where
         L: RateLimiter,
     {
-        let pool = self.select_pool(pkt, origin)?;
+        let pool = self.select_pool(pkt, origin, now)?;
         let renewal = self.names.renewal(&self.pools, pkt, now);
         let decision = self.pools[pool].decide(pkt, now, assign);
         let binding = self.names.prepare_ack(&self.pools[pool], decision, renewal);

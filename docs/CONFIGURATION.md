@@ -75,5 +75,8 @@ pool for that network, set `source` to the address the relay sends from and
 ```
 
 The pool's `server` address must also be on the clients' network, and clients
-must be able to reach the server there to renew. A relay is authorized by
-address only, so filter the link to stop other hosts using its address.
+must be able to reach the server there to renew. On an interface with several
+pools, a client can unicast a renewal or release for its existing lease, or
+send DHCPINFORM for its subnet. The client must send from its own address
+(`ciaddr`) on UDP port 68. New leases in secondary pools still require a
+listed relay. Filter the link to prevent spoofing client and relay addresses.

@@ -379,8 +379,8 @@ impl<L: RateLimiter> ServerOptions<L> {
         let mut checked: Vec<(IfaceName, Pool<L>)> = Vec::new();
         for (iface, cfg) in pools {
             // The first pool on an interface serves its directly attached
-            // clients; any other serves only the relays it lists, on networks
-            // apart from every other pool's there.
+            // clients. Other networks require a relay for acquisition.
+            // Disjoint subnets also identify a unicast renewal's pool.
             for (_, pool) in checked.iter().filter(|(existing, _)| *existing == iface) {
                 if cfg.relays.is_empty() {
                     return Err(ConfigError::Duplicate(iface));

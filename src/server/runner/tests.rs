@@ -147,17 +147,17 @@ fn relayed_requests_reach_only_a_pool_listing_their_relay() {
         giaddr: giaddr.parse().unwrap(),
         ..pkt
     };
-    assert_eq!(lanes[0].select_pool(&pkt, direct()), Some(0));
+    assert_eq!(lanes[0].select_pool(&pkt, direct(), secs(0)), Some(0));
     assert_eq!(
-        lanes[0].select_pool(&through("10.0.1.2"), relayed(1)),
+        lanes[0].select_pool(&through("10.0.1.2"), relayed(1), secs(0)),
         Some(0)
     );
     assert_eq!(
-        lanes[0].select_pool(&through("10.0.3.2"), relayed(3)),
+        lanes[0].select_pool(&through("10.0.3.2"), relayed(3), secs(0)),
         Some(1)
     );
     assert_eq!(
-        lanes[1].select_pool(&through("10.0.2.2"), relayed(2)),
+        lanes[1].select_pool(&through("10.0.2.2"), relayed(2), secs(0)),
         Some(0)
     );
     let port_68 = Origin {
@@ -176,10 +176,139 @@ fn relayed_requests_reach_only_a_pool_listing_their_relay() {
         ("10.0.3.2", far, "too many hops"),
     ] {
         assert_eq!(
-            lanes[0].select_pool(&through(giaddr), origin),
+            lanes[0].select_pool(&through(giaddr), origin, secs(0)),
             None,
             "answered {why}"
         );
+    }
+}
+
+#[test]
+fn relayed_leases_renew_and_release_directly_on_the_same_interface() {
+    use crate::wire::{ClientIdentity, decode, encode_discover};
+
+    for subnet in [1, 2] {
+        let mut link = lane("lan", 1);
+        link.pools.extend(lane("lan", 2).pools);
+        let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+        let mut pkt = decode(&raw[..n]).unwrap();
+        let mut store = MemoryStore::default();
+        let mut buf = String::new();
+        let mut ask = |pkt: &Packet, origin, now| {
+            exchange(
+                &mut link,
+                pkt,
+                origin,
+                secs(now),
+                Some(&mut store),
+                &mut buf,
+            )
+        };
+        let gateway = Ipv4Addr::new(10, 0, subnet, 2);
+        pkt.giaddr = gateway;
+        let offer = ask(&pkt, relayed(subnet), 0).unwrap();
+        assert_eq!(offer.yiaddr.octets()[2], subnet);
+        pkt.msg_type = MessageType::Request;
+        pkt.server_id = offer.server_id;
+        pkt.requested_ip = Some(offer.yiaddr);
+        let ack = ask(&pkt, relayed(subnet), 1).unwrap();
+        assert_eq!(ack.msg_type, MessageType::Ack);
+
+        pkt.xid += 1;
+        pkt.server_id = None;
+        pkt.requested_ip = None;
+        pkt.ciaddr = ack.yiaddr;
+        pkt.giaddr = Ipv4Addr::UNSPECIFIED;
+        let sender = Origin {
+            source: SocketAddrV4::new(ack.yiaddr, 68),
+            hops: 0,
+        };
+        let renew = ask(&pkt, sender, 301).map(|p| (p.msg_type, p.yiaddr, p.giaddr));
+        pkt.giaddr = gateway;
+        let rebind = ask(&pkt, relayed(subnet), 526).unwrap();
+        assert_eq!(
+            (rebind.msg_type, rebind.giaddr),
+            (MessageType::Ack, gateway)
+        );
+        pkt.giaddr = Ipv4Addr::UNSPECIFIED;
+        pkt.xid += 1;
+        pkt.msg_type = MessageType::Release;
+        pkt.server_id = ack.server_id;
+        assert!(ask(&pkt, sender, 527).is_none());
+        let state = link.pools[usize::from(subnet - 1)]
+            .addresses(secs(528))
+            .find(|view| view.addr == ack.yiaddr)
+            .unwrap()
+            .state;
+        assert_eq!(
+            (renew, state),
+            (
+                Some((MessageType::Ack, ack.yiaddr, Ipv4Addr::UNSPECIFIED)),
+                crate::server::AddressState::Free
+            )
+        );
+        assert!(
+            !store.tables[&link.iface]
+                .0
+                .contains(&ack.yiaddr.to_string())
+        );
+    }
+}
+
+#[test]
+fn direct_unicast_cannot_create_or_steal_a_secondary_binding() {
+    use crate::wire::{ClientIdentity, decode, encode_discover};
+
+    let mut link = lane("lan", 1);
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan,server=10.0.2.1,cidr=10.0.2.0/24,lease=600s,\
+         relay=192.0.2.2=10.0.2.2,reserve=02:00:00:00:00:01=10.0.2.50",
+    )
+    .unwrap();
+    link.pools.push(Pool::new(cfg).unwrap());
+    let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+    let mut pkt = decode(&raw[..n]).unwrap();
+    pkt.ciaddr = Ipv4Addr::new(10, 0, 2, 50);
+    let sender = Origin {
+        source: SocketAddrV4::new(pkt.ciaddr, 68),
+        hops: 0,
+    };
+    let mut buf = String::new();
+    assert_eq!(link.select_pool(&pkt, sender, secs(0)), None);
+    pkt.msg_type = MessageType::Inform;
+    let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, secs(0), None, &mut buf).unwrap();
+    assert_eq!(reply.server_id, Some(Ipv4Addr::new(10, 0, 2, 1)));
+    assert_eq!(reply.lease_time, None);
+    pkt.msg_type = MessageType::Request;
+    assert_eq!(link.select_pool(&pkt, sender, secs(0)), None);
+    link.pools[1].load_leases("02:00:00:00:00:01 10.0.2.50 60\n", secs(0));
+    assert_eq!(link.select_pool(&pkt, sender, secs(1)), Some(1));
+    assert_eq!(link.select_pool(&pkt, sender, secs(60)), None);
+    for origin in [
+        direct(),
+        Origin { hops: 1, ..sender },
+        Origin {
+            source: SocketAddrV4::new(pkt.ciaddr, 67),
+            ..sender
+        },
+    ] {
+        assert_eq!(link.select_pool(&pkt, origin, secs(1)), None);
+    }
+    let other = Packet {
+        mac: [2, 0, 0, 0, 0, 2],
+        ..pkt
+    };
+    assert_eq!(link.select_pool(&other, sender, secs(1)), None);
+    for (client, server) in [(other, 2), (pkt, 1)] {
+        let release = Packet {
+            msg_type: MessageType::Release,
+            server_id: Some(Ipv4Addr::new(10, 0, server, 1)),
+            ..client
+        };
+        assert!(
+            exchange::<MemoryStore>(&mut link, &release, sender, secs(1), None, &mut buf).is_none()
+        );
+        assert_eq!(link.select_pool(&pkt, sender, secs(2)), Some(1));
     }
 }
 
