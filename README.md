@@ -21,7 +21,9 @@ DHCPv4 client and server for Linux, written in Rust.
 | `dhcp4arp` | Server helper, optional | Checks that an address is unused before `dhcp4d` offers it |
 | `dhcp4ctl` | Server management | Prints status, pools and leases as JSON and can [reload reservations](docs/DEPLOYMENT.md#live-reservation-changes) when enabled |
 
-The crate also provides a [Rust library](src/lib.rs).
+The [Rust library](src/lib.rs) provides a [client session](docs/CONFIGURATION.md#client-sessions)
+and an [embedded server](docs/CONFIGURATION.md#embedded-server). Both work with
+a caller-supplied clock and transport.
 
 ## Privileges
 
@@ -52,13 +54,18 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 
 Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
-or install from source with [Rust 1.100.1 or later](Cargo.toml):
+or install from source with [Rust 1.100.1 or later](Cargo.toml) and a C compiler
+for the target platform. Cargo builds the bundled SQLite library.
 
 ```sh
 cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
 ## Configuration
+
+Set [`leaseDir`](docs/DEPLOYMENT.md#lease-storage) to persist server leases in
+SQLite. For existing text snapshots, also set `leaseBackend` to `"file"`.
+Omitting `leaseDir` keeps the server in memory.
 
 | Daemon option | Effect |
 | --- | --- |
@@ -71,6 +78,7 @@ cargo install --locked --git https://github.com/jg-byte/dhcp4
 | --- | --- | --- |
 | [client-wan.json](examples/client-wan.json) | `dhcp4c`, `dhcp4net` | Router's ISP connection |
 | [server-lan.json](examples/server-lan.json) | `dhcp4d`, `dhcp4arp` | LAN and guest network |
+| [server-relay.json](examples/server-relay.json) | `dhcp4d` | Two routed subnets sharing one server address |
 
 Installation and start commands: [examples](examples/README.md).
 

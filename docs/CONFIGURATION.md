@@ -43,6 +43,7 @@ yourself, keep the server reachable for unicast renewal and release.
 | --- | --- | --- |
 | `pools` | required | The networks to serve, described below. |
 | `leaseDir` | none | Directory for saved leases. Without it, a restart forgets them. Created if missing when `dhcp4d` starts as root. |
+| `leaseBackend` | `"sqlite"` with `leaseDir` | Choose `"sqlite"` for a local database or `"file"` for per-interface text snapshots. Requires `leaseDir`. See [lease storage](DEPLOYMENT.md#lease-storage). |
 | `arpProbe` | `false` | Checks through [`dhcp4arp`](DEPLOYMENT.md#conflict-probing) that an address is unused before offering it. |
 | `arpHelper` | none | The `socket` that joins `dhcp4d` and `dhcp4arp`, and the user IDs they run as, `serverUid` and `helperUid`. |
 | `control` | `false` | Answers [`dhcp4ctl`](DEPLOYMENT.md#lease-inventory) queries at `/run/dhcp4d/control`, or on a socket passed by a launcher. |
@@ -54,8 +55,8 @@ yourself, keep the server reachable for unicast renewal and release.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `iface` | required | The interface to serve. |
-| `server` | required | This host's own address on the clients' network. |
-| `cidr` | required | The clients' network, such as `192.168.50.0/24`. You can give `mask` instead. |
+| `server` | required | Reachable IPv4 address of this server, advertised as Option 54. |
+| `cidr` | required | The clients' network, such as `192.168.50.0/24`. For an on-link server, `mask` can instead specify the prefix of the network containing `server`. |
 | `lease` | required | How long a lease lasts, from `60s` to `7d`. Units are `s`, `m`, `h` and `d`. |
 | `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. |
 | `router` | not sent | Default gateway for clients. Without it, they get no route to other networks. |
@@ -71,8 +72,12 @@ yourself, keep the server reachable for unicast renewal and release.
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
-The first pool on an interface serves clients connected to it directly. Any
-further pool on the same interface must list relays.
+On each interface, put the directly attached pool first if there is one.
+Every subsequent pool must list relays. Client networks on the same
+interface must be disjoint. Exclude all server addresses on the interface
+from allocation, including those advertised by other pools. If the first
+pool has an off-subnet server address, all pools on that interface require
+a relay for acquisition.
 
 For example, to keep two infrastructure addresses out of the range, set
 `"exclusions": ["192.168.50.110", "192.168.50.111"]`. In a `--pool`
@@ -92,9 +97,113 @@ pool for that network, set `source` to the address the relay sends from and
 "relays": [{ "source": "192.168.50.2", "gateway": "192.168.70.1" }]
 ```
 
-The pool's `server` address must also be on the clients' network, and clients
-must be able to reach the server there to renew. On an interface with several
-pools, a client can unicast a renewal or release for its existing lease, or
-send DHCPINFORM for its subnet. The client must send from its own address
-(`ciaddr`) on UDP port 68. New leases in secondary pools still require a
-listed relay. Filter the link to prevent spoofing client and relay addresses.
+The [relay example](../examples/server-relay.json) serves two client networks
+from `10.0.0.10`. Both use the same relay source. The relay puts its address
+on the client's link in `giaddr` to distinguish the networks. For a server
+outside the client subnet, specify `cidr` and at least one relay. The default
+range leaves room for the first relay gateway. Use an explicit range or
+exclusions for additional gateways within that range.
+
+Clients need a route to `server` for unicast renewals and releases. The
+server needs routes back to the relay gateways and client addresses through
+the receiving interface. Set `router` to the clients' gateway if DHCP should
+provide their default route. Local ARP probes cannot reach relayed networks.
+
+For a direct request from a remote subnet, the source must match `ciaddr`
+on UDP port 68. A renewal requires a live binding for that client. A
+reservation alone cannot authorize it. A client can release its own claim
+or use DHCPINFORM to request configuration. Filter the link to prevent
+spoofing client and relay addresses.
+
+## Migrating Rust callers
+
+### Client sessions
+
+Replace direct `State` construction and `on_reply` calls with
+[`Session`](../src/client/session.rs). The session owns its client identity,
+network policy, active transaction and installed lease. Start with
+`Session::new(config, previous_ip, InstallPolicy::default())`. Pass `None`
+for discovery. A saved address starts INIT-REBOOT and requires confirmation
+before use.
+
+- Pass times from a single nondecreasing boot clock to `on_timer`, `on_packet`
+  and `Pending::install`. Supply a fresh `TransactionId` when requested.
+- Send the returned `Transmission` using `tx.request.encode(mac, tx.secs, identity, prl)`.
+  Feed decoded packets to `on_packet` for validation.
+- On `Received::Apply`, call `pending.install(now, update)` after any conflict
+  probe. Return `Ok(true)` from the update callback only when the new
+  settings have been installed. Dropping the proposal leaves the current
+  binding unchanged.
+- Inspect the session with `phase()`, `transaction_id()`, `offer()` and
+  `live_lease(now)`. Use `TransactionId::get()` for a raw wire ID.
+- On carrier loss, call `reset()`. For a graceful shutdown, send RELEASE
+  for the live lease before resetting. Remove any settings returned by
+  `reset()`, `Timer::Expired` or `Received::Deconfigure`.
+
+The [client policy tests](../tests/client_policy.rs) demonstrate acquisition,
+reboot recovery and rejected installations through the public API.
+
+### Embedded server
+
+Use [`Server`](../src/server/runner/engine.rs) to run the same protocol code as
+`dhcp4d` in your own event loop. Build `ServerOptions` with `new` or `from_json`.
+`Server::new(options)` runs in memory and rejects a configured `leaseDir`.
+`Server::with_store(options, &mut store)` uses the supplied
+[`LeaseStore`](../src/server/store.rs). Startup requires successful reads and
+any commits needed to reconcile expired leases or policy changes.
+The Linux runner handles socket activation, management and the ARP helper.
+
+- Call `on_packet(iface, source, bytes, now)` with the receiving interface,
+  UDP sender and original datagram. The server checks the relay and selects
+  the pool. Supply nondecreasing `MonoTime` values starting at zero.
+- Send `ServerAction::Reply` using the returned interface, target and payload.
+  For `ServerAction::Probe`, check the address on that link and pass the
+  handle to `finish_probe` once. A conflict may produce another probe.
+- Schedule `on_timer(now)` using `timeout(now)` after each event. A zero
+  delay means maintenance is due immediately. Call `cancel_probes(now)`
+  when the probe adapter disconnects.
+- A failed commit pauses DHCP replies on the affected interface. The server
+  retries after five seconds. Inspect `save_error(iface)` and call `flush(now)`
+  before shutdown. Each interface commits independently.
+- Inspect the running server through `pools()` and `hostname(iface, ip, now)`.
+  The [public API tests](../tests/server_engine.rs) show recovery after a
+  failed write and how to complete a probe.
+
+### Lease stores
+
+Give one authoritative server exclusive access to the store. If another
+process could open the same data, enforce that exclusion in your backend.
+Implement `load` to return the
+interface's `Vec<LeaseRecord>`, including client identifiers, retired grants
+and quarantines. Calculate each remaining lifetime at load time. Return an
+empty vector for a new interface and an error for a failed read.
+
+Implement `commit` by consuming one of the two views of `LeaseBatch`.
+
+- For a database, apply `changes()` in one transaction. Upsert and delete by
+  interface and IPv4 address. An absent row is a successful delete.
+- For a snapshot store, atomically replace the interface with `snapshot()`.
+  An empty snapshot clears all its claims.
+
+Return success only after the entire commit is durable. The server publishes
+the new leases to the allocator and inventory only on success. If the outcome
+is uncertain, return an error. The server retries every unconfirmed address.
+Make retries idempotent even if the first write succeeded. Remaining times
+decrease, expired claims become deletes and outstanding ARP probes can add
+conflicts. See the [SQLite backend](../src/server/store/sqlite.rs) and
+[file backend](../src/server/store/file.rs) for examples.
+
+### Server pools
+
+In [`PoolConfig`](../src/server.rs), replace `subnet_mask` with `subnet`.
+Parse the client CIDR into a `ClientSubnet` and the server address into a
+`ServerIdentifier`. An existing `UnicastIpv4` server address converts with
+`.into()`. When constructing `PoolStatistics`, set `remote_subnet` to
+`Some(subnet)` for an off-subnet server and `None` for an on-link server.
+
+`Pool::handle` and `Pool::handle_probed` accept directly attached clients
+only. For relays and remote clients, call
+[`Pool::handle_from`](../src/server/protocol.rs) with the decoded packet,
+`Origin { source, hops }`, the monotonic timestamp and either
+`Assign::Directly` or `Assign::AfterProbe`. Take `source` from the receiving
+UDP socket and `hops` from the BOOTP header.
