@@ -14,6 +14,9 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(not(any(kani, miri)))]
+mod sqlite;
+
 #[cfg(target_os = "linux")]
 /// A file store in `dir` for the boot `boot_id`, `boot` after it started.
 fn store(dir: &Path, boot_id: &str, boot: Duration) -> FileLeaseStore<impl Fn() -> Duration> {
@@ -71,6 +74,10 @@ fn parses_server_args_and_rejects_invalid_inputs() {
     assert_eq!(
         parsed.lease_dir(),
         Some(PathBuf::from("/run/dhcp4d").as_path())
+    );
+    assert_eq!(
+        parsed.lease_backend(),
+        Some(crate::config::LeaseBackend::Sqlite)
     );
     let cfg = parsed.pools[0].1.config();
     assert_eq!(
@@ -554,10 +561,8 @@ fn check_ack_persistence(assign: Assign) {
     );
 }
 
-#[cfg(target_os = "linux")]
 struct TempDirGuard(PathBuf);
 
-#[cfg(target_os = "linux")]
 impl TempDirGuard {
     fn new(label: &str) -> Self {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -568,7 +573,6 @@ impl TempDirGuard {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

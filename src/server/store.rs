@@ -4,10 +4,12 @@
 
 #[cfg(target_os = "linux")]
 mod file;
+mod sqlite;
 mod text;
 
 #[cfg(target_os = "linux")]
 pub use file::FileLeaseStore;
+pub use sqlite::SqliteLeaseStore;
 
 use super::LeaseOwner;
 use crate::netlink::IfaceName;

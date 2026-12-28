@@ -2,7 +2,7 @@
 
 //! Per-interface text snapshots, atomically replaced after each change.
 
-use super::{BootClock, IfaceName, LeaseBatch, LeaseRecord, LeaseStore};
+use super::{BootClock, IfaceName, LeaseBatch, LeaseRecord, LeaseStore, sqlite};
 use crate::dir::Dir;
 use crate::server::clock::whole_secs_rounded_up;
 use std::io::{self, Write as _};
@@ -38,6 +38,16 @@ impl<C: BootClock> FileLeaseStore<C> {
             ));
         }
         let dir = Dir::open_exclusive(path).map_err(|e| in_file(path, &e))?;
+        match std::fs::symlink_metadata(path.join(sqlite::DATABASE)) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "SQLite database found, select the sqlite backend or use a separate directory",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
         Ok(Self {
             dir,
             path: path.to_owned(),

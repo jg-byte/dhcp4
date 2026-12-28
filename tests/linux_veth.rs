@@ -531,7 +531,14 @@ fn veth_dora_carrier_flap_crash_recovery_and_sigterm_release() {
     let lease_dir_s = lease_dir.to_str().unwrap();
     let state_s = state_file.to_str().unwrap();
 
-    let server_args = ["--pool", pool_spec, "--lease-dir", lease_dir_s];
+    let server_args = [
+        "--pool",
+        pool_spec,
+        "--lease-dir",
+        lease_dir_s,
+        "--lease-backend",
+        "file",
+    ];
     let client_args = [
         "veth-c",
         "--mac",
@@ -566,11 +573,8 @@ fn veth_dora_carrier_flap_crash_recovery_and_sigterm_release() {
         mac
     );
     assert_eq!(read_mtu("veth-c"), 1420);
-    assert!(
-        fs::read_to_string(&lease_file)
-            .unwrap()
-            .contains(&assigned_ip)
-    );
+    let saved = fs::read_to_string(&lease_file).unwrap();
+    assert!(saved.contains(&assigned_ip));
 
     // 2. Carrier flap (RTMGRP_LINK): link down clears IP/route/MTU/state; link up re-acquires.
     run_ip(&["link", "set", "dev", "veth-s", "down"]);
@@ -1458,6 +1462,8 @@ fn arp_probing_offers_around_an_address_in_use_and_outlives_its_helper() {
                 "--control",
                 "--lease-dir",
                 lease_dir.to_str().unwrap(),
+                "--lease-backend",
+                "file",
             ]
             .join("\n"),
         )
