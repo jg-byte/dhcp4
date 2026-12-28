@@ -138,8 +138,12 @@ impl<L> Pool<L> {
         assign: Assign,
         now: MonoTime,
     ) -> Option<ReplyDecision> {
+        let reserved = self.reserved_ip_for_mac(pkt.mac);
+        if self.cfg.reservations_only && reserved.is_none() {
+            return None;
+        }
         let reservation = match assign {
-            Assign::Directly => self.reserved_ip_for_mac(pkt.mac),
+            Assign::Directly => reserved,
             Assign::AfterProbe => None,
         };
         let bound = self
@@ -361,7 +365,10 @@ impl<L> Pool<L> {
                 let decision = self.step(&packet, now, Assign::AfterProbe)?;
                 Some(self.respond(decision, &packet))
             }
-            ProbeOutcome::Failed => None,
+            ProbeOutcome::Failed => {
+                self.allocation_failed();
+                None
+            }
         }
     }
 }

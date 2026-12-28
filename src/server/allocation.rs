@@ -11,6 +11,7 @@ use super::{
 
 impl Slot {
     pub(super) const FREE: Self = Self {
+        dynamic: true,
         lease: Lease::Free,
         reserved_for: None,
     };
@@ -50,9 +51,13 @@ impl Slot {
         )
     }
 
-    /// Guard: the slot's reservation, if any, is `client`'s hardware address.
-    fn open_to(&self, client: &Client) -> bool {
-        self.reserved_for.is_none_or(|mac| mac == client.mac)
+    pub(super) fn assignable(&self) -> bool {
+        self.dynamic || self.reserved_for.is_some()
+    }
+
+    pub(super) fn open_to(&self, client: &Client) -> bool {
+        self.reserved_for
+            .map_or(self.dynamic, |mac| mac == client.mac)
     }
 
     /// Guard: `client` may take over or extend the slot `holder` has: it is the
@@ -201,6 +206,10 @@ impl<L> Pool<L> {
         })
     }
 
+    pub(super) fn allocation_failed(&mut self) {
+        self.allocations.failures = self.allocations.failures.saturating_add(1);
+    }
+
     pub(super) fn allocate_offer(
         &mut self,
         client: &Client,
@@ -208,19 +217,25 @@ impl<L> Pool<L> {
         now: MonoTime,
         assign: Assign,
     ) -> Option<Allocation> {
-        let mac = client.mac;
-        if let Some(ip) = self.reserved_ip_for_mac(mac) {
-            let idx = self.index_of(ip)?;
-            if self
-                .find_client(client, now)
-                .is_some_and(|other| other != idx)
-            {
+        let reserved = self.reserved_ip_for_mac(client.mac);
+        if self.cfg.reservations_only && reserved.is_none() {
+            return None;
+        }
+        let held = self.find_client(client, now);
+        if let Some(idx) = held.or_else(|| reserved.and_then(|ip| self.index_of(ip))) {
+            if reserved.is_some_and(|ip| self.ip_of(idx) != ip) {
+                self.allocation_failed();
                 return None;
             }
-            return self.claim_slot(idx, client, now, assign);
-        }
-        if let Some(idx) = self.find_client(client, now) {
-            return self.claim_slot(idx, client, now, assign);
+            // Repeated DISCOVERs await the original probe.
+            if held.is_some() && matches!(self.slots[idx].active(now), Lease::Probing(_)) {
+                return None;
+            }
+            let result = self.claim_slot(idx, client, now, assign);
+            if result.is_none() {
+                self.allocation_failed();
+            }
+            return result;
         }
         if let Some(req_ip) = requested
             && let Some(idx) = self.index_of(req_ip)
@@ -237,6 +252,8 @@ impl<L> Pool<L> {
                 return Some(allocation);
             }
         }
+        self.allocations.exhaustions = self.allocations.exhaustions.saturating_add(1);
+        self.allocation_failed();
         None
     }
 

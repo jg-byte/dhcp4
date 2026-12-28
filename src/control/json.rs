@@ -140,6 +140,17 @@ pub fn to_json(response: &Response) -> Value {
     match response {
         Response::Status(s) => status(s),
         Response::Statistics(s) => statistics(s),
+        Response::PoolStatistics(p) => page(p, |row| {
+            json!({
+                "iface": row.iface.to_string(),
+                "serverId": row.server_id.to_string(),
+                "reservationsOnly": row.reservations_only,
+                "excluded": row.excluded,
+                "dynamicFree": row.dynamic_free,
+                "exhaustions": row.allocations.exhaustions,
+                "allocationFailures": row.allocations.failures,
+            })
+        }),
         Response::Pools(p) => page(p, pool),
         Response::Leases(p) => page(p, lease),
         Response::Refused(r) => refusal(*r),

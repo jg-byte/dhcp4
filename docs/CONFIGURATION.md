@@ -16,6 +16,7 @@ Only `iface` is required. The settings also have command-line flags, such as
 | `denyCidrs` | `[]` | Refuses a lease that conflicts with any of these networks. List your LAN networks so that an address from the ISP cannot clash with them. |
 | `acd` | `false` | Asks the network whether another host already uses the address before taking it, and keeps watching while the lease lasts. Adds four to seven seconds to startup. |
 | `routeMetric` | `1024` | Priority of the default route. Linux prefers the route with the lowest metric. |
+| `noDefaultRoute` | `false` | Skips installing the DHCP default route. The advertised gateway still appears in `leaseFile` and is checked against `requireGateway` and `denyCidrs`. The command-line flag is `--no-default-route`. |
 | `acceptMtu` | `false` | Applies the packet size (MTU) the server suggests, if it is between 1280 and 1500. |
 | `stateFile` | none | Saves the lease so a restarted client can recover it. Valid until the next reboot, so keep it under `/run`. |
 | `leaseFile` | none | Writes the current lease as JSON, including DNS servers and domain, for other programs to read. |
@@ -28,6 +29,13 @@ Only `iface` is required. The settings also have command-line flags, such as
 
 Started as root, `dhcp4c` creates the directories for `stateFile` and `leaseFile`
 for its account if they are missing. Otherwise they must already exist.
+
+To renew early, send `SIGUSR1` to the running client, for example
+`kill -USR1 "$client_pid"`. The client keeps the address while it asks the
+server for a new lease. Without an answer, the usual retries, rebinding and
+expiry still apply. Signals during acquisition, renewal or rebinding and
+within five seconds of a renewal request are ignored. If you manage routes
+yourself, keep the server reachable for unicast renewal and release.
 
 ## Server (`dhcp4d`)
 
@@ -58,11 +66,21 @@ for its account if they are missing. Otherwise they must already exist.
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
 | `preserveClientName` | `false` | Keeps valid DHCPREQUEST Option 12 names in memory for [named inventory](DEPLOYMENT.md#lease-inventory). |
 | `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
+| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. A server, router or relay gateway inside the range must be explicitly excluded. |
+| `reservationsOnly` | `false` | Offers and renews leases only for MACs listed in this pool's `reservations`. An empty list disables allocation. MAC addresses can be spoofed. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
 The first pool on an interface serves clients connected to it directly. Any
 further pool on the same interface must list relays.
+
+For example, to keep two infrastructure addresses out of the range, set
+`"exclusions": ["192.168.50.110", "192.168.50.111"]`. In a `--pool`
+argument, use `exclude=192.168.50.110,exclude=192.168.50.111`. Add
+`reservationsOnly=true` to limit that pool to reserved clients.
+After a restart, previously granted leases that no longer qualify remain
+held until release or expiry. Wait for those claims to clear before
+assigning the addresses to infrastructure.
 
 ### Relays
 
@@ -75,5 +93,8 @@ pool for that network, set `source` to the address the relay sends from and
 ```
 
 The pool's `server` address must also be on the clients' network, and clients
-must be able to reach the server there to renew. A relay is authorized by
-address only, so filter the link to stop other hosts using its address.
+must be able to reach the server there to renew. On an interface with several
+pools, a client can unicast a renewal or release for its existing lease, or
+send DHCPINFORM for its subnet. The client must send from its own address
+(`ciaddr`) on UDP port 68. New leases in secondary pools still require a
+listed relay. Filter the link to prevent spoofing client and relay addresses.

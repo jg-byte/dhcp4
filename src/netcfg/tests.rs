@@ -153,6 +153,7 @@ fn the_policy_allows_only_the_clients_own_changes() {
     let policy = Policy {
         accept_mtu: true,
         require_gateway: false,
+        no_default_route: false,
         metric: NonZeroU32::new(1024).unwrap(),
         mac: Some(mac),
         deny_cidrs: vec![Ipv4Cidr::parse("10.0.0.0/8").unwrap()],
@@ -169,8 +170,24 @@ fn the_policy_allows_only_the_clients_own_changes() {
         expires_at: deadline(),
     });
     assert_eq!(strict.check(&no_route), Err(Refusal::Denied));
+    let suppressed = Policy {
+        no_default_route: true,
+        ..strict.clone()
+    };
     for request in requests() {
         assert_eq!(policy.check(&request), Ok(()), "{request:?}");
+        let expected = if matches!(
+            request,
+            Request::Apply(Ipv4Assignment {
+                gateway: Some(_),
+                ..
+            })
+        ) {
+            Err(Refusal::Denied)
+        } else {
+            Ok(())
+        };
+        assert_eq!(suppressed.check(&request), expected, "{request:?}");
     }
     for value in [576, 1279, 1280, 1500, 1501, 9000] {
         let mtu = Mtu::new(value).unwrap();

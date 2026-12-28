@@ -42,6 +42,8 @@ fn pool_new_validates_config_invariants() {
         relays: vec![],
         relay_hops: crate::server::DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![],
     };
     let built = Pool::new(cfg);

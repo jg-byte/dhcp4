@@ -63,6 +63,8 @@ fn enforces_reservations_quarantine_and_option_omission() {
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![(pinned_mac, uip(10, 0, 10, 10))],
     })
     .unwrap();
@@ -142,9 +144,111 @@ fn test_pool() -> Pool {
         relays: vec![relay()],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![],
     })
     .unwrap()
+}
+
+#[test]
+fn exclusions_apply_to_requests_probes_reload_and_saved_leases() {
+    let (_, cfg) = parse_pool_spec(
+        "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,start=192.0.2.1,end=192.0.2.6,\
+         router=192.0.2.3,exclude=192.0.2.6,exclude=192.0.2.3,exclude=192.0.2.1,exclude=192.0.2.4",
+    )
+    .unwrap();
+    let addr = |n| Ipv4Addr::new(192, 0, 2, n);
+    let mut pool = Pool::try_new(cfg).unwrap();
+    assert_eq!(
+        pool.config().allocatable().collect::<Vec<_>>(),
+        [addr(2)..=addr(2), addr(5)..=addr(5)]
+    );
+    assert_eq!(
+        pool.addresses(secs(0)).map(|v| v.addr).collect::<Vec<_>>(),
+        [addr(2), addr(5)]
+    );
+    let mac = [2, 0, 0, 0, 0, 1];
+    let client = Client::from(mac);
+    for n in [1, 3, 4, 6] {
+        assert!(!pool.owns_ip(addr(n)));
+        assert!(!pool.commit(&client, addr(n), secs(0)));
+        assert!(
+            pool.replace_reservations(vec![(mac, uip(192, 0, 2, n))], secs(0))
+                .is_err()
+        );
+    }
+    let saved = "02:00:00:00:00:01 192.0.2.4 30\n";
+    assert_eq!(pool.load_leases(saved, secs(0)), 1);
+    assert_eq!(pool.dump_leases(secs(0)), saved);
+    assert_eq!(pool.find_client(&client, secs(1)), None);
+    let pkt = req(mac, MessageType::Discover, Some(addr(4)));
+    let Some(Action::Probe(a)) = pool.handle_probed(&pkt, secs(1)) else {
+        panic!()
+    };
+    assert_eq!(a.addr(), addr(2));
+    let Some(Action::Probe(b)) = pool.finish_probe(a, ProbeOutcome::Conflict, secs(2)) else {
+        panic!()
+    };
+    assert_eq!(b.addr(), addr(5));
+    assert!(
+        pool.finish_probe(b, ProbeOutcome::Conflict, secs(3))
+            .is_none()
+    );
+    assert!(pool.invariant_holds(secs(3)));
+    assert_eq!(pool.addresses(secs(31)).count(), 2);
+}
+
+#[test]
+fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
+    let mut cfg = test_pool().cfg;
+    cfg.reservations_only = true;
+    let owner = [2, 0, 0, 0, 0, 1];
+    let other = [2, 0, 0, 0, 0, 2];
+    let pinned = uip(192, 0, 2, 12);
+    let old = uip(192, 0, 2, 11);
+    cfg.reservations = vec![(owner, pinned)];
+    let mut pool = Pool::try_new(cfg).unwrap();
+    assert_eq!(pool.addresses(secs(0)).count(), 1);
+    assert_eq!(
+        pool.load_leases("02:00:00:00:00:02 192.0.2.11 30\n", secs(0)),
+        1
+    );
+    let unknown = req(other, MessageType::Discover, Some(old.get()));
+    let renew = Packet {
+        ciaddr: old.get(),
+        ..req(other, MessageType::Request, None)
+    };
+    for pkt in [
+        unknown,
+        renew,
+        Packet {
+            giaddr: relay().gateway.get(),
+            ..unknown
+        },
+    ] {
+        assert!(pool.step_pool(&pkt, secs(1)).is_none());
+    }
+    assert!(!pool.commit(&Client::from(other), old.get(), secs(31)));
+    let known = req(owner, MessageType::Discover, Some(old.get()));
+    assert_eq!(
+        pool.step_pool(&known, secs(31)).unwrap().reply,
+        Reply::Offer(pinned.get())
+    );
+    assert!(pool.commit(&Client::from(owner), pinned.get(), secs(32)));
+    assert!(matches!(
+        pool.replace_reservations(vec![], secs(33)),
+        Err(ReservationError::Conflict { .. })
+    ));
+    pool.release(&Client::from(owner), pinned.get(), secs(34));
+    pool.replace_reservations(vec![(other, old)], secs(35))
+        .unwrap();
+    assert!(pool.step_pool(&known, secs(36)).is_none());
+    assert_eq!(
+        pool.step_pool(&unknown, secs(36)).unwrap().reply,
+        Reply::Offer(old.get())
+    );
+    assert!(pool.invariant_holds(secs(36)));
 }
 
 #[test]
@@ -764,7 +868,7 @@ fn clients_are_keyed_by_identifier_or_hardware_address() {
                     client: *a,
                     lifetime: Lifetime::new(secs(0), Duration::from_secs(1)),
                 }),
-                reserved_for: None,
+                ..Slot::FREE
             };
             assert_eq!(slot.held_by(b, secs(0)), same, "{a:?} {b:?}");
         }
@@ -1382,6 +1486,8 @@ fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![(pinned_mac, pinned_ip)],
     };
     let mut pool = Pool::new(cfg.clone()).unwrap();
@@ -1441,6 +1547,8 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
         }],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![],
     })
     .unwrap();
@@ -1510,6 +1618,8 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![([2, 0, 0, 0, 0, 0xaa], uip(10, 0, 99, 10))],
     };
     assert!(Pool::new(bad_cfg).is_none());
@@ -1533,6 +1643,8 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![(pinned_mac, pinned_ip)],
     })
     .unwrap();
@@ -1614,6 +1726,8 @@ fn server_filters_optional_reply_fields_by_client_param_req_list() {
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![],
     })
     .unwrap();
@@ -1670,6 +1784,8 @@ fn reserved_mac_reclaims_static_ip_across_option61_changes() {
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![(res_mac, uip(192, 0, 2, 10))],
     })
     .unwrap();
@@ -1780,6 +1896,8 @@ fn dump_and_load_leases_persists_declined_quarantine_and_clamps_ttl() {
         relays: vec![],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: std::collections::BTreeSet::new(),
+        reservations_only: false,
         reservations: vec![],
     };
     let mut pool = Pool::new(cfg()).unwrap();

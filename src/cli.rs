@@ -188,6 +188,9 @@ struct ClientInline {
     /// Require a default gateway in the effective lease.
     #[arg(long)]
     require_gateway: bool,
+    /// Keep the advertised gateway in the lease file and skip the default route.
+    #[arg(long)]
+    no_default_route: bool,
     /// Reject leases conflicting with this IPv4 network. May be repeated.
     #[arg(long = "deny-cidr", value_name = "CIDR")]
     deny_cidrs: Vec<Ipv4Cidr>,
@@ -239,6 +242,7 @@ impl ClientSettings {
                 acd: inline.acd,
                 accept_mtu: inline.accept_mtu,
                 require_gateway: inline.require_gateway,
+                no_default_route: inline.no_default_route,
                 deny_cidrs: inline.deny_cidrs,
                 route_metric: inline.route_metric,
                 state_file: inline.state_file,
@@ -327,7 +331,11 @@ enum CtlCommand {
     /// Version, uptime, and whether probing and saving work.
     Status,
     /// Counts since dhcp4d started.
-    Statistics,
+    Statistics {
+        /// Show dynamic capacity, exhaustions and allocation failures per pool.
+        #[arg(long)]
+        pools: bool,
+    },
     /// Bound addresses and quarantines, without client IDs or reservation owners.
     Inventory {
         /// Include client-advertised names on opted-in pools.
@@ -430,7 +438,8 @@ pub fn ctl_action(
         CtlCommand::Inventory { names: false } => Request::Inventory { cursor: 0 },
         CtlCommand::Inventory { names: true } => Request::NamedInventory { cursor: 0 },
         CtlCommand::Status => Request::Status,
-        CtlCommand::Statistics => Request::Statistics,
+        CtlCommand::Statistics { pools: false } => Request::Statistics,
+        CtlCommand::Statistics { pools: true } => Request::PoolStatistics { cursor: 0 },
         CtlCommand::Pools => Request::Pools { cursor: 0 },
         CtlCommand::Lease(l) => {
             Request::Lease(match (l.iface.zip(l.address), l.mac, l.client_id) {

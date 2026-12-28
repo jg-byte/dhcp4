@@ -388,8 +388,19 @@ impl State {
         match self {
             Self::Acquiring(acq) => tick_acquiring(acq, retransmit_due, fresh_xid),
             Self::Leased(leased) => {
-                tick_leased(leased, lease_elapsed_secs, retransmit_due, fresh_xid)
+                tick_leased(leased, lease_elapsed_secs, retransmit_due, fresh_xid, false)
             }
+        }
+    }
+
+    /// Start an early renewal of a bound lease. Preserve the original T2
+    /// and expiry deadlines. An exchange already in progress keeps its XID
+    /// and retry schedule.
+    #[must_use]
+    pub fn on_renew(self, lease_elapsed_secs: u64, fresh_xid: u32) -> (Self, Action) {
+        match self {
+            Self::Acquiring(_) => (self, Action::None),
+            Self::Leased(leased) => tick_leased(leased, lease_elapsed_secs, false, fresh_xid, true),
         }
     }
 
@@ -679,6 +690,7 @@ fn tick_leased(
     lease_elapsed_secs: u64,
     retransmit_due: bool,
     fresh_xid: u32,
+    manual: bool,
 ) -> (State, Action) {
     let lease = state.lease;
     if lease_elapsed_secs >= u64::from(lease.timers.lease_secs()) {
@@ -698,7 +710,7 @@ fn tick_leased(
                 0,
             ),
         ),
-        LeasePhase::Bound if lease_elapsed_secs >= u64::from(lease.timers.t1_secs()) => (
+        LeasePhase::Bound if manual || lease_elapsed_secs >= u64::from(lease.timers.t1_secs()) => (
             State::renewing(fresh_xid, lease, 0),
             renew_action(
                 fresh_xid,

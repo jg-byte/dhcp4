@@ -162,6 +162,37 @@ fn server_file_and_inline_settings_match() {
 }
 
 #[test]
+fn pool_policy_matches_across_config_and_flags_and_rejects_conflicts() {
+    let json = br#"{"pools":[{
+        "iface":"lan","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"1h",
+        "start":"192.0.2.10","end":"192.0.2.20","reservationsOnly":true,
+        "exclusions":["192.0.2.11","192.0.2.12"],
+        "reservations":[{"mac":"02:00:00:00:00:01","ip":"192.0.2.14"}]
+    }]}"#;
+    let file = ServerOptions::from_json(json).unwrap();
+    let inline = |policy: &str| {
+        let spec = format!(
+            "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,\
+            start=192.0.2.10,end=192.0.2.20,reserve=02:00:00:00:00:01=192.0.2.14,{policy}"
+        );
+        dhcp4::cli::server(["server", "--pool", &spec])
+    };
+    let flags = inline("exclude=192.0.2.12,exclude=192.0.2.11,reservationsOnly=true")
+        .unwrap()
+        .unwrap();
+    assert!(file.pools().eq(flags.pools()));
+    for invalid in [
+        "exclude=192.0.2.11,exclude=192.0.2.11",
+        "exclude=192.0.2.9",
+        "exclude=192.0.2.14",
+        "reservationsOnly=yes",
+        "reservationsOnly=true,reservationsOnly=false",
+    ] {
+        assert!(inline(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn arp_probing_is_off_unless_asked_for_alike_in_files_and_flags() {
     let pools =
         r#""pools":[{"iface":"eth0","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"12h"}]"#;
@@ -315,6 +346,11 @@ fn dhcp4ctl_turns_its_arguments_into_one_request() {
     let ctl =
         |args: &[&str]| dhcp4::cli::ctl(["dhcp4ctl"].iter().chain(args)).map_err(|e| e.to_string());
     let (socket, request) = ctl(&["status"]).unwrap();
+    assert_eq!(ctl(&["statistics"]).unwrap().1, Request::Statistics);
+    assert_eq!(
+        ctl(&["statistics", "--pools"]).unwrap().1,
+        Request::PoolStatistics { cursor: 0 }
+    );
     assert_eq!(
         (socket.to_str(), request),
         (Some("/run/dhcp4d/control"), Request::Status)

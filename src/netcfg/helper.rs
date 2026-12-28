@@ -365,6 +365,7 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
     let policy = Policy {
         accept_mtu: options.accept_mtu,
         require_gateway: options.require_gateway,
+        no_default_route: options.no_default_route,
         metric: options.route_metric,
         mac: options.mac,
         deny_cidrs: options.deny_cidrs.clone(),

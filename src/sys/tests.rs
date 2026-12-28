@@ -92,6 +92,27 @@ fn shutdown_is_pollable_until_cleanup_then_restores_the_mask() {
     }
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support pthread_sigmask and signalfd")]
+fn client_renewals_are_consumed_independently_of_shutdown() {
+    let signals = [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1];
+    let before = signals.map(blocked);
+    let stop = Shutdown::new().unwrap();
+    let renewals = Renewals::new().unwrap();
+    assert!(signals.into_iter().all(blocked));
+    for signal in [libc::SIGUSR1, libc::SIGUSR1, libc::SIGTERM] {
+        // SAFETY: raise targets only this thread, which blocks these signals.
+        assert_eq!(unsafe { libc::raise(signal) }, 0);
+    }
+    assert!(renewals.take().unwrap());
+    assert!(!renewals.take().unwrap());
+    assert!(stop.requested());
+    drop(stop);
+    assert!(blocked(libc::SIGUSR1));
+    drop(renewals);
+    assert_eq!(signals.map(blocked), before);
+}
+
 /// The saved mask belongs to the thread that created [`Shutdown`], so it must
 /// not move to, or be shared with, another thread. This fails to compile (the
 /// call is ambiguous) if `Shutdown` becomes `Send` or `Sync`.

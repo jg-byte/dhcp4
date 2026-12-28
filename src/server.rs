@@ -35,7 +35,7 @@ mod spec;
 mod store;
 pub(crate) use spec::PoolSpec;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::RangeInclusive;
@@ -108,6 +108,9 @@ pub enum PoolError {
     /// The dynamic range ends before it starts.
     #[error("pool start exceeds end")]
     Reversed,
+    /// An exclusion must fall within the configured dynamic range.
+    #[error("excluded address {0} is outside the dynamic range")]
+    Exclusion(Ipv4Addr),
     /// The dynamic range contains the server's own address.
     #[error("dynamic range includes the server address")]
     IncludesServer,
@@ -186,6 +189,10 @@ pub struct PoolConfig {
     pub relay_hops: u8,
     /// Retain valid DHCPREQUEST Option 12 names for active server inventory.
     pub preserve_client_name: bool,
+    /// Addresses in the dynamic range that may never be leased or reserved.
+    pub exclusions: BTreeSet<Ipv4Addr>,
+    /// Offer addresses only to clients with a MAC reservation.
+    pub reservations_only: bool,
     /// Hardware addresses and the address reserved for each.
     pub reservations: Vec<Reservation>,
 }
@@ -218,17 +225,37 @@ impl PoolConfig {
         self.pool_start.get()..=self.pool_end.get()
     }
 
-    /// The addresses a pool built from this configuration allocates, as
-    /// [`Pool::addresses`] lists them: its range, then each reserved address
-    /// outside it.
+    /// The addresses a pool built from this configuration can allocate.
     pub fn allocatable(&self) -> impl Iterator<Item = RangeInclusive<Ipv4Addr>> + '_ {
-        let range = self.dynamic_range();
+        self.probe_ranges(false)
+    }
+
+    /// The helper's allowlist is fixed at startup. With live reload it must
+    /// also cover every address that could acquire a reservation later.
+    pub(crate) fn probe_ranges(
+        &self,
+        reload: bool,
+    ) -> impl Iterator<Item = RangeInclusive<Ipv4Addr>> + '_ {
+        let reserved_only = self.reservations_only && !reload;
+        let mut start = u32::from(self.pool_start.get());
+        let end = u32::from(self.pool_end.get());
+        let gaps = self
+            .exclusions
+            .iter()
+            .map(|&ip| u32::from(ip))
+            .chain(std::iter::once(end.saturating_add(1)))
+            .filter_map(move |stop| {
+                let first = start;
+                start = stop.saturating_add(1);
+                (!reserved_only && first < stop)
+                    .then(|| Ipv4Addr::from(first)..=Ipv4Addr::from(stop - 1))
+            });
         let outside = self
             .reservations
             .iter()
             .map(|(_, ip)| ip.get())
-            .filter(move |ip| !self.dynamic_range().contains(ip));
-        std::iter::once(range).chain(outside.map(|ip| ip..=ip))
+            .filter(move |ip| reserved_only || !self.dynamic_range().contains(ip));
+        gaps.chain(outside.map(|ip| ip..=ip))
     }
 
     /// How long a bound lease lasts.
@@ -362,6 +389,8 @@ enum Allocation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Slot {
+    /// Whether an unreserved slot may be offered to any client.
+    dynamic: bool,
     lease: Lease,
     /// Reservation owner for this address (O(1) lookup).
     reserved_for: Option<[u8; 6]>,
@@ -376,6 +405,15 @@ pub enum ReplyTarget {
     Unicast(UnicastIpv4),
     /// RFC 2131 Section 4.1 / RFC 3046: unicast back to relay agent `giaddr` on UDP port 67.
     Relay(UnicastIpv4),
+}
+
+/// Unsuccessful address allocations over the lifetime of one pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationStats {
+    /// Searches that exhausted the dynamic range, included in `failures`.
+    pub exhaustions: u64,
+    /// Eligible requests that found no address or whose live probe failed.
+    pub failures: u64,
 }
 
 /// Bounded per-interface DHCPv4 lease pool.
@@ -394,6 +432,7 @@ pub struct Pool<L = LocalRateLimiter> {
     withdrawn: BTreeMap<Ipv4Addr, persistence::Claim>,
     slots: Vec<Slot>,
     next_free: usize,
+    allocations: AllocationStats,
     limiter: L,
     dirty: bool,
     /// The ID the next probe gets.
@@ -412,6 +451,7 @@ impl<L: Clone> Clone for Pool<L> {
             withdrawn: self.withdrawn.clone(),
             slots: self.slots.clone(),
             next_free: self.next_free,
+            allocations: self.allocations,
             limiter: self.limiter.clone(),
             dirty: self.dirty,
             next_probe: self.next_probe,
@@ -587,7 +627,7 @@ impl<L: RateLimiter> Pool<L> {
         if start > end {
             return Err(PoolError::Reversed);
         }
-        if (start..=end).contains(&u32::from(srv_ip)) {
+        if (start..=end).contains(&u32::from(srv_ip)) && !cfg.exclusions.contains(&srv_ip) {
             return Err(PoolError::IncludesServer);
         }
         let span = usize::try_from(end - start)
@@ -612,7 +652,20 @@ impl<L: RateLimiter> Pool<L> {
             }
         }
         let mut slots = Vec::with_capacity(span + extra_count);
-        slots.resize(span, Slot::FREE);
+        slots.resize(
+            span,
+            Slot {
+                dynamic: !cfg.reservations_only,
+                ..Slot::FREE
+            },
+        );
+        for &ip in &cfg.exclusions {
+            if !cfg.dynamic_range().contains(&ip) {
+                return Err(PoolError::Exclusion(ip));
+            }
+            let idx = usize::try_from(u32::from(ip) - start).map_err(|_| PoolError::Capacity)?;
+            slots[idx].dynamic = false;
+        }
         let mut extra_reserved = Vec::with_capacity(extra_count);
         for &(m, ip) in &cfg.reservations {
             let v = u32::from(ip.get());
@@ -639,6 +692,7 @@ impl<L: RateLimiter> Pool<L> {
             withdrawn: BTreeMap::new(),
             slots,
             next_free: 0,
+            allocations: AllocationStats::default(),
             limiter,
             dirty: false,
             next_probe: ProbeId(NonZeroU64::MIN),
@@ -653,9 +707,20 @@ impl<L> Pool<L> {
         &self.cfg
     }
 
-    /// Every address the pool manages, as it stands at `now`: its range, then
-    /// any reserved address outside it.
+    /// Allocation counters since startup. These are independent of snapshots.
+    #[must_use]
+    pub fn allocation_stats(&self) -> AllocationStats {
+        self.allocations
+    }
+
+    /// Every allocatable address and any outstanding claims held until expiry.
     pub fn addresses(&self, now: MonoTime) -> impl Iterator<Item = AddressView> + '_ {
+        self.slot_views(now)
+            .filter_map(|(visible, view)| visible.then_some(view))
+    }
+
+    // Keep physical indices stable for reloads, inventory cursors and names.
+    fn slot_views(&self, now: MonoTime) -> impl Iterator<Item = (bool, AddressView)> + '_ {
         self.slots.iter().enumerate().map(move |(idx, slot)| {
             let (state, holder, lifetime) = match slot.active(now) {
                 Lease::Free => (AddressState::Free, None, None),
@@ -668,13 +733,17 @@ impl<L> Pool<L> {
                     (AddressState::Quarantined, None, Some(lifetime))
                 }
             };
-            AddressView {
-                addr: self.ip_of(idx),
-                state,
-                holder: holder.map(|c| (c.mac, c.id)),
-                remaining: lifetime.map_or(Duration::ZERO, |l| l.remaining(now)),
-                reserved_for: slot.reserved_for,
-            }
+            let visible = slot.assignable() || state != AddressState::Free;
+            (
+                visible,
+                AddressView {
+                    addr: self.ip_of(idx),
+                    state,
+                    holder: holder.map(|c| (c.mac, c.id)),
+                    remaining: lifetime.map_or(Duration::ZERO, |l| l.remaining(now)),
+                    reserved_for: slot.reserved_for,
+                },
+            )
         })
     }
 
@@ -686,12 +755,12 @@ impl<L> Pool<L> {
 
 // Verification-only oracle shared by the Kani proofs and the `server` fuzz
 // target. The detached fuzz workspace explicitly enables the helpers.
-#[cfg(any(kani, feature = "fuzz-support"))]
+#[cfg(any(test, kani, feature = "fuzz-support"))]
 impl<L> Pool<L> {
     /// Global structural and security invariant `I(pool, now)`:
     /// 1. `next_free < slots.len() <= MAX_POOL_SIZE`.
     /// 2. Each slot's `reserved_for` is exactly the configured owner of its IP.
-    /// 3. Every slot is a valid host address distinct from the server,
+    /// 3. Every assignable slot is a valid host address distinct from the server,
     ///    advertised router and relay gateways.
     /// 4. A reserved slot is only ever held by its owner MAC, and a MAC with a
     ///    reservation only ever holds its reserved IP.
@@ -709,9 +778,11 @@ impl<L> Pool<L> {
 
         for (index, slot) in self.slots.iter().enumerate() {
             let ip = self.ip_of(index);
-            if ip == self.cfg.server_id.get()
-                || self.cfg.router.is_some_and(|router| router.get() == ip)
-                || self.cfg.relays_through(ip)
+            if (slot.assignable()
+                && (ip == self.cfg.server_id.get()
+                    || self.cfg.router.is_some_and(|router| router.get() == ip)
+                    || self.cfg.relays_through(ip)
+                    || self.cfg.exclusions.contains(&ip)))
                 || !is_valid_subnet_host(ip, self.cfg.server_id.get(), self.cfg.subnet_mask)
             {
                 return false;
@@ -729,10 +800,7 @@ impl<L> Pool<L> {
             | Lease::Offered(binding)
             | Lease::Bound(binding) = slot.active(now)
             {
-                if slot
-                    .reserved_for
-                    .is_some_and(|mac| mac != binding.client.mac)
-                {
+                if !slot.open_to(&binding.client) {
                     return false;
                 }
                 if self
@@ -756,7 +824,8 @@ impl<L> Pool<L> {
     /// reservation outside it).
     #[must_use]
     pub fn owns_ip(&self, ip: Ipv4Addr) -> bool {
-        self.index_of(ip).is_some()
+        self.index_of(ip)
+            .is_some_and(|i| self.slots[i].assignable())
     }
 }
 

@@ -44,6 +44,39 @@ pub(super) fn ack_for(lease: Lease, mac: [u8; 6], xid: u32, ip: Ipv4Addr) -> Pac
 }
 
 #[test]
+fn early_renewal_keeps_the_lease_and_its_original_deadlines() {
+    let lease = sample_lease();
+    let bound = State::bound(lease);
+    let t2 = u64::from(lease.timers.t2_secs());
+    let expiry = u64::from(lease.timers.lease_secs());
+    assert_eq!(State::INIT.on_renew(0, 7), (State::INIT, Action::None));
+    let (renewing, action) = bound.on_renew(10, 7);
+    assert_eq!(renewing, State::renewing(7, lease, 0));
+    assert_eq!(
+        action,
+        Action::Send(ClientRequest::Renew {
+            xid: 7,
+            ciaddr: lease.ip,
+            target: RenewTarget::Unicast(lease.server_id),
+            remaining_secs: t2 - 10,
+            attempt: 0,
+        })
+    );
+    assert_eq!(renewing.on_renew(11, 8), (renewing, Action::None));
+    assert_eq!(
+        renewing.on_reply(ServerReply::Ack(lease)),
+        (bound, Action::ApplyLease(lease))
+    );
+    let (rebinding, _) = renewing.on_tick(t2, false, 0);
+    assert_eq!(rebinding, State::rebinding(7, lease, 0));
+    assert_eq!(bound.on_renew(t2, 7), bound.on_tick(t2, false, 7));
+    assert_eq!(rebinding.on_renew(t2 + 1, 8), (rebinding, Action::None));
+    for state in [bound, renewing, rebinding] {
+        assert_eq!(state.on_renew(expiry, 9), (State::INIT, Action::Deconfig));
+    }
+}
+
+#[test]
 fn ack_cannot_change_the_requested_or_bound_address() {
     let mac = [2, 0, 0, 0, 0, 1];
     let xid = 7;

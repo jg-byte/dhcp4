@@ -44,6 +44,8 @@ const SERVER: [u8; 4] = [10, 0, 30, 1];
 struct CfgIn {
     span: u8,
     reservations: Vec<(u8, u8)>,
+    reservations_only: bool,
+    exclude: Option<u8>,
     /// A relay whose source and gateway are this address on the /24.
     relay: Option<u8>,
     lease_secs: u16,
@@ -160,6 +162,8 @@ fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
             .collect(),
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
+        exclusions: c.exclude.map(|n| local(8 + n % span)).into_iter().collect(),
+        reservations_only: c.reservations_only,
         reservations,
     })
 }
@@ -245,7 +249,9 @@ fuzz_target!(|input: Input| {
                     assert_eq!(pool.config(), &prior);
                 }
                 assert_eq!(pool.dump_leases(now), saved);
-                assert!(pool.config().allocatable().eq(prior.allocatable()));
+                if !prior.reservations_only {
+                    assert!(pool.config().allocatable().eq(prior.allocatable()));
+                }
                 assert!(pool.invariant_holds(now));
                 continue;
             }

@@ -95,6 +95,19 @@ field reports `active` for a binding and `unassigned` for any other
 managed state. An address outside the pools on a known interface returns
 an error with `leasequery` set to `unknown`.
 
+## Pool capacity
+
+With control enabled, `dhcp4ctl statistics --pools` shows one row per
+interface and server address. `dynamicFree` counts free addresses available
+to unreserved clients. `excluded` and `reservationsOnly` show the pool policy.
+The ordinary `dhcp4ctl pools` free count also includes unused reservations.
+
+The counters start at zero when the server starts. `exhaustions` counts
+searches that ran out of dynamic addresses. `allocationFailures` includes
+those searches, unavailable reservations and failed live probes. A repeated
+DISCOVER waiting for its probe and clients ignored by reservations-only
+policy do not count as failures.
+
 ## Lease inventory
 
 A monitor can read current bindings without access to the lease directory.
@@ -154,8 +167,11 @@ removing or reassigning one returns `requiresRestart`. An empty list clears
 a pool with no out-of-range reservations. Omitted pools stay unchanged.
 
 A conflicting probe, offer, lease or quarantine returns `conflict` with
-the address, state and remaining seconds. Removing a reservation leaves
-the lease and its renewal rights intact. The command exits nonzero on refusal.
+the address, state and remaining seconds. Removing a reservation in a dynamic
+pool leaves the lease and its renewal rights intact. A `reservationsOnly`
+pool refuses removal while the address has a live claim. Exclusions apply
+to reloads too. Change exclusions or the pool mode at restart. The command
+exits nonzero on refusal.
 
 Each request covers 1 to 32 pools and up to 192 KiB. Changes last until
 restart. Update the startup configuration to keep them.
@@ -231,7 +247,10 @@ the user IDs to two separate non-root service accounts.
   `CAP_NET_ADMIN` and sends all changes, including release, through the helper.
 - The helper enforces the configured interface, route metric, MAC and denied
   networks. `requireGateway` requires a router in the initial lease and on
-  reboot. Renewals can retain the previous gateway. `acceptMtu` permits MTU
+  reboot. Renewals can retain the previous gateway. With `noDefaultRoute`,
+  the client checks the gateway and omits it from network changes. The
+  helper rejects attempts to install a route but can still remove a route
+  recorded under earlier settings. `acceptMtu` permits MTU
   changes only within 1280–1500, including rollback. The client skips
   overrides when the original MTU falls outside this range.
 - Restart the helper after interface removal, rename or loss of link events.

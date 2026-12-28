@@ -148,6 +148,10 @@ pub(crate) struct PoolSpec {
     dnr: Option<String>,
     #[serde(default)]
     reservations: ReservationList,
+    #[serde(default)]
+    exclusions: Vec<UnicastIpv4>,
+    #[serde(default, rename = "reservationsOnly")]
+    reservations_only: bool,
     #[serde(default, rename = "preserveClientName")]
     preserve_client_name: bool,
     #[serde(default)]
@@ -192,7 +196,7 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
         let (k, v) = item
             .split_once('=')
             .ok_or_else(|| format!("expected key=value, got {item:?}"))?;
-        if k != "reserve" && k != "relay" && !seen.insert(k) {
+        if !matches!(k, "reserve" | "relay" | "exclude") && !seen.insert(k) {
             return Err(format!("duplicate pool key {k:?}"));
         }
         match k {
@@ -209,6 +213,14 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "domain" => pool.domain = Some(v.parse().map_err(|e| format!("domain {v:?}: {e}"))?),
             "mtu" => pool.mtu = Some(v.parse().map_err(|e| format!("mtu {v:?}: {e}"))?),
             "dnr" => pool.dnr = Some(v.to_owned()),
+            "exclude" => pool
+                .exclusions
+                .push(v.parse().map_err(|e| format!("exclude {v:?}: {e}"))?),
+            "reservationsOnly" => {
+                pool.reservations_only = v
+                    .parse()
+                    .map_err(|_| "reservationsOnly expects true or false")?;
+            }
             "preserveClientName" => {
                 pool.preserve_client_name = v
                     .parse()
@@ -253,6 +265,12 @@ impl PoolSpec {
         }
         let lease_secs = parse_lease_duration(self.lease.as_deref().ok_or("pool missing lease")?)
             .map_err(|e| format!("lease: {e}"))?;
+        let mut exclusions = std::collections::BTreeSet::new();
+        for ip in self.exclusions {
+            if !exclusions.insert(ip.get()) {
+                return Err(format!("duplicate exclusion {ip}"));
+            }
+        }
         let reservations = self
             .reservations
             .resolve()
@@ -294,6 +312,8 @@ impl PoolSpec {
                     .collect(),
                 relay_hops: self.hops.unwrap_or(DEFAULT_RELAY_HOPS),
                 preserve_client_name: self.preserve_client_name,
+                reservations_only: self.reservations_only,
+                exclusions,
                 reservations,
             },
         ))

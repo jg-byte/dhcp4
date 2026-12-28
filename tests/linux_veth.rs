@@ -627,6 +627,65 @@ fn veth_dora_carrier_flap_crash_recovery_and_sigterm_release() {
 }
 
 #[test]
+fn manual_renewal_preserves_metadata_without_installing_a_default_route() {
+    if !enter_netns_or_reexec(
+        "manual_renewal_preserves_metadata_without_installing_a_default_route",
+    ) {
+        return;
+    }
+    let tmp = TempDirGuard::new("manual-renew");
+    let state = tmp.0.join("wan.state");
+    let metadata = tmp.0.join("wan.json");
+    setup_veth_lane("veth-s", "veth-c", "10.200.1.1/24");
+    for iface in ["veth-s", "veth-c"] {
+        fs::write(format!("/proc/sys/net/ipv4/conf/{iface}/accept_local"), "1").unwrap();
+    }
+    let pool = "iface=veth-s,server=10.200.1.1,cidr=10.200.1.0/24,lease=1h,\
+                start=10.200.1.17,end=10.200.1.17,router=10.200.1.1,dns=10.200.1.1";
+    let _server = DaemonGuard::spawn(
+        "dhcp4d",
+        DHCPD_BIN,
+        &["--pool", pool],
+        tmp.0.join("server.log"),
+    );
+    let mut client = DaemonGuard::spawn(
+        "dhcp4c",
+        DHCPC_BIN,
+        &[
+            "veth-c",
+            "--state-file",
+            state.to_str().unwrap(),
+            "--lease-file",
+            metadata.to_str().unwrap(),
+            "--require-gateway",
+            "--no-default-route",
+        ],
+        tmp.0.join("client.log"),
+    );
+    wait_metadata(&metadata);
+    assert!(!has_default_route("veth-c", None));
+    // Only a fresh ACK can republish the lease this far ahead of T1.
+    fs::remove_file(&metadata).unwrap();
+    kill_process(
+        Pid::from_child(client.child.as_ref().unwrap()),
+        Signal::USR1,
+    )
+    .unwrap();
+    wait_metadata(&metadata);
+    assert_eq!(ipv4_cidr("veth-c").as_deref(), Some("10.200.1.17/24"));
+    assert!(!has_default_route("veth-c", None));
+    assert_eq!(
+        fs::read_to_string(&state)
+            .unwrap()
+            .split_whitespace()
+            .nth(3),
+        Some("-")
+    );
+    client.stop(Signal::TERM);
+    wait_deconfigured(&state);
+}
+
+#[test]
 fn unchanged_renewal_reinstalls_a_missing_default_route_and_extends_the_address() {
     if !enter_netns_or_reexec(
         "unchanged_renewal_reinstalls_a_missing_default_route_and_extends_the_address",
@@ -1343,6 +1402,10 @@ fn check_management(control: &Path) {
     );
 
     let (_, statistics) = dhcp4ctl(control, 0, &["statistics"]);
+    let (code, capacity) = dhcp4ctl(control, 0, &["statistics", "--pools"]);
+    assert_eq!(code, Some(0), "{capacity}");
+    assert_eq!(capacity["items"][0]["dynamicFree"], 1);
+    assert_eq!(capacity["items"][0]["exhaustions"], 0);
     assert!(
         statistics["probes"]["conflict"].as_u64() >= Some(1),
         "{statistics}"

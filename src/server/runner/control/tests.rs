@@ -162,6 +162,54 @@ fn pools_count_each_state_and_reservation() {
 }
 
 #[test]
+fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
+    use crate::server::{Action, AllocationStats, ProbeOutcome};
+    let (name, cfg) = parse_pool_spec(
+        "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,\
+         start=10.0.0.10,end=10.0.0.12,exclude=10.0.0.11,reserve=02:00:00:00:00:aa=10.0.0.10",
+    )
+    .unwrap();
+    let mut pool = Pool::try_new(cfg.clone()).unwrap();
+    let mut restricted = Pool::try_new(crate::server::PoolConfig {
+        reservations_only: true,
+        ..cfg
+    })
+    .unwrap();
+    let discover = packet([2, 0, 0, 0, 0, 1], MessageType::Discover);
+    assert!(restricted.step_pool(&discover, at(0)).is_none());
+    let Some(Action::Probe(first)) = pool.handle_probed(&discover, at(0)) else {
+        panic!()
+    };
+    assert!(pool.handle_probed(&discover, at(1)).is_none());
+    assert_eq!(pool.allocation_stats(), AllocationStats::default());
+    assert!(
+        pool.finish_probe(first, ProbeOutcome::Failed, at(2))
+            .is_none()
+    );
+    take(&mut pool, discover.mac, None, true, at(3));
+    let waiting = packet([2, 0, 0, 0, 0, 2], MessageType::Discover);
+    assert!(pool.step_pool(&waiting, at(4)).is_none());
+    let lanes = [
+        Lane::new(name, vec![pool]),
+        Lane::new(iface("lan1"), vec![restricted]),
+    ];
+    let query = Request::PoolStatistics { cursor: 0 };
+    let response = answer(&query, &lanes, &ctx(false), at(4));
+    let json = crate::control::to_json(&Response::decode(&response.encode()).unwrap());
+    let rows = &json["items"];
+    assert_eq!(rows[0]["dynamicFree"], 0);
+    assert_eq!(rows[0]["excluded"], 1);
+    assert_eq!(rows[0]["exhaustions"], 1);
+    assert_eq!(rows[0]["allocationFailures"], 2);
+    assert_eq!(rows[1]["reservationsOnly"], true);
+    assert_eq!(rows[1]["dynamicFree"], 0);
+    assert_eq!(rows[1]["allocationFailures"], 0);
+    let later = crate::control::to_json(&answer(&query, &lanes, &ctx(false), at(34)));
+    assert_eq!(later["items"][0]["dynamicFree"], 1);
+    assert_eq!(later["items"][0]["exhaustions"], 1);
+}
+
+#[test]
 fn pages_of_leases_cover_every_address_once() {
     let lanes = lanes();
     let mut cursor = 0;
