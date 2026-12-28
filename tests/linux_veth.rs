@@ -1402,6 +1402,10 @@ fn check_management(control: &Path) {
     );
 
     let (_, statistics) = dhcp4ctl(control, 0, &["statistics"]);
+    let (code, capacity) = dhcp4ctl(control, 0, &["statistics", "--pools"]);
+    assert_eq!(code, Some(0), "{capacity}");
+    assert_eq!(capacity["items"][0]["dynamicFree"], 1);
+    assert_eq!(capacity["items"][0]["exhaustions"], 0);
     assert!(
         statistics["probes"]["conflict"].as_u64() >= Some(1),
         "{statistics}"

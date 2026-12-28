@@ -95,6 +95,19 @@ field reports `active` for a binding and `unassigned` for any other
 managed state. An address outside the pools on a known interface returns
 an error with `leasequery` set to `unknown`.
 
+## Pool capacity
+
+With control enabled, `dhcp4ctl statistics --pools` shows one row per
+interface and server address. `dynamicFree` counts free addresses available
+to unreserved clients. `excluded` and `reservationsOnly` show the pool policy.
+The ordinary `dhcp4ctl pools` free count also includes unused reservations.
+
+The counters start at zero when the server starts. `exhaustions` counts
+searches that ran out of dynamic addresses. `allocationFailures` includes
+those searches, unavailable reservations and failed live probes. A repeated
+DISCOVER waiting for its probe and clients ignored by reservations-only
+policy do not count as failures.
+
 ## Lease inventory
 
 A monitor can read current bindings without access to the lease directory.

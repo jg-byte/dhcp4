@@ -331,7 +331,11 @@ enum CtlCommand {
     /// Version, uptime, and whether probing and saving work.
     Status,
     /// Counts since dhcp4d started.
-    Statistics,
+    Statistics {
+        /// Show dynamic capacity, exhaustions and allocation failures per pool.
+        #[arg(long)]
+        pools: bool,
+    },
     /// Bound addresses and quarantines, without client IDs or reservation owners.
     Inventory {
         /// Include client-advertised names on opted-in pools.
@@ -434,7 +438,8 @@ pub fn ctl_action(
         CtlCommand::Inventory { names: false } => Request::Inventory { cursor: 0 },
         CtlCommand::Inventory { names: true } => Request::NamedInventory { cursor: 0 },
         CtlCommand::Status => Request::Status,
-        CtlCommand::Statistics => Request::Statistics,
+        CtlCommand::Statistics { pools: false } => Request::Statistics,
+        CtlCommand::Statistics { pools: true } => Request::PoolStatistics { cursor: 0 },
         CtlCommand::Pools => Request::Pools { cursor: 0 },
         CtlCommand::Lease(l) => {
             Request::Lease(match (l.iface.zip(l.address), l.mac, l.client_id) {

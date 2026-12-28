@@ -125,34 +125,64 @@ fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
     }
 }
 
-fn pools<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response {
+fn pool_page<L, T>(
+    lanes: &[Lane<L>],
+    cursor: u32,
+    row: impl Fn(IfaceName, &crate::server::Pool<L>) -> T,
+) -> Page<T> {
     let all = lanes
         .iter()
         .flat_map(|lane| lane.pools.iter().map(move |pool| (lane.iface, pool)))
         .zip(0..)
-        .map(|((iface, pool), n)| {
-            let cfg = pool.config();
-            let mut counts = Counts::default();
-            for view in pool.addresses(now) {
-                counts.add(view.state, view.reserved_for.is_some());
-            }
-            let summary = control::Pool {
-                iface,
-                server_id: cfg.server_id.get(),
-                prefix_len: cfg.subnet_mask.get(),
-                relay: !cfg.relays.is_empty(),
-                start: cfg.pool_start.get(),
-                end: cfg.pool_end.get(),
-                counts,
-            };
-            (n, summary)
-        });
+        .map(|(pool, n)| (n, pool));
     let (items, next) = page(all, cursor);
-    Response::Pools(Page {
-        items,
+    Page {
+        items: items
+            .into_iter()
+            .map(|(iface, pool)| row(iface, pool))
+            .collect(),
         next,
         withheld: false,
-    })
+    }
+}
+
+fn pools<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response {
+    Response::Pools(pool_page(lanes, cursor, |iface, pool| {
+        let cfg = pool.config();
+        let mut counts = Counts::default();
+        for view in pool.addresses(now) {
+            counts.add(view.state, view.reserved_for.is_some());
+        }
+        control::Pool {
+            iface,
+            server_id: cfg.server_id.get(),
+            prefix_len: cfg.subnet_mask.get(),
+            relay: !cfg.relays.is_empty(),
+            start: cfg.pool_start.get(),
+            end: cfg.pool_end.get(),
+            counts,
+        }
+    }))
+}
+
+fn pool_statistics<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response {
+    Response::PoolStatistics(pool_page(lanes, cursor, |iface, pool| {
+        let cfg = pool.config();
+        let free = pool
+            .addresses(now)
+            .filter(|view| {
+                view.state == crate::server::AddressState::Free && view.reserved_for.is_none()
+            })
+            .count();
+        control::PoolStatistics {
+            iface,
+            server_id: cfg.server_id.get(),
+            reservations_only: cfg.reservations_only,
+            excluded: u16::try_from(cfg.exclusions.len()).unwrap_or(u16::MAX),
+            dynamic_free: u16::try_from(free).unwrap_or(u16::MAX),
+            allocations: pool.allocation_stats(),
+        }
+    }))
 }
 
 fn query<L>(lanes: &[Lane<L>], query: &Query, ctx: &Context, now: MonoTime) -> Response {
@@ -258,6 +288,7 @@ fn answer<L>(request: &Request, lanes: &[Lane<L>], ctx: &Context, now: MonoTime)
             })
         }
         Request::Pools { cursor } => pools(lanes, *cursor, now),
+        Request::PoolStatistics { cursor } => pool_statistics(lanes, *cursor, now),
         Request::Lease(q) => query(lanes, q, ctx, now),
         Request::Leases { filter, cursor } => leases(lanes, filter, *cursor, ctx, now),
     }

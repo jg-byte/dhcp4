@@ -407,6 +407,15 @@ pub enum ReplyTarget {
     Relay(UnicastIpv4),
 }
 
+/// Unsuccessful address allocations over the lifetime of one pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationStats {
+    /// Searches that exhausted the dynamic range, included in `failures`.
+    pub exhaustions: u64,
+    /// Eligible requests that found no address or whose live probe failed.
+    pub failures: u64,
+}
+
 /// Bounded per-interface DHCPv4 lease pool.
 ///
 /// A clone is another pool, with its own [`PoolId`]: it cannot finish the
@@ -423,6 +432,7 @@ pub struct Pool<L = LocalRateLimiter> {
     withdrawn: BTreeMap<Ipv4Addr, persistence::Claim>,
     slots: Vec<Slot>,
     next_free: usize,
+    allocations: AllocationStats,
     limiter: L,
     dirty: bool,
     /// The ID the next probe gets.
@@ -441,6 +451,7 @@ impl<L: Clone> Clone for Pool<L> {
             withdrawn: self.withdrawn.clone(),
             slots: self.slots.clone(),
             next_free: self.next_free,
+            allocations: self.allocations,
             limiter: self.limiter.clone(),
             dirty: self.dirty,
             next_probe: self.next_probe,
@@ -681,6 +692,7 @@ impl<L: RateLimiter> Pool<L> {
             withdrawn: BTreeMap::new(),
             slots,
             next_free: 0,
+            allocations: AllocationStats::default(),
             limiter,
             dirty: false,
             next_probe: ProbeId(NonZeroU64::MIN),
@@ -693,6 +705,12 @@ impl<L> Pool<L> {
     #[must_use]
     pub fn config(&self) -> &PoolConfig {
         &self.cfg
+    }
+
+    /// Allocation counters since startup. These are independent of snapshots.
+    #[must_use]
+    pub fn allocation_stats(&self) -> AllocationStats {
+        self.allocations
     }
 
     /// Every allocatable address and any outstanding claims held until expiry.

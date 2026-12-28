@@ -346,6 +346,11 @@ fn dhcp4ctl_turns_its_arguments_into_one_request() {
     let ctl =
         |args: &[&str]| dhcp4::cli::ctl(["dhcp4ctl"].iter().chain(args)).map_err(|e| e.to_string());
     let (socket, request) = ctl(&["status"]).unwrap();
+    assert_eq!(ctl(&["statistics"]).unwrap().1, Request::Statistics);
+    assert_eq!(
+        ctl(&["statistics", "--pools"]).unwrap().1,
+        Request::PoolStatistics { cursor: 0 }
+    );
     assert_eq!(
         (socket.to_str(), request),
         (Some("/run/dhcp4d/control"), Request::Status)

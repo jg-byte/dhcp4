@@ -23,8 +23,8 @@
 //! | Offset | Size | Field |
 //! | ------ | ---- | ----- |
 //! | 0      | 1    | version, [`VERSION`] |
-//! | 1      | 1    | kind: 1 status, 2 statistics, 3 pools, 4 lease, 5 leases, 6 inventory, 7 named inventory |
-//! | 4      | 4    | cursor (pools, leases, inventory), big-endian |
+//! | 1      | 1    | kind: 1 status, 2 statistics, 3 pools, 4 lease, 5 leases, 6 inventory, 7 named inventory, 8 pool statistics |
+//! | 4      | 4    | cursor (pools, leases, inventory, pool statistics), big-endian |
 //! | 8      | 1    | lease: query 1 address, 2 hardware, 3 client; leases: state set |
 //! | 9      | 1    | leases: 1 for reserved addresses only |
 //! | 10     | 16   | interface: length, then name |
@@ -37,7 +37,7 @@
 //! | Offset | Size | Field |
 //! | ------ | ---- | ----- |
 //! | 0      | 1    | version |
-//! | 1      | 1    | kind: 0x81 status, 0x82 statistics, 0x83 pools, 0x84 leases, 0xff refusal |
+//! | 1      | 1    | kind: 0x81 status, 0x82 statistics, 0x83 pools, 0x84 leases, 0x85 pool statistics, 0xff refusal |
 //! | 2      | 1    | refusal: 1 malformed, 2 version, 3 forbidden, 4 unmanaged, 5 no such interface |
 //! | 3      | 1    | flags: 1 identities withheld, 2 more pages |
 //! | 4      | 2    | count |
@@ -70,6 +70,7 @@ const CLIENT_ID_LEN: usize = 256;
 const STATUS_LEN: usize = 24;
 const STATISTICS_LEN: usize = 8 * 12;
 const POOL_LEN: usize = 44;
+const POOL_STATS_LEN: usize = 48;
 const LEASE_LEN: usize = 296;
 /// The longest response: a full page of leases.
 pub const MAX_RESPONSE_LEN: usize = HEADER_LEN + PAGE_LEN * LEASE_LEN;
@@ -85,6 +86,11 @@ pub enum Request {
     Status,
     /// Counts since the server started.
     Statistics,
+    /// Allocation counters and available capacity per pool.
+    PoolStatistics {
+        /// Where the page starts.
+        cursor: u32,
+    },
     /// Pools from `cursor`.
     Pools {
         /// Where the page starts: 0, or the previous page's `next`.
@@ -202,6 +208,8 @@ pub enum Response {
     Status(Status),
     /// Answer to [`Request::Statistics`].
     Statistics(Statistics),
+    /// Answer to [`Request::PoolStatistics`].
+    PoolStatistics(Page<PoolStatistics>),
     /// Answer to [`Request::Pools`].
     Pools(Page<Pool>),
     /// Answer to the requests that list leases.
@@ -333,6 +341,24 @@ impl Statistics {
             control_refused: f[11],
         }
     }
+}
+
+/// Per-pool capacity and allocation failures. A separate query keeps the
+/// version 1 statistics and pool records unchanged for existing readers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolStatistics {
+    /// Receiving interface.
+    pub iface: IfaceName,
+    /// Server identifier distinguishing pools on that interface.
+    pub server_id: Ipv4Addr,
+    /// Only reserved clients may acquire an address.
+    pub reservations_only: bool,
+    /// Number of addresses excluded by policy.
+    pub excluded: u16,
+    /// Free addresses available to unreserved clients right now.
+    pub dynamic_free: u16,
+    /// Allocation counters since startup.
+    pub allocations: crate::server::AllocationStats,
 }
 
 /// One pool: its configuration and how many of its addresses are in each state.
@@ -574,6 +600,7 @@ impl Request {
             Self::Leases { .. } => 5,
             Self::Inventory { .. } => 6,
             Self::NamedInventory { .. } => 7,
+            Self::PoolStatistics { .. } => 8,
         }
     }
 
@@ -586,6 +613,7 @@ impl Request {
         match self {
             Self::Status | Self::Statistics => {}
             Self::Pools { cursor }
+            | Self::PoolStatistics { cursor }
             | Self::Inventory { cursor }
             | Self::NamedInventory { cursor } => {
                 out[4..8].copy_from_slice(&cursor.to_be_bytes());
@@ -653,6 +681,9 @@ impl Request {
             7 => Self::NamedInventory {
                 cursor: get_u32(&bytes[4..8]),
             },
+            8 => Self::PoolStatistics {
+                cursor: get_u32(&bytes[4..8]),
+            },
             5 => Self::Leases {
                 filter: Filter {
                     states: States(bytes[8] & States::ALL.0),
@@ -713,6 +744,20 @@ impl Response {
                     out.extend_from_slice(&field.to_be_bytes());
                 }
                 (0x82, 1, None, false)
+            }
+            Self::PoolStatistics(page) => {
+                for row in &page.items {
+                    let mut record = [0; POOL_STATS_LEN];
+                    put_iface(&mut record[..16], Some(&row.iface));
+                    record[16..20].copy_from_slice(&row.server_id.octets());
+                    record[20] = u8::from(row.reservations_only);
+                    record[22..24].copy_from_slice(&row.excluded.to_be_bytes());
+                    record[24..26].copy_from_slice(&row.dynamic_free.to_be_bytes());
+                    record[32..40].copy_from_slice(&row.allocations.exhaustions.to_be_bytes());
+                    record[40..48].copy_from_slice(&row.allocations.failures.to_be_bytes());
+                    out.extend_from_slice(&record);
+                }
+                (0x85, page.items.len(), page.next, page.withheld)
             }
             Self::Pools(page) => {
                 for pool in &page.items {
@@ -829,11 +874,36 @@ impl Response {
                 next,
                 withheld,
             }),
+            0x85 => Self::PoolStatistics(Page {
+                items: records(POOL_STATS_LEN)?
+                    .enumerate()
+                    .map(|(i, r)| {
+                        decode_pool_statistics(r)
+                            .ok_or(DecodeError::Invalid(HEADER_LEN + i * POOL_STATS_LEN))
+                    })
+                    .collect::<Result<_, DecodeError>>()?,
+                next,
+                withheld,
+            }),
             0xff => Self::Refused(Refusal::from_code(bytes[2]).ok_or(DecodeError::Invalid(2))?),
             _ => return Err(DecodeError::Kind),
         };
         canonical(bytes, response, Self::encode)
     }
+}
+
+fn decode_pool_statistics(r: &[u8]) -> Option<PoolStatistics> {
+    Some(PoolStatistics {
+        iface: get_iface(&r[..16])?,
+        server_id: get_addr(&r[16..20]),
+        reservations_only: r[20] == 1,
+        excluded: get_u16(&r[22..24]),
+        dynamic_free: get_u16(&r[24..26]),
+        allocations: crate::server::AllocationStats {
+            exhaustions: get_u64(&r[32..40]),
+            failures: get_u64(&r[40..48]),
+        },
+    })
 }
 
 fn decode_pool(r: &[u8]) -> Option<Pool> {
@@ -990,6 +1060,9 @@ pub fn follow(
         let (Response::Pools(Page {
             next: Some(next), ..
         })
+        | Response::PoolStatistics(Page {
+            next: Some(next), ..
+        })
         | Response::Leases(Page {
             next: Some(next), ..
         })) = whole
@@ -1000,6 +1073,7 @@ pub fn follow(
             Request::Inventory { cursor }
             | Request::NamedInventory { cursor }
             | Request::Pools { cursor }
+            | Request::PoolStatistics { cursor }
             | Request::Leases { cursor, .. }
                 if next > *cursor =>
             {
@@ -1009,6 +1083,9 @@ pub fn follow(
         }
         whole = match (whole, checked(&asked)?) {
             (Response::Pools(whole), Response::Pools(page)) => Response::Pools(join(whole, page)),
+            (Response::PoolStatistics(whole), Response::PoolStatistics(page)) => {
+                Response::PoolStatistics(join(whole, page))
+            }
             (Response::Leases(whole), Response::Leases(page)) => {
                 Response::Leases(join(whole, page))
             }

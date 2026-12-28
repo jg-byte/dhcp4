@@ -206,6 +206,10 @@ impl<L> Pool<L> {
         })
     }
 
+    pub(super) fn allocation_failed(&mut self) {
+        self.allocations.failures = self.allocations.failures.saturating_add(1);
+    }
+
     pub(super) fn allocate_offer(
         &mut self,
         client: &Client,
@@ -213,22 +217,25 @@ impl<L> Pool<L> {
         now: MonoTime,
         assign: Assign,
     ) -> Option<Allocation> {
-        let mac = client.mac;
-        if let Some(ip) = self.reserved_ip_for_mac(mac) {
-            let idx = self.index_of(ip)?;
-            if self
-                .find_client(client, now)
-                .is_some_and(|other| other != idx)
-            {
-                return None;
-            }
-            return self.claim_slot(idx, client, now, assign);
-        }
-        if self.cfg.reservations_only {
+        let reserved = self.reserved_ip_for_mac(client.mac);
+        if self.cfg.reservations_only && reserved.is_none() {
             return None;
         }
-        if let Some(idx) = self.find_client(client, now) {
-            return self.claim_slot(idx, client, now, assign);
+        let held = self.find_client(client, now);
+        if let Some(idx) = held.or_else(|| reserved.and_then(|ip| self.index_of(ip))) {
+            if reserved.is_some_and(|ip| self.ip_of(idx) != ip) {
+                self.allocation_failed();
+                return None;
+            }
+            // Repeated DISCOVERs await the original probe.
+            if held.is_some() && matches!(self.slots[idx].active(now), Lease::Probing(_)) {
+                return None;
+            }
+            let result = self.claim_slot(idx, client, now, assign);
+            if result.is_none() {
+                self.allocation_failed();
+            }
+            return result;
         }
         if let Some(req_ip) = requested
             && let Some(idx) = self.index_of(req_ip)
@@ -245,6 +252,8 @@ impl<L> Pool<L> {
                 return Some(allocation);
             }
         }
+        self.allocations.exhaustions = self.allocations.exhaustions.saturating_add(1);
+        self.allocation_failed();
         None
     }
 

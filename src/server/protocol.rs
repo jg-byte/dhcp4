@@ -365,7 +365,10 @@ impl<L> Pool<L> {
                 let decision = self.step(&packet, now, Assign::AfterProbe)?;
                 Some(self.respond(decision, &packet))
             }
-            ProbeOutcome::Failed => None,
+            ProbeOutcome::Failed => {
+                self.allocation_failed();
+                None
+            }
         }
     }
 }

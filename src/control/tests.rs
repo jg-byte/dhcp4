@@ -29,6 +29,8 @@ fn requests() -> Vec<Request> {
     vec![
         Request::Status,
         Request::Statistics,
+        Request::PoolStatistics { cursor: 0 },
+        Request::PoolStatistics { cursor: u32::MAX },
         Request::Inventory { cursor: 0 },
         Request::Inventory { cursor: u32::MAX },
         Request::NamedInventory { cursor: 0 },
@@ -113,6 +115,21 @@ fn responses() -> Vec<Response> {
             saves_failed: 10,
             control_requests: 11,
             control_refused: u64::MAX,
+        }),
+        Response::PoolStatistics(Page {
+            items: vec![super::PoolStatistics {
+                iface: iface("br-lan"),
+                server_id: Ipv4Addr::new(192, 0, 2, 1),
+                reservations_only: true,
+                excluded: 17,
+                dynamic_free: 0,
+                allocations: crate::server::AllocationStats {
+                    exhaustions: 1,
+                    failures: u64::MAX,
+                },
+            }],
+            next: Some(64),
+            withheld: false,
         }),
         Response::Pools(Page {
             items: vec![Pool {
@@ -243,7 +260,7 @@ fn malformed_requests_are_named() {
     let mut bad = good;
     bad[0] = VERSION + 1;
     assert_eq!(Request::decode(&bad), Err(DecodeError::Version));
-    for kind in [0, 8, 0x81, 0xff] {
+    for kind in [0, 9, 0x81, 0xff] {
         let mut bad = good;
         bad[1] = kind;
         assert_eq!(Request::decode(&bad), Err(DecodeError::Kind));
@@ -309,7 +326,7 @@ fn malformed_responses_are_named() {
         Err(DecodeError::Length)
     );
     let mut bad = good.clone();
-    bad[1] = 0x85;
+    bad[1] = 0x86;
     assert_eq!(Response::decode(&bad), Err(DecodeError::Kind));
     let mut bad = good.clone();
     bad[2] = 6;
