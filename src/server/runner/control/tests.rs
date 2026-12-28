@@ -498,7 +498,7 @@ fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
     assert!(read(request, &mut links).hostname.is_none());
     assert!(ask(&mut links[0], &renew, Some("new-client"), at(3)).is_some());
     links[0].prune(at(603));
-    assert!(links[0].names.is_empty());
+    assert!(links[0].names.get(ip).is_none());
 }
 
 #[test]

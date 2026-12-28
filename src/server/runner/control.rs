@@ -244,8 +244,8 @@ fn answer<L>(request: &Request, lanes: &[Lane<L>], ctx: &Context, now: MonoTime)
                     let mut row = lease(lane.iface, &view, false);
                     if view.state == Bound {
                         row.mac = view.holder.map(|(mac, _)| mac);
-                        if names && let Some(label) = lane.names.get(&view.addr) {
-                            row.hostname = Some(label.name.clone());
+                        if names {
+                            row.hostname = lane.names.get(view.addr).cloned();
                         }
                     }
                     row
@@ -295,9 +295,10 @@ pub(super) fn dispatch<L>(
         Err(DecodeError::Version) => Response::Refused(Refusal::Version),
         Err(_) => Response::Refused(Refusal::Malformed),
     };
+    let (bytes, refused) = response.encode_reply();
     Reply {
-        bytes: response.encode(),
-        refused: matches!(response, Response::Refused(_)),
+        bytes,
+        refused,
         end_batch: false,
     }
 }

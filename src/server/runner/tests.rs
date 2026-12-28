@@ -299,14 +299,15 @@ fn memory_only_server_holds_a_lease_without_serializing_it() {
 
 #[test]
 fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
-    use crate::wire::{ClientId, ClientIdentity, decode_server, encode_request};
+    use crate::wire::{ClientId, ClientIdentity, Hostname, decode_server, encode_request};
 
     let mut lane = lane("lan", 1);
     let mut memory = MemoryStore::default();
-    let ip = lane.pools[0].config().pool_start;
+    let reserved = lane.pools[0].config().pool_start;
+    let ip = reserved.get();
     let mac = client_mac(1);
     lane.pools[0]
-        .replace_reservations(vec![(mac, ip)], secs(0))
+        .replace_reservations(vec![(mac, reserved)], secs(0))
         .unwrap();
     let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
     let label = Hostname::parse("office-printer").unwrap();
@@ -315,7 +316,7 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
         client_id: Some(&id),
         ..ClientIdentity::default()
     };
-    let (raw, n) = encode_request(7, mac, 0, ip.get(), None, None, &identity, &[]);
+    let (raw, n) = encode_request(7, mac, 0, ip, None, None, &identity, &[]);
     let (mut request, name) = decode_server(&raw[..n]).unwrap();
     assert_eq!(name, Some(label.as_str()));
     let ask = |lane: &mut Lane, pkt: &Packet, name, t, store: &mut MemoryStore| {
@@ -333,30 +334,37 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
         panic!("expected ACK");
     };
     assert_eq!(decode_server(&ack[..n]).unwrap().1, None);
-    assert!(lane.names.is_empty());
+    assert!(lane.names.get(ip).is_none());
 
     lane.pools[0].cfg.preserve_client_name = true;
     memory.fail = true;
     assert!(ask(&mut lane, &request, name, 2, &mut memory).is_none());
-    assert!(lane.names.is_empty());
+    assert!(lane.names.get(ip).is_none());
     memory.fail = false;
     assert!(ask(&mut lane, &request, name, 8, &mut memory).is_some());
-    assert_eq!(lane.names[&ip.get()].name, label);
+    assert_eq!(lane.names.get(ip), Some(&label));
     assert!(!memory.tables[&lane.iface].0.contains(label.as_str()));
     assert!(!format!("{label:?} {request:?}").contains(label.as_str()));
     for (t, name) in [(9, None), (10, Some("not a hostname"))] {
         assert!(ask(&mut lane, &request, name, t, &mut memory).is_some());
-        assert_eq!(lane.names[&ip.get()].name, label);
+        assert_eq!(lane.names.get(ip), Some(&label));
     }
 
+    // Forget the previous holder immediately. Only publish a new name
+    // after the server can save the binding and acknowledge it.
     request.client_id = None;
-    assert!(ask(&mut lane, &request, None, 11, &mut memory).is_some());
-    assert!(lane.names.is_empty());
-    assert!(ask(&mut lane, &request, name, 12, &mut memory).is_some());
+    memory.fail = true;
+    assert!(ask(&mut lane, &request, Some("new-client"), 11, &mut memory).is_none());
+    assert!(lane.names.get(ip).is_none());
+    memory.fail = false;
+    assert!(ask(&mut lane, &request, None, 17, &mut memory).is_some());
+    assert!(lane.names.get(ip).is_none());
+    assert!(ask(&mut lane, &request, name, 18, &mut memory).is_some());
+    assert_eq!(lane.names.get(ip), Some(&label));
     request.msg_type = MessageType::Release;
     request.server_id = Some(lane.pools[0].config().server_id.get());
-    ask(&mut lane, &request, None, 13, &mut memory);
-    assert!(lane.names.is_empty());
+    ask(&mut lane, &request, None, 19, &mut memory);
+    assert!(lane.names.get(ip).is_none());
 }
 
 #[test]

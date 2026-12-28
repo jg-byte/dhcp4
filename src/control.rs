@@ -53,7 +53,7 @@ use zerocopy::{
 
 use crate::netlink::IfaceName;
 use crate::server::AddressState;
-use crate::wire::{ClientId, Hostname};
+use crate::wire::{ClientId, Hostname, UnicastMac};
 
 /// Where `dhcp4d` listens for `dhcp4ctl` when it makes the listener itself.
 pub(crate) const DEFAULT_SOCKET: &str = "/run/dhcp4d/control";
@@ -414,13 +414,31 @@ pub struct Lease {
     pub mac: Option<[u8; 6]>,
     /// The holder's client identifier, if it sent one and the peer may see it.
     pub client_id: Option<ClientId>,
-    /// A retained Option 12 label, only for named inventory.
+    /// A retained Option 12 label, only for named inventory. Shares the wire
+    /// field with `client_id`, so a lease can carry at most one of them.
     pub hostname: Option<Hostname>,
     /// Until the state lapses, in whole seconds rounded up; zero if never.
     pub remaining: Duration,
 }
 
 impl Lease {
+    fn valid_for_inventory(&self, names: bool) -> bool {
+        if self.client_id.is_some() || self.reserved_for.is_some() {
+            return false;
+        }
+        match self.state {
+            AddressState::Bound => {
+                self.hostname.is_none() || names && self.mac.and_then(UnicastMac::new).is_some()
+            }
+            AddressState::Quarantined => self.mac.is_none() && self.hostname.is_none(),
+            _ => false,
+        }
+    }
+
+    fn valid_hostname(&self, withheld: bool) -> bool {
+        self.hostname.is_none() || withheld && self.valid_for_inventory(true)
+    }
+
     /// The same lease without hardware addresses, client identifiers or names.
     #[must_use]
     pub fn withheld(self) -> Self {
@@ -437,7 +455,7 @@ impl Lease {
 /// Why a request was not answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    /// Not a request this protocol defines.
+    /// The request or a lease in its response violates the protocol.
     #[error("malformed request")]
     Malformed,
     /// A protocol version this server does not speak.
@@ -650,9 +668,22 @@ impl Request {
 }
 
 impl Response {
-    /// The response as sent on the socket.
+    /// The response as sent on the socket. A hostname on an ineligible lease
+    /// (including one with a client ID) refuses the whole page as [`Refusal::Malformed`].
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_reply().0
+    }
+
+    // Count refusals from the encoded reply, including rejected lease pages.
+    pub(crate) fn encode_reply(&self) -> (Vec<u8>, bool) {
+        fn refused(mut out: Vec<u8>, reason: Refusal) -> (Vec<u8>, bool) {
+            out.truncate(HEADER_LEN);
+            out[1] = 0xff;
+            out[2] = reason.code();
+            (out, true)
+        }
+
         let mut out = vec![0; HEADER_LEN];
         out[0] = VERSION;
         let (kind, count, next, withheld) = match self {
@@ -701,20 +732,20 @@ impl Response {
             }
             Self::Leases(page) => {
                 for lease in &page.items {
-                    out.extend_from_slice(LeaseRecord::from(lease).as_bytes());
+                    let Some(record) = LeaseRecord::encode(lease, page.withheld) else {
+                        return refused(out, Refusal::Malformed);
+                    };
+                    out.extend_from_slice(record.as_bytes());
                 }
                 (0x84, page.items.len(), page.next, page.withheld)
             }
-            Self::Refused(refusal) => {
-                out[2] = refusal.code();
-                (0xff, 0, None, false)
-            }
+            Self::Refused(reason) => return refused(out, *reason),
         };
         out[1] = kind;
         out[3] = u8::from(withheld) | u8::from(next.is_some()) << 1;
         out[4..6].copy_from_slice(&u16::try_from(count).unwrap_or(u16::MAX).to_be_bytes());
         out[8..12].copy_from_slice(&next.unwrap_or(0).to_be_bytes());
-        out
+        (out, false)
     }
 
     /// # Errors
@@ -846,8 +877,8 @@ struct LeaseRecord {
     value: [u8; 255],
 }
 
-impl From<&Lease> for LeaseRecord {
-    fn from(lease: &Lease) -> Self {
+impl LeaseRecord {
+    fn encode(lease: &Lease, withheld: bool) -> Option<Self> {
         let mut record = Self {
             iface: [0; IFACE_LEN],
             addr: lease.addr.octets(),
@@ -867,17 +898,18 @@ impl From<&Lease> for LeaseRecord {
         };
         put_iface(&mut record.iface, Some(&lease.iface));
         let (length, bytes) = match (&lease.hostname, &lease.client_id) {
-            (Some(name), None) => (&mut record.name_len, name.as_bytes()),
+            (None, None) => return Some(record),
             (None, Some(id)) => (&mut record.id_len, id.as_bytes()),
-            _ => return record,
+            (Some(name), None) if lease.valid_hostname(withheld) => {
+                (&mut record.name_len, name.as_bytes())
+            }
+            (Some(_), _) => return None,
         };
-        *length = u8::try_from(bytes.len()).unwrap_or(0);
+        *length = u8::try_from(bytes.len()).ok()?;
         record.value[..bytes.len()].copy_from_slice(bytes);
-        record
+        Some(record)
     }
-}
 
-impl LeaseRecord {
     fn decode(&self, withheld: bool) -> Option<Lease> {
         let state = state_from(self.state)?;
         let reserved_for = (self.flags & 2 != 0).then_some(self.reserved_for);
@@ -888,14 +920,13 @@ impl LeaseRecord {
                 None,
                 Some(ClientId::from_bytes(&self.value[..usize::from(n)])?),
             ),
-            (n, 0) if withheld && state == AddressState::Bound && reserved_for.is_none() => {
-                crate::wire::UnicastMac::new(mac?)?;
+            (n, 0) => {
                 let text = std::str::from_utf8(&self.value[..usize::from(n)]).ok()?;
                 (Some(Hostname::parse(text)?), None)
             }
             _ => return None,
         };
-        Some(Lease {
+        let lease = Lease {
             iface: get_iface(&self.iface)?,
             addr: self.addr.into(),
             state,
@@ -905,7 +936,8 @@ impl LeaseRecord {
             client_id,
             hostname,
             remaining: Duration::from_secs(u64::from(self.seconds.get())),
-        })
+        };
+        lease.valid_hostname(withheld).then_some(lease)
     }
 }
 
@@ -918,20 +950,7 @@ fn checked_reply(request: &Request, response: Response) -> io::Result<Response> 
         (_, Response::Refused(_)) => true,
         (Request::Inventory { .. } | Request::NamedInventory { .. }, Response::Leases(page)) => {
             let names = matches!(request, Request::NamedInventory { .. });
-            page.withheld
-                && page.items.iter().all(|row| {
-                    row.client_id.is_none()
-                        && row.reserved_for.is_none()
-                        && match row.state {
-                            AddressState::Bound => {
-                                row.hostname.is_none() || names && row.mac.is_some()
-                            }
-                            AddressState::Quarantined => {
-                                row.mac.is_none() && row.hostname.is_none()
-                            }
-                            _ => false,
-                        }
-                })
+            page.withheld && page.items.iter().all(|row| row.valid_for_inventory(names))
         }
         (Request::Inventory { .. } | Request::NamedInventory { .. }, _) => false,
         (_, Response::Leases(page)) => page.items.iter().all(|row| row.hostname.is_none()),

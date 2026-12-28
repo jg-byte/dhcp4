@@ -470,6 +470,38 @@ fn inventory_checks_each_page_before_joining() {
 }
 
 #[test]
+fn invalid_named_lease_refuses_the_whole_page() {
+    let mut mixed = named_lease();
+    mixed.client_id = Some(client_id(2));
+    let mut no_mac = named_lease();
+    no_mac.mac = None;
+    let mut multicast = named_lease();
+    multicast.mac = Some([1; 6]);
+    let mut owner = named_lease();
+    owner.reserved_for = owner.mac;
+    let mut quarantined = named_lease();
+    quarantined.state = AddressState::Quarantined;
+    for (row, withheld) in [
+        (mixed, true),
+        (no_mac, true),
+        (multicast, true),
+        (owner, true),
+        (quarantined, true),
+        (named_lease(), false),
+    ] {
+        let page = Response::Leases(Page {
+            items: vec![lease(AddressState::Bound).withheld(), row],
+            next: Some(2),
+            withheld,
+        });
+        let (bytes, refused) = page.encode_reply();
+        assert!(refused);
+        assert_eq!(bytes, Response::Refused(Refusal::Malformed).encode());
+        assert_eq!(page.encode(), bytes);
+    }
+}
+
+#[test]
 fn named_inventory_refuses_ambiguous_or_invalid_records() {
     let valid = Response::Leases(Page {
         items: vec![named_lease()],
