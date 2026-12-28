@@ -30,7 +30,7 @@ use crate::netlink::linux::{ArpSocket, LinkMonitor, NetlinkSocket, UDP_RX_BUF_LE
 use crate::netlink::{IfIndex, IfaceName, LinkQuery};
 use crate::privileges::{check_writable, parent};
 use crate::server::activation::{self, Inherited};
-use crate::sys::{Shutdown, boot_time, random_u32};
+use crate::sys::{Renewals, Shutdown, boot_time, random_u32};
 use crate::wire::{
     ClientIdentity, ResolverOptions, UnicastMac, decode_client, encode_decline, encode_discover,
     encode_release, encode_request, wan_prl,
@@ -94,12 +94,15 @@ struct ClientRunner<'a> {
     id: ClientIdentity<'a>,
     prl: &'static [u8],
     accept_overload: bool,
+    no_default_route: bool,
     baseline_mtu: Option<Mtu>,
     lease_file: Option<DirFile>,
     resolver: Resolver,
     network: Network,
     watch: LinkWatch,
     shutdown: Shutdown,
+    renewals: Renewals,
+    last_renewal: Option<Instant>,
     sockets: Sockets,
     phase: Phase,
     exchange: Exchange,
@@ -186,7 +189,9 @@ impl ClientRunner<'_> {
                 if let Err(e) = self.sockets.send_udp(&raw[..len], dst) {
                     eprintln!("dhcp4c: send_to({dst}): {e}");
                 }
-                self.exchange.record_renewal(Instant::now(), remaining_secs);
+                let now = Instant::now();
+                self.last_renewal = Some(now);
+                self.exchange.record_renewal(now, remaining_secs);
                 return Ok(());
             }
         };
@@ -199,7 +204,7 @@ impl ClientRunner<'_> {
     }
 
     /// Only a new acquisition or the first renewal needs a fresh XID.
-    fn drive_timers(&mut self) -> io::Result<()> {
+    fn drive_timers(&mut self, manual: bool) -> io::Result<()> {
         let elapsed = self.phase.lease_elapsed(boot_time()?);
         let state = self.phase.state();
         let fresh_xid = match state {
@@ -209,11 +214,12 @@ impl ClientRunner<'_> {
             }
             State::Leased(leased)
                 if matches!(leased.phase, LeasePhase::Bound)
-                    && elapsed >= u64::from(leased.lease.timers.t1_secs())
+                    && (manual || elapsed >= u64::from(leased.lease.timers.t1_secs()))
                     && elapsed < u64::from(leased.lease.timers.lease_secs()) =>
             {
                 self.sockets.drain_udp();
-                random_u32()?
+                let xid = random_u32()?;
+                return self.step(state.on_renew(elapsed, xid), ResolverOptions::default());
             }
             _ => 0,
         };
@@ -344,9 +350,14 @@ impl ClientRunner<'_> {
 
     fn apply_lease(&mut self, lease: Lease, resolver: ResolverOptions<'_>) -> io::Result<()> {
         let previous = self.phase.applied();
-        let Some(next) = self.exchange.assignment(lease, self.baseline_mtu)? else {
+        let Some(mut next) = self.exchange.assignment(lease, self.baseline_mtu)? else {
             return Ok(());
         };
+        // Keep the DHCP gateway for validation and publication. The recovery
+        // record and both network backends see only what gets installed.
+        if self.no_default_route {
+            next.gateway = None;
+        }
         let new_ip = previous.is_none_or(|p| p.ip != next.ip);
         if new_ip && !self.check_acd(lease)? {
             return Ok(());
@@ -357,6 +368,10 @@ impl ClientRunner<'_> {
         let now = boot_time()?;
         if !live(now) || next.expires_at.lifetime(now).is_none() {
             return self.clear_active();
+        }
+        if previous.is_none() {
+            // Ignore signals received while acquiring or probing this address.
+            self.renewals.take()?;
         }
         let committed = self
             .network
@@ -404,6 +419,7 @@ impl ClientRunner<'_> {
     fn control_fds(&self) -> ControlFds<'_> {
         ControlFds {
             shutdown: self.shutdown.as_fd(),
+            renew: self.renewals.as_fd(),
             link: self.watch.fd(),
             helper: self.network.helper_fd(),
         }
@@ -414,7 +430,13 @@ impl ClientRunner<'_> {
         dhcp: &mut ReceiveBudget,
         arp: &mut ReceiveBudget,
     ) -> io::Result<Ready> {
-        self.drive_timers()?;
+        // Even with immediate ACKs, a signal burst cannot start more than
+        // one exchange per five seconds. Normal timers always take priority.
+        let manual = self.renewals.take()?
+            && self
+                .last_renewal
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5));
+        self.drive_timers(manual)?;
         if self.shutdown.requested() {
             return Ok(Ready::default());
         }
@@ -456,6 +478,7 @@ impl ClientRunner<'_> {
             }
             let retry = self.backoff.remaining(now);
             let ready = if !self.watch.up() || retry.is_some() {
+                self.renewals.take()?;
                 let timeout = self.watch.until_reopen(now).into_iter().chain(retry).min();
                 self.control_fds().wait(timeout, None, None)?
             } else {
@@ -491,7 +514,8 @@ impl ClientRunner<'_> {
 }
 
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
-/// Other threads, if present, must already block both signals.
+/// SIGUSR1 requests early renewal. Other threads, if present, must already
+/// block all three signals.
 pub fn run_with(args: &ClientOptions) -> Result<(), Box<dyn Error>> {
     args.validate()?;
     // First, before anything else opens a descriptor that could land on fd 3.
@@ -534,6 +558,7 @@ const RUN_DIR_MODE: u32 = 0o755;
 
 fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
     let shutdown = Shutdown::new()?;
+    let renewals = Renewals::new()?;
     // Open each file's directory once; later access goes through it.
     let open = |path: &Path| {
         DirFile::open(path).map_err(|e| format!("opening the directory of {}: {e}", path.display()))
@@ -610,12 +635,15 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
         },
         prl: wan_prl(args.accept_mtu, args.lease_file.is_some()),
         accept_overload: args.accept_overload,
+        no_default_route: args.no_default_route,
         baseline_mtu,
         lease_file,
         resolver: Resolver::default(),
         network,
         watch: LinkWatch::new(args.iface, ifindex, netlink, link_mon),
         shutdown,
+        renewals,
+        last_renewal: None,
         sockets,
         phase: Phase::start(previous),
         exchange: Exchange::new(Instant::now()),

@@ -393,8 +393,10 @@ impl Outcome {
 pub struct Policy {
     /// Allow DHCP-driven WAN MTU changes only when enabled locally.
     pub accept_mtu: bool,
-    /// Refuse to install an address without a default gateway.
+    /// Refuse to install an address without a default gateway when routes are enabled.
     pub require_gateway: bool,
+    /// Forbid installing a default route, including on renewal.
+    pub no_default_route: bool,
     /// The route metric every installed route gets.
     pub metric: NonZeroU32,
     /// The only hardware address it sets, if any.
@@ -432,7 +434,12 @@ impl Policy {
     pub fn check(&self, request: &Request) -> Result<(), Refusal> {
         match *request {
             Request::SetMac(mac) if self.mac != Some(mac) => Err(Refusal::Mac),
-            Request::Apply(Ipv4Assignment { gateway: None, .. }) if self.require_gateway => {
+            Request::Apply(Ipv4Assignment {
+                gateway: Some(_), ..
+            }) if self.no_default_route => Err(Refusal::Denied),
+            Request::Apply(Ipv4Assignment { gateway: None, .. })
+                if self.require_gateway && !self.no_default_route =>
+            {
                 Err(Refusal::Denied)
             }
             Request::Apply(Ipv4Assignment {

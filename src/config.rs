@@ -191,6 +191,9 @@ pub struct ClientOptions {
     /// Require a default gateway in the effective lease.
     #[serde(default)]
     pub require_gateway: bool,
+    /// Keep the advertised gateway in lease metadata without installing a default route.
+    #[serde(default)]
+    pub no_default_route: bool,
     /// Networks a lease must not overlap.
     #[serde(default)]
     pub deny_cidrs: Vec<Ipv4Cidr>,
@@ -240,6 +243,7 @@ impl ClientOptions {
             acd: false,
             accept_mtu: false,
             require_gateway: false,
+            no_default_route: false,
             deny_cidrs: Vec::new(),
             route_metric: DEFAULT_ROUTE_METRIC,
             state_file: None,

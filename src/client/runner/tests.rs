@@ -36,6 +36,7 @@ fn parses_client_args_and_rejects_invalid_inputs() {
         "--acd",
         "--accept-mtu",
         "--require-gateway",
+        "--no-default-route",
         "--deny-cidr",
         "192.168.100.0/24",
     ])
@@ -52,6 +53,13 @@ fn parses_client_args_and_rejects_invalid_inputs() {
     assert!(args.acd);
     assert!(args.accept_mtu);
     assert!(args.require_gateway);
+    assert!(args.no_default_route);
+    assert!(!parse(["eth0"]).unwrap().no_default_route);
+    assert!(
+        crate::config::ClientOptions::from_json(br#"{"iface":"eth0","noDefaultRoute":true}"#)
+            .unwrap()
+            .no_default_route
+    );
     assert!(!parse(["eth0"]).unwrap().require_gateway);
     assert_eq!(args.deny_cidrs.len(), 1);
 

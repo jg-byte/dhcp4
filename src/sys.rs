@@ -635,48 +635,11 @@ pub(crate) fn recv_packet(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usi
 /// Level-triggered cancellation for the single-threaded foreground runners.
 /// Keep the signal pending until shutdown is complete, so every poll observes
 /// cancellation. The saved mask must be restored on the thread that set it.
-pub(crate) struct Shutdown {
-    fd: OwnedFd,
-    previous: libc::sigset_t,
-    thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-impl AsFd for Shutdown {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
-    }
-}
+pub(crate) struct Shutdown(SignalFd);
 
 impl Shutdown {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: initialized Linux signal sets, used only on this thread.
-        // Block before creating the fd so signals during setup stay pending.
-        unsafe {
-            let mut set = std::mem::zeroed();
-            let mut previous = std::mem::zeroed();
-            if libc::sigemptyset(&raw mut set) != 0
-                || libc::sigaddset(&raw mut set, libc::SIGTERM) != 0
-                || libc::sigaddset(&raw mut set, libc::SIGINT) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, &raw mut previous);
-            if rc != 0 {
-                return Err(io::Error::from_raw_os_error(rc));
-            }
-            let fd = libc::signalfd(-1, &raw const set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
-            if fd < 0 {
-                let error = io::Error::last_os_error();
-                libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
-                return Err(error);
-            }
-            // signalfd(-1, ...) returned a fresh descriptor owned by this guard.
-            Ok(Self {
-                fd: OwnedFd::from_raw_fd(fd),
-                previous,
-                thread: std::marker::PhantomData,
-            })
-        }
+        SignalFd::watch(&[libc::SIGTERM, libc::SIGINT]).map(Self)
     }
 
     pub(crate) fn requested(&self) -> bool {
@@ -692,16 +655,99 @@ impl Shutdown {
     }
 }
 
-impl Drop for Shutdown {
-    fn drop(&mut self) {
-        // Drain both coalesced stop signals before restoring the caller's mask.
+/// The client consumes SIGUSR1 separately so it cannot cancel an ARP probe
+/// or hide a pending shutdown.
+pub(crate) struct Renewals(SignalFd);
+
+impl Renewals {
+    pub(crate) fn new() -> io::Result<Self> {
+        SignalFd::watch(&[libc::SIGUSR1]).map(Self)
+    }
+
+    pub(crate) fn take(&self) -> io::Result<bool> {
+        self.0.drain()
+    }
+}
+
+struct SignalFd {
+    fd: OwnedFd,
+    unblock: libc::sigset_t,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl AsFd for Shutdown {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.fd.as_fd()
+    }
+}
+
+impl AsFd for Renewals {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.fd.as_fd()
+    }
+}
+
+impl SignalFd {
+    fn watch(signals: &[libc::c_int]) -> io::Result<Self> {
+        // SAFETY: initialized Linux signal sets, used only on this thread.
+        // Block before creating the fd so signals during setup stay pending.
+        unsafe {
+            let mut set = std::mem::zeroed();
+            let mut previous = std::mem::zeroed();
+            if libc::sigemptyset(&raw mut set) != 0
+                || signals
+                    .iter()
+                    .any(|&signal| libc::sigaddset(&raw mut set, signal) != 0)
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, &raw mut previous);
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc));
+            }
+            let fd = libc::signalfd(-1, &raw const set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
+            if fd < 0 {
+                let error = io::Error::last_os_error();
+                libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
+                return Err(error);
+            }
+            // The client has two disjoint masks. Restore only the bits we
+            // changed, regardless of which guard drops first.
+            for &signal in signals {
+                if libc::sigismember(&raw const previous, signal) == 1 {
+                    libc::sigdelset(&raw mut set, signal);
+                }
+            }
+            Ok(Self {
+                fd: OwnedFd::from_raw_fd(fd),
+                unblock: set,
+                thread: std::marker::PhantomData,
+            })
+        }
+    }
+
+    fn drain(&self) -> io::Result<bool> {
+        // At most two different, coalesced standard signals per descriptor.
         let mut records = [0; 2 * size_of::<libc::signalfd_siginfo>()];
-        while let Err(rustix::io::Errno::INTR) = rustix::io::read(&self.fd, &mut records) {}
+        loop {
+            match rustix::io::read(&self.fd, &mut records) {
+                Err(Errno::INTR) => {}
+                Err(Errno::AGAIN) => return Ok(false),
+                Ok(n) => return Ok(n != 0),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Drop for SignalFd {
+    fn drop(&mut self) {
+        let _ = self.drain();
         // SAFETY: the mask was saved on this thread and remains valid.
         unsafe {
             libc::pthread_sigmask(
-                libc::SIG_SETMASK,
-                &raw const self.previous,
+                libc::SIG_UNBLOCK,
+                &raw const self.unblock,
                 std::ptr::null_mut(),
             );
         }

@@ -16,6 +16,7 @@ Only `iface` is required. The settings also have command-line flags, such as
 | `denyCidrs` | `[]` | Refuses a lease that conflicts with any of these networks. List your LAN networks so that an address from the ISP cannot clash with them. |
 | `acd` | `false` | Asks the network whether another host already uses the address before taking it, and keeps watching while the lease lasts. Adds four to seven seconds to startup. |
 | `routeMetric` | `1024` | Priority of the default route. Linux prefers the route with the lowest metric. |
+| `noDefaultRoute` | `false` | Skips installing the DHCP default route. The advertised gateway still appears in `leaseFile` and is checked against `requireGateway` and `denyCidrs`. The command-line flag is `--no-default-route`. |
 | `acceptMtu` | `false` | Applies the packet size (MTU) the server suggests, if it is between 1280 and 1500. |
 | `stateFile` | none | Saves the lease so a restarted client can recover it. Valid until the next reboot, so keep it under `/run`. |
 | `leaseFile` | none | Writes the current lease as JSON, including DNS servers and domain, for other programs to read. |
@@ -28,6 +29,13 @@ Only `iface` is required. The settings also have command-line flags, such as
 
 Started as root, `dhcp4c` creates the directories for `stateFile` and `leaseFile`
 for its account if they are missing. Otherwise they must already exist.
+
+To renew early, send `SIGUSR1` to the running client, for example
+`kill -USR1 "$client_pid"`. The client keeps the address while it asks the
+server for a new lease. Without an answer, the usual retries, rebinding and
+expiry still apply. Signals during acquisition, renewal or rebinding and
+within five seconds of a renewal request are ignored. If you manage routes
+yourself, keep the server reachable for unicast renewal and release.
 
 ## Server (`dhcp4d`)
 

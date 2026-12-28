@@ -188,6 +188,9 @@ struct ClientInline {
     /// Require a default gateway in the effective lease.
     #[arg(long)]
     require_gateway: bool,
+    /// Keep the advertised gateway in the lease file and skip the default route.
+    #[arg(long)]
+    no_default_route: bool,
     /// Reject leases conflicting with this IPv4 network. May be repeated.
     #[arg(long = "deny-cidr", value_name = "CIDR")]
     deny_cidrs: Vec<Ipv4Cidr>,
@@ -239,6 +242,7 @@ impl ClientSettings {
                 acd: inline.acd,
                 accept_mtu: inline.accept_mtu,
                 require_gateway: inline.require_gateway,
+                no_default_route: inline.no_default_route,
                 deny_cidrs: inline.deny_cidrs,
                 route_metric: inline.route_metric,
                 state_file: inline.state_file,

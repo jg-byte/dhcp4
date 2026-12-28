@@ -231,7 +231,10 @@ the user IDs to two separate non-root service accounts.
   `CAP_NET_ADMIN` and sends all changes, including release, through the helper.
 - The helper enforces the configured interface, route metric, MAC and denied
   networks. `requireGateway` requires a router in the initial lease and on
-  reboot. Renewals can retain the previous gateway. `acceptMtu` permits MTU
+  reboot. Renewals can retain the previous gateway. With `noDefaultRoute`,
+  the client checks the gateway and omits it from network changes. The
+  helper rejects attempts to install a route but can still remove a route
+  recorded under earlier settings. `acceptMtu` permits MTU
   changes only within 1280–1500, including rollback. The client skips
   overrides when the original MTU falls outside this range.
 - Restart the helper after interface removal, rename or loss of link events.

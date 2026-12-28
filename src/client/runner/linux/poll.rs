@@ -53,6 +53,7 @@ impl ReceiveBudget {
 
 pub(super) struct ControlFds<'fd> {
     pub(super) shutdown: BorrowedFd<'fd>,
+    pub(super) renew: BorrowedFd<'fd>,
     pub(super) link: Option<BorrowedFd<'fd>>,
     pub(super) helper: Option<BorrowedFd<'fd>>,
 }
@@ -73,11 +74,12 @@ impl ControlFds<'_> {
     ) -> io::Result<Ready> {
         let Self {
             shutdown,
+            renew,
             link,
             helper,
         } = *self;
         // Use a disabled slot for absent descriptors to keep poll stack-only.
-        let mut fds = [Some(shutdown), link, helper, packet, arp].map(|fd| match fd {
+        let mut fds = [Some(shutdown), Some(renew), link, helper, packet, arp].map(|fd| match fd {
             Some(fd) => PollFd::from_borrowed_fd(fd, PollFlags::IN),
             None => PollFd::from_borrowed_fd(shutdown, PollFlags::empty()),
         });
@@ -90,7 +92,8 @@ impl ControlFds<'_> {
             Ok(_) => {}
             Err(e) => return Err(io::Error::from(e)),
         }
-        let [stop, link_ready, helper_ready, dhcp_ready, arp_ready] =
+        // A renewal wakes the timer loop without preempting link or ARP events.
+        let [stop, _, link_ready, helper_ready, dhcp_ready, arp_ready] =
             fds.map(|fd| !fd.revents().is_empty());
         if helper.is_some() && helper_ready {
             return Err(io::Error::other("lost dhcp4net connection"));
@@ -146,6 +149,7 @@ mod tests {
         let (helper, peer) = UnixStream::pair().unwrap();
         let control = ControlFds {
             shutdown: stop.as_fd(),
+            renew: stop.as_fd(),
             link: None,
             helper: Some(helper.as_fd()),
         };
