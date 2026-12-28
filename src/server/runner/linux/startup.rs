@@ -7,7 +7,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Helper, Lane, Management, Server};
+use super::super::engine::group;
+use super::{Helper, Management, Runner, Server};
 use rustix::thread::CapabilitySet;
 
 use crate::cli::Identity;
@@ -33,7 +34,7 @@ impl crate::server::BootClock for SystemBootClock {
 fn boot_id() -> String {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_or_else(
         |e| {
-            eprintln!("dhcp4d: cannot age snapshots across restarts: {e}");
+            eprintln!("dhcp4d: cannot age saved leases across restarts: {e}");
             String::new()
         },
         |id| id.trim().to_owned(),
@@ -43,7 +44,6 @@ fn boot_id() -> String {
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// Other threads, if present, must already block both signals.
 ///
-/// Leases are saved to files in the configured lease directory, if any.
 /// With socket activation (`LISTEN_FDS`), every configured interface's
 /// socket is inherited and checked instead of bound, so no capabilities
 /// are needed. Otherwise the calling thread gives up every capability for
@@ -51,7 +51,7 @@ fn boot_id() -> String {
 pub fn run_with<L: RateLimiter>(args: ServerOptions<L>) -> Result<(), Box<dyn Error>> {
     // First, before anything else opens a descriptor that could land on fd 3.
     let inherited = activation::inherited()?;
-    serve(args, inherited, Vec::new())
+    run_lanes(args, inherited, Vec::new(), None)
 }
 
 /// [`run_with`], first making the listeners `dhcp4d` needs, unless a launcher
@@ -77,7 +77,7 @@ pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Err
         }
     }
     if let Some(account) = account {
-        if let Some(dir) = &args.lease_dir {
+        if let Some(dir) = args.lease_dir() {
             account
                 .create_dir(dir, LEASE_DIR_MODE)
                 .map_err(|e| format!("creating {}: {e}", dir.display()))?;
@@ -90,35 +90,20 @@ pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Err
         account
             .switch(kept)
             .map_err(|e| format!("switching to the service account: {e}"))?;
-        if let Some(dir) = &args.lease_dir {
+        if let Some(dir) = args.lease_dir() {
             check_writable(dir).map_err(|e| format!("writing to {}: {e}", dir.display()))?;
         }
     }
-    serve(args, inherited, listeners)
+    run_lanes(args, inherited, listeners, None)
 }
 
 /// Leases name the network's devices: only the server may read them.
 const LEASE_DIR_MODE: u32 = 0o700;
 
-fn serve<L: RateLimiter>(
-    mut args: ServerOptions<L>,
-    inherited: Option<Vec<Inherited>>,
-    listeners: Vec<Inherited>,
-) -> Result<(), Box<dyn Error>> {
-    let mut store = args
-        .lease_dir
-        .take()
-        .map(|dir| FileLeaseStore::open(&dir, boot_id(), SystemBootClock))
-        .transpose()
-        .map_err(|e| format!("lease directory {e}"))?;
-    run_lanes(args, inherited, listeners, store.as_mut())
-}
-
-/// [`run_with`], saving leases to `store` instead of to files in the
-/// configured lease directory.
-pub fn run_with_lease_store<L: RateLimiter, S: LeaseStore + ?Sized>(
+/// [`run_with`], using the supplied store for all persistence.
+pub fn run_with_lease_store<L: RateLimiter>(
     args: ServerOptions<L>,
-    store: &mut S,
+    store: &mut dyn LeaseStore,
 ) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     run_lanes(args, inherited, Vec::new(), Some(store))
@@ -126,25 +111,18 @@ pub fn run_with_lease_store<L: RateLimiter, S: LeaseStore + ?Sized>(
 
 /// `listeners` are the Unix sockets this process made itself, if it inherited
 /// no sockets.
-fn run_lanes<L: RateLimiter, S: LeaseStore + ?Sized>(
+fn run_lanes<L: RateLimiter>(
     options: ServerOptions<L>,
     inherited: Option<Vec<Inherited>>,
     listeners: Vec<Inherited>,
-    mut store: Option<&mut S>,
+    store: Option<&mut dyn LeaseStore>,
 ) -> Result<(), Box<dyn Error>> {
     let features = options.features();
     let pools = options.pools;
     let activated = inherited.is_some();
     let mut provided = inherited.unwrap_or(listeners);
     let shutdown = Shutdown::new()?;
-    let mut lanes: Vec<Lane<L>> = Vec::with_capacity(pools.len());
-    for (iface, pool) in pools {
-        if let Some(lane) = lanes.iter_mut().find(|l| l.iface == iface) {
-            lane.pools.push(pool);
-        } else {
-            lanes.push(Lane::new(iface, vec![pool]));
-        }
-    }
+    let lanes = group(pools);
     for (role, _) in &provided {
         match role {
             SocketRole::Dhcp(iface) if lanes.iter().any(|lane| lane.iface == *iface) => {}
@@ -216,13 +194,17 @@ fn run_lanes<L: RateLimiter, S: LeaseStore + ?Sized>(
         crate::privileges::keep_only(CapabilitySet::empty())
             .map_err(|e| format!("dropping capabilities: {e}"))?;
     }
-    for lane in &mut lanes {
-        let iface = lane.iface;
-        if let Some(store) = store.as_deref_mut() {
-            lane.restore(store)
-                .map_err(|e| format!("{iface}: reading lease snapshot: {e}"))?;
+    // Open storage only after dropping the socket capabilities.
+    let mut configured: Box<dyn LeaseStore>;
+    let store = match (store, options.lease_dir) {
+        (Some(custom), _) => Some(custom),
+        (None, None) => None,
+        (None, Some(dir)) => {
+            configured = Box::new(FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?);
+            Some(configured.as_mut())
         }
-    }
-    Server::new(lanes, &sockets, store).run(helper, management, &shutdown)?;
+    };
+    let server = Server::start(lanes, features.arp_probe, store)?;
+    Runner::new(server, &sockets).run(helper, management, &shutdown)?;
     Ok(())
 }

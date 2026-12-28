@@ -75,6 +75,14 @@ impl Probes {
         self.pending.len() < MAX_PENDING && (1..=MAX_ATTEMPTS).contains(&probe.attempt)
     }
 
+    /// A different server can have an identical IPC token. Check the pool
+    /// before consuming a response from a portable adapter.
+    pub fn owns(&self, token: Token, pool: crate::server::PoolId) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.token == token && p.probe.offer.pool() == pool)
+    }
+
     /// Record `probe`, which [`Self::admits`], as asked of the helper at
     /// `now`, returning the token to ask under.
     pub fn start(&mut self, probe: Probe, now: MonoTime) -> Token {

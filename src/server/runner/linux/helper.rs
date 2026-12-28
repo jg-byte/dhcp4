@@ -5,21 +5,18 @@
 use std::io;
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::time::Duration;
 
-use super::super::probes::{Probe, Probes};
-use super::{Lane, MAX_BATCH, send};
+use super::{MAX_BATCH, Server, ServerAction, send};
 use crate::arp::ipc::{self, RESPONSE_LEN, Request, Response};
 use crate::control::{Probing, Statistics};
 use crate::seqpacket::{Channel, Listener, Received};
-use crate::server::{Action, MonoTime, ProbeOutcome};
+use crate::server::{LeaseStore, MonoTime, ProbeOutcome, ProbeRequest};
 
 /// Losing the helper disables new allocations on direct links. Existing
 /// bindings can still renew, so keep the server in probing mode.
 pub(super) struct Helper {
     channel: Option<Channel>,
     listener: Option<(Listener, u32)>,
-    probes: Probes,
     pub(super) stats: Statistics,
 }
 
@@ -28,7 +25,6 @@ impl Helper {
         Self {
             channel: Some(channel),
             listener: None,
-            probes: Probes::default(),
             stats: Statistics::default(),
         }
     }
@@ -37,7 +33,6 @@ impl Helper {
         Self {
             channel: None,
             listener: Some((listener, helper_uid)),
-            probes: Probes::default(),
             stats: Statistics::default(),
         }
     }
@@ -75,70 +70,63 @@ impl Helper {
         }
     }
 
-    pub(super) fn wait(&self, now: MonoTime) -> Option<Duration> {
-        self.probes.wait(now)
-    }
-
-    pub(super) fn ask<L>(&mut self, lanes: &mut [Lane<L>], probe: Probe, now: MonoTime) {
+    pub(super) fn ask<L, S: LeaseStore + ?Sized>(
+        &mut self,
+        server: &mut Server<'_, L, S>,
+        probe: ProbeRequest,
+        now: MonoTime,
+    ) {
         let Some(channel) = &self.channel else {
-            return fail(&mut self.stats, lanes, probe, now);
+            let _ = server.finish_probe(probe, ProbeOutcome::Failed, now);
+            return;
         };
-        if !self.probes.admits(&probe) {
-            return fail(&mut self.stats, lanes, probe, now);
-        }
-        let iface = lanes[probe.lane].iface;
-        let address = probe.offer.addr();
-        let client_mac = probe.offer.mac();
-        let token = self.probes.start(probe, now);
+        let iface = probe.interface();
         let request = Request::Probe(ipc::Probe {
-            token,
+            token: probe.token,
             iface,
-            address,
-            client_mac,
+            address: probe.addr(),
+            client_mac: probe.mac(),
         });
         match channel.send(&request.encode()) {
             Ok(true) => self.stats.probes_started += 1,
             Ok(false) => {
-                if let Some(probe) = self.probes.answer(token, now) {
-                    fail(&mut self.stats, lanes, probe, now);
-                }
+                let _ = server.finish_probe(probe, ProbeOutcome::Failed, now);
                 eprintln!("dhcp4d: {iface}: ARP helper channel full, probe failed");
             }
-            Err(e) => self.lost(&e.to_string(), lanes, now),
+            Err(e) => self.lost(&e.to_string(), server, now),
         }
     }
 
-    fn expire<L>(&mut self, lanes: &mut [Lane<L>], now: MonoTime) {
-        for (token, probe) in self.probes.expire(now) {
+    fn expire<L, S: LeaseStore + ?Sized>(&self, server: &mut Server<'_, L, S>, now: MonoTime) {
+        server.expire_probes(now, |token| {
             if let Some(channel) = &self.channel {
                 let _ = channel.send(&Request::Cancel(token).encode());
             }
-            fail(&mut self.stats, lanes, probe, now);
-        }
+        });
     }
 
     /// A reply can be queued as the timeout expires, or its deadline
     /// can pass while the server drains other replies in the batch.
-    pub(super) fn service<L>(
+    pub(super) fn service<L, S: LeaseStore + ?Sized>(
         &mut self,
-        lanes: &mut [Lane<L>],
+        server: &mut Server<'_, L, S>,
         sockets: &[UdpSocket],
         readable: bool,
         mut clock: impl FnMut() -> MonoTime,
     ) -> io::Result<()> {
-        self.expire(lanes, clock());
+        self.expire(server, clock());
         if readable {
             if self.channel.is_none() {
                 return self.accept();
             }
-            self.drain(lanes, sockets, clock);
+            self.drain(server, sockets, clock);
         }
         Ok(())
     }
 
-    fn drain<L>(
+    fn drain<L, S: LeaseStore + ?Sized>(
         &mut self,
-        lanes: &mut [Lane<L>],
+        server: &mut Server<'_, L, S>,
         sockets: &[UdpSocket],
         mut clock: impl FnMut() -> MonoTime,
     ) {
@@ -149,7 +137,7 @@ impl Helper {
                 Ok(Some(received)) => received,
                 Ok(None) => return,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return self.lost(&e.to_string(), lanes, clock()),
+                Err(e) => return self.lost(&e.to_string(), server, clock()),
             };
             let len = match received {
                 Received::Message(len) => len,
@@ -157,17 +145,40 @@ impl Helper {
                     eprintln!("dhcp4d: ARP helper sent an oversized message");
                     continue;
                 }
-                Received::Closed => return self.lost("it exited", lanes, clock()),
+                Received::Closed => return self.lost("it exited", server, clock()),
             };
             match Response::decode(&buf[..len]) {
                 // Late, repeated and unasked-for answers match nothing.
                 Ok(response) => {
                     let now = clock();
-                    if let Some(probe) = self.probes.answer(response.token, now) {
-                        let outcome = response.outcome.into();
-                        self.finish(lanes, sockets, probe, outcome, now);
-                    } else {
-                        self.expire(lanes, now);
+                    let outcome = response.outcome.into();
+                    let Ok(action) = server.answer(response.token, outcome, now) else {
+                        self.expire(server, now);
+                        continue;
+                    };
+                    match outcome {
+                        ProbeOutcome::NoConflict => self.stats.probes_no_conflict += 1,
+                        ProbeOutcome::Conflict => self.stats.probes_conflict += 1,
+                        ProbeOutcome::Failed => (),
+                    }
+                    match action {
+                        Some(ServerAction::Reply(reply)) => {
+                            if let Some(lane) = server
+                                .lanes
+                                .iter()
+                                .position(|lane| lane.iface == reply.interface())
+                            {
+                                send(
+                                    &sockets[lane],
+                                    &reply.interface(),
+                                    reply.target(),
+                                    reply.payload(),
+                                    &mut self.stats,
+                                );
+                            }
+                        }
+                        Some(ServerAction::Probe(probe)) => self.ask(server, probe, now),
+                        None => (),
                     }
                 }
                 Err(e) => eprintln!("dhcp4d: ARP helper sent a malformed message: {e}"),
@@ -175,64 +186,16 @@ impl Helper {
         }
     }
 
-    fn lost<L>(&mut self, why: &str, lanes: &mut [Lane<L>], now: MonoTime) {
+    fn lost<L, S: LeaseStore + ?Sized>(
+        &mut self,
+        why: &str,
+        server: &mut Server<'_, L, S>,
+        now: MonoTime,
+    ) {
         self.channel = None;
         eprintln!(
             "dhcp4d: lost the ARP helper ({why}), offering no new addresses, renewing bindings"
         );
-        for probe in self.probes.abandon() {
-            fail(&mut self.stats, lanes, probe, now);
-        }
+        server.cancel_probes(now);
     }
-
-    fn finish<L>(
-        &mut self,
-        lanes: &mut [Lane<L>],
-        sockets: &[UdpSocket],
-        probe: Probe,
-        outcome: ProbeOutcome,
-        now: MonoTime,
-    ) {
-        match outcome {
-            ProbeOutcome::NoConflict => self.stats.probes_no_conflict += 1,
-            ProbeOutcome::Conflict => self.stats.probes_conflict += 1,
-            ProbeOutcome::Failed => return fail(&mut self.stats, lanes, probe, now),
-        }
-        let Probe {
-            lane,
-            pool,
-            offer,
-            attempt,
-        } = probe;
-        match lanes[lane].pools[pool].finish_probe(offer, outcome, now) {
-            Some(Action::Reply(target, reply, len)) => {
-                send(
-                    &sockets[lane],
-                    &lanes[lane].iface,
-                    target,
-                    &reply[..len],
-                    &mut self.stats,
-                );
-            }
-            Some(Action::Probe(offer)) => {
-                self.ask(
-                    lanes,
-                    Probe {
-                        lane,
-                        pool,
-                        offer,
-                        attempt: attempt.saturating_add(1),
-                    },
-                    now,
-                );
-            }
-            None => {}
-        }
-    }
-}
-
-/// A timeout or loss releases the hold without making or retrying an offer.
-fn fail<L>(stats: &mut Statistics, lanes: &mut [Lane<L>], probe: Probe, now: MonoTime) {
-    stats.probes_failed += 1;
-    lanes[probe.lane].pools[probe.pool].finish_probe(probe.offer, ProbeOutcome::Failed, now);
 }

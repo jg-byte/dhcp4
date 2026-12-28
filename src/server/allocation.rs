@@ -4,6 +4,7 @@
 
 use std::net::Ipv4Addr;
 
+use super::transaction::Target;
 use super::{
     Allocation, Assign, Binding, Client, DECLINE_QUARANTINE, Lease, LeaseEvent, Lifetime, MonoTime,
     OFFER_HOLD, PROBE_HOLD, Pool, Probe, ProbeId, ProbeOutcome, Slot,
@@ -70,6 +71,13 @@ impl Slot {
     /// event with no transition from the current state, or whose guard fails,
     /// is refused and changes nothing.
     pub(super) fn on(&mut self, event: LeaseEvent<'_>, now: MonoTime) -> Option<Lease> {
+        let next = self.transition(event, now)?;
+        self.lease = next;
+        Some(next)
+    }
+
+    /// Validate the transition without making it observable.
+    pub(super) fn transition(&self, event: LeaseEvent<'_>, now: MonoTime) -> Option<Lease> {
         use Lease::{Bound, Free, Offered, Probing, Quarantined, Retired};
         // `LeaseEvent::Probe` is spelled out: `Probe` is what `Probing` holds.
         use LeaseEvent::{Bind, Decline, Offer, ProbeFinished, Release, Restore, Supersede};
@@ -80,7 +88,7 @@ impl Slot {
             lifetime,
         };
         let offer_hold = Lifetime::new(now, OFFER_HOLD);
-        self.lease = match (current, event) {
+        Some(match (current, event) {
             (Free, Offer(c)) if self.open_to(c) => Offered(bind(c, offer_hold)),
             (Free, LeaseEvent::Probe { client: c, id }) if self.open_to(c) => Probing(Probe {
                 binding: bind(c, Lifetime::new(now, PROBE_HOLD)),
@@ -135,8 +143,7 @@ impl Slot {
                 Free
             }
             _ => return None,
-        };
-        Some(self.lease)
+        })
     }
 }
 
@@ -196,7 +203,16 @@ impl<L> Pool<L> {
     ) -> Option<Allocation> {
         let ip = self.ip_of(idx);
         let id = self.next_probe;
-        Some(match self.slots[idx].on(assign.event(client, id), now)? {
+        // A new offer can reuse an expired binding before timer maintenance.
+        let expired = self.slots[idx]
+            .lease
+            .durable_lifetime()
+            .is_some_and(|t| t.passed(now));
+        let allocated = self.slots[idx].on(assign.event(client, id), now)?;
+        if expired {
+            self.pending.insert(ip);
+        }
+        Some(match allocated {
             Lease::Probing(_) => {
                 // A 64-bit probe ID cannot realistically wrap within one run.
                 self.next_probe = ProbeId(id.0.saturating_add(1));
@@ -257,7 +273,18 @@ impl<L> Pool<L> {
         None
     }
 
+    #[cfg(test)]
     pub(super) fn commit(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) -> bool {
+        self.bind_to(client, ip, now, Target::Live)
+    }
+
+    pub(super) fn bind_to(
+        &mut self,
+        client: &Client,
+        ip: Ipv4Addr,
+        now: MonoTime,
+        mut target: Target<'_>,
+    ) -> bool {
         let mac = client.mac;
         if self
             .reserved_ip_for_mac(mac)
@@ -269,34 +296,49 @@ impl<L> Pool<L> {
             return false;
         };
         let lifetime = Lifetime::new(now, self.cfg.lease_duration());
-        if self.slots[idx]
-            .on(LeaseEvent::Bind(client, lifetime), now)
-            .is_none()
-        {
+        let Some(bound) = self.slots[idx].transition(LeaseEvent::Bind(client, lifetime), now)
+        else {
             return false;
-        }
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if i != idx {
-                slot.on(LeaseEvent::Supersede(client), now);
+        };
+        for i in 0..self.slots.len() {
+            if i != idx
+                && let Some(next) = self.slots[i].transition(LeaseEvent::Supersede(client), now)
+            {
+                target.set(self, i, &next);
             }
         }
-        self.dirty = true;
+        target.set(self, idx, &bound);
         true
     }
 
+    #[cfg(test)]
     pub(super) fn release(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) {
+        self.release_to(client, ip, now, Target::Live);
+    }
+
+    pub(super) fn release_to(
+        &mut self,
+        client: &Client,
+        ip: Ipv4Addr,
+        now: MonoTime,
+        mut target: Target<'_>,
+    ) {
         if let Some(idx) = self.index_of(ip) {
-            self.dirty |= self.slots[idx]
-                .on(LeaseEvent::Release(client), now)
-                .is_some();
+            if let Some(next) = self.slots[idx].transition(LeaseEvent::Release(client), now) {
+                target.set(self, idx, &next);
+            }
         } else if self
             .withdrawn
             .get(&ip)
             .is_some_and(|claim| claim.held_by(client, now))
         {
-            self.withdrawn.remove(&ip);
-            self.dirty = true;
+            target.release_withdrawn(self, ip);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn decline(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) -> bool {
+        self.decline_to(client, ip, now, Target::Live)
     }
 
     /// Quarantine a declined IP only if `client` currently holds a live `Offered`
@@ -305,14 +347,20 @@ impl<L> Pool<L> {
     /// its own identity. Client identities are not authenticated, though: a
     /// host that impersonates a client's identifier or hardware address can
     /// still decline that client's lease.
-    pub(super) fn decline(&mut self, client: &Client, ip: Ipv4Addr, now: MonoTime) -> bool {
+    pub(super) fn decline_to(
+        &mut self,
+        client: &Client,
+        ip: Ipv4Addr,
+        now: MonoTime,
+        mut target: Target<'_>,
+    ) -> bool {
         let Some(idx) = self.index_of(ip) else {
             return false;
         };
-        let declined = self.slots[idx]
-            .on(LeaseEvent::Decline(client), now)
-            .is_some();
-        self.dirty |= declined;
-        declined
+        let Some(next) = self.slots[idx].transition(LeaseEvent::Decline(client), now) else {
+            return false;
+        };
+        target.set(self, idx, &next);
+        true
     }
 }

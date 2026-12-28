@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! dhcp4d persistence and Linux event loop.
+//! Per-interface lease state and the Linux event loop.
 
 use super::protocol::route;
+use super::transaction::{Staged, Target};
 use crate::netlink::IfaceName;
 use crate::server::{
-    Action, Assign, Lease, LeaseStore, Lifetime, LocalRateLimiter, MonoTime, Origin, Pool,
-    RateLimiter,
+    Action, Assign, Lease, LeaseBatch, LeaseState, LeaseStore, Lifetime, LocalRateLimiter,
+    MonoTime, Origin, Pool, RateLimiter,
 };
-use crate::wire::{MessageType, Packet};
+use crate::wire::Packet;
 use std::io;
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", test))]
 mod control;
+mod engine;
 mod names;
 mod probes;
+#[cfg(any(target_os = "linux", test))]
 mod reservations;
+
+pub use engine::{ProbeRequest, ReplyDatagram, Server, ServerAction};
 
 /// Load the table saved for `iface` into each of its pools.
 fn load_leases<L, S: LeaseStore + ?Sized>(
@@ -23,27 +29,67 @@ fn load_leases<L, S: LeaseStore + ?Sized>(
     iface: &IfaceName,
     pools: &mut [Pool<L>],
 ) -> io::Result<()> {
-    if let Some(saved) = store.load(iface)? {
-        for pool in pools {
-            pool.load_leases_aged(&saved.text, MonoTime::default(), saved.age);
+    let mut records = store.load(iface)?;
+    // Recheck the current policy, giving live grants precedence over earlier
+    // reservations for the same client, independently of database row order.
+    records.sort_by_key(|r| matches!(r.state, LeaseState::Retired(_)));
+    let now = MonoTime::default();
+    for record in records {
+        if let Some(pool) = pools
+            .iter_mut()
+            .find(|p| p.cfg.subnet.cidr().contains_host(record.address))
+            && pool.restore_record(&record, now)
+            && pool
+                .record(record.address, now)
+                .is_some_and(|r| r.state != record.state)
+        {
+            // Persist policy changes before another grant takes precedence.
+            pool.pending.insert(record.address);
         }
     }
     Ok(())
 }
 
-/// How long to wait before retrying a lease snapshot that failed to save.
-const SNAPSHOT_RETRY: Duration = Duration::from_secs(5);
+/// How long to wait before retrying a failed lease commit.
+const COMMIT_RETRY: Duration = Duration::from_secs(5);
 
-/// One socket and snapshot per interface. The first pool serves direct clients.
+/// Keep the sender and relay hops with the packet they describe.
+struct Incoming<'a> {
+    packet: Packet,
+    hostname: Option<&'a str>,
+    origin: Origin,
+}
+
+impl<'a> Incoming<'a> {
+    fn decode(
+        bytes: &'a [u8],
+        source: std::net::SocketAddrV4,
+    ) -> Result<Self, crate::wire::DecodeError> {
+        let (packet, hostname) = crate::wire::decode_server(bytes)?;
+        // RFC 2131 section 2 places hops in the fourth byte of the header.
+        Ok(Self {
+            packet,
+            hostname,
+            origin: Origin {
+                source,
+                hops: bytes[3],
+            },
+        })
+    }
+}
+
+/// One persistence transaction per interface. Only the first pool may serve the local link.
 struct Lane<L = LocalRateLimiter> {
     iface: IfaceName,
     pools: Vec<Pool<L>>,
     names: names::ClientNames,
+    staged: Staged,
     /// First saved lease or quarantine to expire, even on an idle network.
     expiry: Option<Lifetime>,
-    /// When the latest snapshot failed to save, if it did.
+    /// When the latest commit failed, if it did.
     failed_at: Option<MonoTime>,
-    /// Snapshots saved and failed since start.
+    save_error: Option<io::Error>,
+    /// Successful and failed commits since start.
     saves: u64,
     saves_failed: u64,
 }
@@ -54,7 +100,9 @@ impl<L> Lane<L> {
             iface,
             pools,
             names: names::ClientNames::default(),
+            staged: Staged::default(),
             failed_at: None,
+            save_error: None,
             expiry: None,
             saves: 0,
             saves_failed: 0,
@@ -71,37 +119,42 @@ impl<L> Lane<L> {
     /// when the table changes, never by scanning the slots on every poll.
     fn prune(&mut self, now: MonoTime) {
         self.names.prune(&self.pools, now);
-        let slots = self.pools.iter_mut().flat_map(|pool| &mut pool.slots);
-        let managed = slots
-            .filter_map(|slot| {
-                let expiry = match &slot.lease {
-                    Lease::Bound(b) | Lease::Retired(b) => b.lifetime,
-                    Lease::Quarantined(lifetime) => *lifetime,
-                    _ => return None,
+        self.expiry = self
+            .pools
+            .iter_mut()
+            .filter_map(|pool| {
+                let mut next = None;
+                let mut track = |lifetime: Lifetime| {
+                    if next.is_none_or(|t: Lifetime| lifetime.remaining(now) < t.remaining(now)) {
+                        next = Some(lifetime);
+                    }
                 };
-                if expiry.passed(now) {
-                    slot.lease = Lease::Free;
-                    None
-                } else {
-                    Some(expiry)
+                for i in 0..pool.slots.len() {
+                    if let Some(expiry) = pool.slots[i].lease.durable_lifetime() {
+                        if expiry.passed(now) {
+                            pool.slots[i].lease = Lease::Free;
+                        } else {
+                            track(expiry);
+                        }
+                    }
                 }
+                pool.withdrawn.retain(|_, claim| {
+                    if claim.lifetime.passed(now) {
+                        false
+                    } else {
+                        track(claim.lifetime);
+                        true
+                    }
+                });
+                next
             })
-            .min_by_key(|expiry| expiry.remaining(now));
-        let withdrawn = self.pools.iter_mut().flat_map(|pool| {
-            pool.withdrawn
-                .retain(|_, claim| !claim.lifetime.passed(now));
-            pool.withdrawn.values().map(|claim| claim.lifetime)
-        });
-        self.expiry = managed
-            .into_iter()
-            .chain(withdrawn)
             .min_by_key(|expiry| expiry.remaining(now));
     }
 
     /// A failed save takes precedence over an already expired deadline.
     fn maintenance_in(&self, now: MonoTime) -> Option<Duration> {
         self.retry_in(now).or_else(|| {
-            if self.pools.iter().any(|pool| pool.dirty) {
+            if self.pools.iter().any(|pool| !pool.pending.is_empty()) {
                 Some(Duration::ZERO)
             } else {
                 self.expiry.map(|expiry| expiry.remaining(now))
@@ -109,19 +162,18 @@ impl<L> Lane<L> {
         })
     }
 
-    /// Time until a failed snapshot should be retried, if one failed.
+    /// Time until a failed commit should be retried, if one failed.
     fn retry_in(&self, now: MonoTime) -> Option<Duration> {
         self.failed_at
-            .map(|failed| SNAPSHOT_RETRY.saturating_sub(now.saturating_duration_since(failed)))
+            .map(|failed| COMMIT_RETRY.saturating_sub(now.saturating_duration_since(failed)))
     }
 
     /// Save this interface's table to `store` if it changed, or if `force`.
-    /// After a failed save, waits [`SNAPSHOT_RETRY`] unless forced.
-    fn snapshot<S: LeaseStore + ?Sized>(
+    /// After a failed save, waits [`COMMIT_RETRY`] unless forced.
+    fn commit_leases<S: LeaseStore + ?Sized>(
         &mut self,
         now: MonoTime,
         store: &mut S,
-        buf: &mut String,
         force: bool,
     ) -> bool {
         if !force && self.retry_in(now).is_some_and(|wait| !wait.is_zero()) {
@@ -130,17 +182,41 @@ impl<L> Lane<L> {
         if !force && self.maintenance_in(now) != Some(Duration::ZERO) {
             return true;
         }
-        self.prune(now);
-        buf.clear();
-        for pool in &self.pools {
-            pool.append_leases_into(now, buf);
+        // Expired records are logically inactive already. Keep the old
+        // storage keys available until their deletions have committed.
+        if self.expiry.is_some_and(|expiry| expiry.passed(now)) {
+            for pool in &mut self.pools {
+                for (i, slot) in pool.slots.iter().enumerate() {
+                    if slot.lease.durable_lifetime().is_some_and(|t| t.passed(now)) {
+                        pool.pending.insert(pool.ip_of(i));
+                    }
+                }
+                for (&ip, claim) in &pool.withdrawn {
+                    if claim.lifetime.passed(now) {
+                        pool.pending.insert(ip);
+                    }
+                }
+            }
         }
-        let saved = store
-            .save(&self.iface, buf)
-            .inspect_err(|e| eprintln!("dhcp4d: {}: saving leases: {e}", self.iface))
-            .is_ok();
-        buf.clear();
+        self.save_error = store
+            .commit(
+                &self.iface,
+                LeaseBatch {
+                    changes: &mut self
+                        .pools
+                        .iter()
+                        .flat_map(|pool| pool.changes(now, &self.staged)),
+                    snapshot: &mut self
+                        .pools
+                        .iter()
+                        .flat_map(|pool| pool.records_with(now, Some(&self.staged))),
+                },
+            )
+            .err();
+        let saved = self.save_error.is_none();
         if saved {
+            self.staged.publish(&mut self.pools);
+            self.prune(now);
             self.saves += 1;
             for pool in &mut self.pools {
                 pool.take_dirty();
@@ -158,25 +234,31 @@ impl<L> Lane<L> {
         origin: Origin,
         now: MonoTime,
         assign: Assign,
-        store: Option<&mut S>,
-        buf: &mut String,
+        mut store: Option<&mut S>,
     ) -> Option<(usize, Action)>
     where
         L: RateLimiter,
     {
-        let renewal = self.names.renewal(&self.pools, pkt, now);
-        let (pool, request) = route(&mut self.pools, pkt, origin, now)?;
-        let decision = request.decide(assign);
-        let binding = self.names.prepare_ack(&self.pools[pool], decision, renewal);
-
-        // RELEASE and DECLINE change the table even without a reply.
-        // Never return a binding ACK before its snapshot is durable.
-        if let Some(store) = store
-            && !self.snapshot(now, store, buf, false)
-            && pkt.msg_type == MessageType::Request
+        // A backend may have committed even when it reported an error.
+        // Reconcile that batch before making any further allocation decision.
+        if let Some(store) = store.as_deref_mut()
+            && (self.failed_at.is_some() || self.expiry.is_some_and(|expiry| expiry.passed(now)))
+            && !self.commit_leases(now, store, false)
         {
             return None;
         }
+        let renewal = self.names.renewal(&self.pools, pkt, now);
+        let (pool, request) = route(&mut self.pools, pkt, origin, now)?;
+        let decision = if let Some(store) = store {
+            let decision = request.decide_into(assign, Target::Transaction(&mut self.staged));
+            if !self.commit_leases(now, store, false) {
+                return None;
+            }
+            decision
+        } else {
+            request.decide(assign)
+        };
+        let binding = self.names.prepare_ack(&self.pools[pool], decision, renewal);
         if let (Some(ip), Some(name)) = (binding, hostname) {
             self.names.record(&self.pools, pool, ip, pkt.mac, name);
         }

@@ -2,6 +2,7 @@
 
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use rustix::net::{
     AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, connect, listen, socket,
@@ -11,11 +12,11 @@ use rustix::net::{
 use super::super::probes::PROBE_TIMEOUT;
 use super::*;
 use crate::arp::ipc::{self, Outcome};
-use crate::config::Features;
+use crate::config::{Features, ServerOptions};
 use crate::control;
 use crate::seqpacket::{Channel, Received, adopt_channel};
-use crate::server::{AddressState, Pool, parse_pool_spec};
-use crate::wire::{ClientIdentity, decode, encode_discover};
+use crate::server::{AddressState, parse_pool_spec};
+use crate::wire::{ClientIdentity, encode_discover};
 
 fn channels() -> (Channel, Channel) {
     let (a, b) = socketpair(
@@ -41,7 +42,7 @@ fn queued_probe_result_at_timeout_frees_the_hold_without_offering() {
     let (iface, cfg) =
         parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
     let (raw, n) = encode_discover(7, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
-    let packet = decode(&raw[..n]).unwrap();
+    let source = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DHCP_CLIENT_PORT);
     let sockets = [UdpSocket::bind("127.0.0.1:0").unwrap()];
     let tick = Duration::from_nanos(1);
     for (wake, received) in [
@@ -49,24 +50,20 @@ fn queued_probe_result_at_timeout_frees_the_hold_without_offering() {
         (PROBE_TIMEOUT + tick, PROBE_TIMEOUT + tick),
         (PROBE_TIMEOUT.checked_sub(tick).unwrap(), PROBE_TIMEOUT),
     ] {
-        let mut lanes = [Lane::new(iface, vec![Pool::new(cfg.clone()).unwrap()])];
+        let options = ServerOptions::new([(iface, cfg.clone())], None)
+            .unwrap()
+            .with_arp_probe(true);
+        let mut engine = Server::new(options).unwrap();
         let (server, peer) = channels();
         let mut helper = Helper::new(server);
         let start = MonoTime::default();
-        let Action::Probe(offer) = lanes[0].pools[0].handle_probed(&packet, start).unwrap() else {
+        let Some(ServerAction::Probe(probe)) =
+            engine.on_packet(iface, source, &raw[..n], start).unwrap()
+        else {
             panic!("first allocation needs a probe");
         };
-        let ip = offer.addr();
-        helper.ask(
-            &mut lanes,
-            Probe {
-                lane: 0,
-                pool: 0,
-                offer,
-                attempt: 1,
-            },
-            start,
-        );
+        let ip = probe.addr();
+        helper.ask(&mut engine, probe, start);
         let mut buf = [0; ipc::REQUEST_LEN];
         let n = message(&peer, &mut buf);
         let ipc::Request::Probe(request) = ipc::Request::decode(&buf[..n]).unwrap() else {
@@ -81,18 +78,18 @@ fn queued_probe_result_at_timeout_frees_the_hold_without_offering() {
         let now = MonoTime::new(received);
         let mut first = Some(MonoTime::new(wake));
         helper
-            .service(&mut lanes, &sockets, true, || first.take().unwrap_or(now))
+            .service(&mut engine, &sockets, true, || first.take().unwrap_or(now))
             .unwrap();
         let n = message(&peer, &mut buf);
         assert_eq!(
             ipc::Request::decode(&buf[..n]),
             Ok(ipc::Request::Cancel(request.token))
         );
-        assert_eq!(helper.wait(now), None);
-        assert_eq!(helper.stats.probes_failed, 1);
+        assert_eq!(engine.timeout(now), None);
+        assert_eq!(engine.probes_failed, 1);
         assert_eq!(helper.stats.probes_no_conflict, 0);
         assert_eq!(helper.stats.dhcp_replies + helper.stats.dhcp_send_failed, 0);
-        let row = lanes[0].pools[0]
+        let row = engine.lanes[0].pools[0]
             .addresses(now)
             .find(|row| row.addr == ip)
             .unwrap();

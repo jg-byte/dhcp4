@@ -1271,7 +1271,7 @@ fn finishing_a_probe_matches_its_specification_in_every_state() {
                         if !live {
                             assert_eq!(action, None, "{context}");
                             assert_eq!(after, before, "{context}");
-                            assert!(!pool.dirty, "{context}");
+                            assert!(pool.pending.is_empty(), "{context}");
                             continue;
                         }
                         let mut expected = before;
@@ -1304,7 +1304,7 @@ fn finishing_a_probe_matches_its_specification_in_every_state() {
                                     Assign::AfterProbe,
                                 );
                                 expected = leases(&quarantined);
-                                assert!(pool.dirty, "{context}");
+                                assert!(!pool.pending.is_empty(), "{context}");
                                 match (action, next) {
                                     (Some(Action::Probe(offer)), Some(Decision::Probe(a, i))) => {
                                         assert_eq!((offer.addr, offer.id), (a, i), "{context}");
@@ -2312,7 +2312,7 @@ fn an_offer_is_finished_only_by_the_pool_that_made_it() {
         None
     );
     assert_eq!((leases(&a), leases(&b)), (a_before, b_before));
-    assert!(!a.dirty && !b.dirty);
+    assert!(a.pending.is_empty() && b.pending.is_empty());
 
     let mut original = test_pool();
     let offer = probe(&mut original);

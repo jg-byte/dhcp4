@@ -32,6 +32,16 @@ impl Dir {
         Ok(Self { fd })
     }
 
+    /// Hold a nonblocking advisory lock until this directory is dropped.
+    pub(crate) fn open_exclusive(path: &Path) -> io::Result<Self> {
+        let dir = Self::open(path)?;
+        rustix::fs::flock(
+            &dir.fd,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )?;
+        Ok(dir)
+    }
+
     /// Open the directory holding `file`, and return it with the file's name.
     pub fn open_parent(file: &Path) -> io::Result<(Self, OsString)> {
         let name = file.file_name().ok_or_else(|| not_a_file_name(file))?;

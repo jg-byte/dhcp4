@@ -6,6 +6,7 @@
 use std::net::Ipv4Addr;
 
 use crate::lease::UnicastIpv4;
+use crate::server::transaction::Target;
 use crate::server::{
     Allocation, Assign, AuthorizedRelay, Client, Decision, MonoTime, Pool, RateLimiter, Reply,
     ReplyDecision, ReplyTarget,
@@ -132,13 +133,24 @@ impl<'a, L> Admitted<'a, L> {
     where
         L: RateLimiter,
     {
+        self.decide_into(assign, Target::Live)
+    }
+
+    pub(in crate::server) fn decide_into(
+        self,
+        assign: Assign,
+        target: Target<'_>,
+    ) -> Option<Decision>
+    where
+        L: RateLimiter,
+    {
         if !self.pool.limiter.admit(self.packet.mac, self.now) {
             return None;
         }
-        self.apply(assign)
+        self.apply(assign, target)
     }
 
-    pub(super) fn apply(self, assign: Assign) -> Option<Decision> {
+    pub(super) fn apply(self, assign: Assign, target: Target<'_>) -> Option<Decision> {
         let Self {
             pool,
             packet,
@@ -151,7 +163,7 @@ impl<'a, L> Admitted<'a, L> {
             // ARP probing can only observe the local link.
             Access::Relayed(relay, op) => (op, Some(relay.gateway()), Assign::Directly),
             Access::Remote(request) => {
-                return request.apply(pool, &client, now, packet.flags);
+                return request.apply(pool, &client, now, packet.flags, target);
             }
         };
         let reply = match operation {
@@ -159,13 +171,13 @@ impl<'a, L> Admitted<'a, L> {
                 Allocation::Offer(ip) => Reply::Offer(ip),
                 Allocation::Probe(ip, id) => return Some(Decision::Probe(ip, id)),
             },
-            Operation::Request(state) => pool.step_request(state, &client, assign, now)?,
+            Operation::Request(state) => pool.step_request(state, &client, assign, now, target)?,
             Operation::Release(ip) => {
-                pool.release(&client, ip.get(), now);
+                pool.release_to(&client, ip.get(), now, target);
                 return None;
             }
             Operation::Decline(ip) => {
-                pool.decline(&client, ip, now);
+                pool.decline_to(&client, ip, now, target);
                 return None;
             }
             Operation::Inform(_) => Reply::InformAck,
