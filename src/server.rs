@@ -92,6 +92,9 @@ pub enum PoolError {
     /// An address is not a usable host in the client subnet.
     #[error("{0} address {1} is not an available host in the client subnet")]
     Host(&'static str, UnicastIpv4),
+    /// A range with valid endpoints crosses an unusable address block.
+    #[error("dynamic range includes unusable address {0}")]
+    UnusableAddress(Ipv4Addr),
     /// The dynamic range ends before it starts.
     #[error("pool start exceeds end")]
     Reversed,
@@ -104,6 +107,9 @@ pub enum PoolError {
     /// The dynamic range or a reservation contains the gateway's address.
     #[error("dynamic range or reservation includes gateway address {0}")]
     IncludesGateway(UnicastIpv4),
+    /// A client could receive an address trusted as a relay source.
+    #[error("dynamic range or reservation includes relay source {0}")]
+    IncludesRelaySource(UnicastIpv4),
     /// The pool has more addresses than it may.
     #[error("pool and reservations exceed {MAX_POOL_SIZE} hosts")]
     Capacity,
@@ -196,8 +202,44 @@ impl PoolConfig {
             || self.reservations.iter().any(|&(_, ip)| ip == address)
     }
 
+    pub(crate) fn check_relay_sources(&self, relays: &[Relay]) -> Result<(), PoolError> {
+        if let Some(relay) = relays.iter().find(|r| self.may_assign(r.source)) {
+            return Err(PoolError::IncludesRelaySource(relay.source));
+        }
+        Ok(())
+    }
+
     fn dynamic_range(&self) -> RangeInclusive<Ipv4Addr> {
         self.pool_start.get()..=self.pool_end.get()
+    }
+
+    fn checked_span(&self) -> Result<usize, PoolError> {
+        let subnet = self.subnet.cidr();
+        for (field, ip) in [("start", self.pool_start), ("end", self.pool_end)] {
+            if !subnet.contains_host(ip.get()) {
+                return Err(PoolError::Host(field, ip));
+            }
+        }
+        let start = u32::from(self.pool_start.get());
+        let end = u32::from(self.pool_end.get());
+        let distance = end.checked_sub(start).ok_or(PoolError::Reversed)?;
+        let server = self.server_id.get();
+        if self.dynamic_range().contains(&server) && !self.exclusions.contains(&server) {
+            return Err(PoolError::IncludesServer);
+        }
+        let span = usize::try_from(distance)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .filter(|n| *n <= MAX_POOL_SIZE)
+            .ok_or(PoolError::Capacity)?;
+        // A special-use block can lie entirely between valid endpoints.
+        // Bound the work by MAX_POOL_SIZE before checking the interior.
+        for ip in (start..end).skip(1).map(Ipv4Addr::from) {
+            if !subnet.contains_host(ip) {
+                return Err(PoolError::UnusableAddress(ip));
+            }
+        }
+        Ok(span)
     }
 
     /// The addresses a pool built from this configuration can allocate.
@@ -610,24 +652,7 @@ impl<L: RateLimiter> Pool<L> {
         } else if cfg.relays.is_empty() {
             return Err(PoolError::MissingRelay);
         }
-        for (field, ip) in [("start", cfg.pool_start), ("end", cfg.pool_end)] {
-            if !subnet.contains_host(ip.get()) {
-                return Err(PoolError::Host(field, ip));
-            }
-        }
-        let start = u32::from(cfg.pool_start.get());
-        let end = u32::from(cfg.pool_end.get());
-        if start > end {
-            return Err(PoolError::Reversed);
-        }
-        if (start..=end).contains(&u32::from(srv_ip)) && !cfg.exclusions.contains(&srv_ip) {
-            return Err(PoolError::IncludesServer);
-        }
-        let span = usize::try_from(end - start)
-            .ok()
-            .and_then(|n| n.checked_add(1))
-            .filter(|n| *n <= MAX_POOL_SIZE)
-            .ok_or(PoolError::Capacity)?;
+        let span = cfg.checked_span()?;
         let extra_count = cfg.check_reservations(&cfg.reservations)?.extra_count;
         if span + extra_count > MAX_POOL_SIZE {
             return Err(PoolError::Capacity);
@@ -644,6 +669,7 @@ impl<L: RateLimiter> Pool<L> {
                 return Err(PoolError::DuplicateRelay(relay.source, gateway));
             }
         }
+        cfg.check_relay_sources(&cfg.relays)?;
         let mut slots = Vec::with_capacity(span + extra_count);
         slots.resize(
             span,
@@ -652,8 +678,10 @@ impl<L: RateLimiter> Pool<L> {
                 ..Slot::FREE
             },
         );
+        let start = u32::from(cfg.pool_start.get());
+        let range = cfg.dynamic_range();
         for &ip in &cfg.exclusions {
-            if !cfg.dynamic_range().contains(&ip) {
+            if !range.contains(&ip) {
                 return Err(PoolError::Exclusion(ip));
             }
             let idx = usize::try_from(u32::from(ip) - start).map_err(|_| PoolError::Capacity)?;
@@ -661,10 +689,10 @@ impl<L: RateLimiter> Pool<L> {
         }
         let mut extra_reserved = Vec::with_capacity(extra_count);
         for &(m, ip) in &cfg.reservations {
-            let v = u32::from(ip.get());
-            if (start..=end).contains(&v) {
-                slots[usize::try_from(v - start).map_err(|_| PoolError::Capacity)?].reserved_for =
-                    Some(m);
+            if range.contains(&ip.get()) {
+                let idx = usize::try_from(u32::from(ip.get()) - start)
+                    .map_err(|_| PoolError::Capacity)?;
+                slots[idx].reserved_for = Some(m);
             } else {
                 extra_reserved.push(ip.get());
                 slots.push(Slot {
@@ -776,7 +804,11 @@ impl<L> Pool<L> {
             if (slot.assignable()
                 && (ip == self.cfg.server_id.get()
                     || self.cfg.router.is_some_and(|router| router.get() == ip)
-                    || self.cfg.relays.iter().any(|r| r.gateway.get() == ip)
+                    || self
+                        .cfg
+                        .relays
+                        .iter()
+                        .any(|r| r.gateway.get() == ip || r.source.get() == ip)
                     || self.cfg.exclusions.contains(&ip)))
                 || !self.cfg.subnet.cidr().contains_host(ip)
             {

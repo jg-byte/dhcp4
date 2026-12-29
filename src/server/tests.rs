@@ -983,6 +983,21 @@ fn relays_are_admitted_only_as_listed() {
     assert!(!none.admits_relay(from(source, 67), gateway, 1));
 }
 
+#[test]
+fn valid_range_endpoints_cannot_span_an_unusable_block() {
+    let (_, mut cfg) = parse_pool_spec(
+        "iface=lan,server=10.0.0.1,cidr=192.88.0.0/16,lease=1h,\
+         start=192.88.98.251,end=192.88.100.5,relay=10.0.0.2=192.88.0.1",
+    )
+    .unwrap();
+    assert_eq!(
+        Pool::try_new(cfg.clone()).err(),
+        Some(PoolError::UnusableAddress(Ipv4Addr::new(192, 88, 99, 0)))
+    );
+    cfg.pool_end = uip(192, 88, 98, 255);
+    assert!(Pool::try_new(cfg).is_ok());
+}
+
 /// A pool may hold `MAX_POOL_SIZE` addresses and no more, counting reservations
 /// outside its range.
 #[test]

@@ -414,10 +414,14 @@ impl<L: RateLimiter> ServerOptions<L> {
                 if cfg.subnet.cidr().overlaps(other.subnet.cidr()) {
                     return Err(ConfigError::Overlap(iface));
                 }
-                for (client_pool, server) in [(&cfg, other.server_id), (other, cfg.server_id)] {
-                    if client_pool.may_assign(server.address()) {
-                        return Err(ConfigError::ServerAddress(iface, server.address()));
+                for (clients, peer) in [(&cfg, other), (other, &cfg)] {
+                    let server = peer.server_id.address();
+                    if clients.may_assign(server) {
+                        return Err(ConfigError::ServerAddress(iface, server));
                     }
+                    clients
+                        .check_relay_sources(&peer.relays)
+                        .map_err(|source| ConfigError::Pool { iface, source })?;
                 }
             }
             let limiter = limiter(&iface, &cfg);

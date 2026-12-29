@@ -489,6 +489,8 @@ fn reservation_conflicts_are_segment_scoped() {
         ",reserve=02:00:00:00:00:02=192.0.2.2",
         ",relay=198.51.100.1=192.0.2.5",
         ",relay=198.51.100.1=192.0.2.199",
+        ",relay=192.0.2.5=192.0.2.3",
+        ",relay=192.0.2.199=192.0.2.3",
     ] {
         assert!(
             matches!(
@@ -802,4 +804,38 @@ fn another_pools_server_address_cannot_be_leased_or_reserved() {
     }
     let first = parse_pool_spec(&format!("{local},exclude=192.0.2.100")).unwrap();
     assert!(ServerOptions::new([first, remote], None).is_ok());
+}
+
+#[test]
+fn relay_sources_are_protected_across_pools_in_either_order() {
+    let local = |policy: &str| {
+        parse_pool_spec(&format!(
+            "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,\
+             relay=198.51.100.1=192.0.2.2{policy}"
+        ))
+        .unwrap()
+    };
+    let remote = parse_pool_spec(
+        "iface=lan,server=192.0.2.1,cidr=10.0.0.0/24,lease=1h,relay=192.0.2.100=10.0.0.1",
+    )
+    .unwrap();
+    let source = remote.1.relays[0].source;
+    for policy in [
+        "",
+        ",reservationsOnly=true",
+        ",start=192.0.2.10,end=192.0.2.20,reserve=02:00:00:00:00:01=192.0.2.100",
+    ] {
+        for pools in [
+            [local(policy), remote.clone()],
+            [remote.clone(), local(policy)],
+        ] {
+            assert!(matches!(
+                ServerOptions::new(pools, None),
+                Err(ConfigError::Pool { source: PoolError::IncludesRelaySource(ip), .. }) if ip == source
+            ));
+        }
+    }
+    assert!(ServerOptions::new([local(",exclude=192.0.2.100"), remote.clone()], None).is_ok());
+    let guest = ("guest".parse().unwrap(), remote.1);
+    assert!(ServerOptions::new([local(""), guest], None).is_ok());
 }

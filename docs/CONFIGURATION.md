@@ -58,7 +58,7 @@ yourself, keep the server reachable for unicast renewal and release.
 | `server` | required | Reachable IPv4 address of this server, advertised as Option 54. |
 | `cidr` | required | The clients' network, such as `192.168.50.0/24`. For an on-link server, `mask` can instead specify the prefix of the network containing `server`. |
 | `lease` | required | How long a lease lasts, from `60s` to `7d`. Units are `s`, `m`, `h` and `d`. |
-| `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. |
+| `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. Every address in the range must be a usable host. |
 | `router` | not sent | Default gateway for clients. Without it, they get no route to other networks. |
 | `dns` | not sent | DNS servers for clients. |
 | `ntp` | not sent | Time servers for clients. |
@@ -67,17 +67,17 @@ yourself, keep the server reachable for unicast renewal and release.
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
 | `preserveClientName` | `false` | Keeps valid DHCPREQUEST Option 12 names in memory for [named inventory](DEPLOYMENT.md#lease-inventory). |
 | `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
-| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. A server, router or relay gateway inside the range must be explicitly excluded. |
+| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. Explicitly exclude any server, router, relay gateway or relay source inside the range. |
 | `reservationsOnly` | `false` | Offers and renews leases only for MACs listed in this pool's `reservations`. An empty list disables allocation. MAC addresses can be spoofed. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
 On each interface, put the directly attached pool first if there is one.
 Every subsequent pool must list relays. Client networks on the same
-interface must be disjoint. Exclude all server addresses on the interface
-from allocation, including those advertised by other pools. If the first
-pool has an off-subnet server address, all pools on that interface require
-a relay for acquisition.
+interface must be disjoint. Keep all server and relay source addresses on
+the interface out of dynamic allocation and reservations, including those
+used by other pools. If the first pool has an off-subnet server address,
+all pools on that interface require a relay for acquisition.
 
 For example, to keep two infrastructure addresses out of the range, set
 `"exclusions": ["192.168.50.110", "192.168.50.111"]`. In a `--pool`
