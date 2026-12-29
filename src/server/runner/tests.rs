@@ -507,6 +507,47 @@ fn acks_wait_for_the_injected_lease_store() {
 }
 
 #[test]
+fn a_blocked_offer_does_not_count_as_a_failed_probe() {
+    use crate::server::{AddressState, ProbeOutcome, Server};
+    use crate::wire::{ClientIdentity, encode_discover};
+
+    let link = lane("lan", 1);
+    let iface = link.iface;
+    let mut store = MemoryStore {
+        fail: true,
+        ..MemoryStore::default()
+    };
+    let mut server = Server::start(vec![link], true, Some(&mut store)).unwrap();
+    let source = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68);
+    let [conflict, clear] = [0, 1].map(|client| {
+        let (raw, n) = encode_discover(7, client_mac(client), 0, &ClientIdentity::default(), &[]);
+        let Some(ServerAction::Probe(probe)) =
+            server.on_packet(iface, source, &raw[..n], secs(0)).unwrap()
+        else {
+            panic!("expected an ARP probe")
+        };
+        probe
+    });
+
+    let now = secs(1);
+    assert_eq!(
+        server.finish_probe(conflict, ProbeOutcome::Conflict, now),
+        None
+    );
+    assert!(server.save_error(iface).is_some());
+    let address = clear.addr();
+    assert_eq!(
+        server.finish_probe(clear, ProbeOutcome::NoConflict, now),
+        None
+    );
+    assert_eq!(server.probes_failed, 0);
+    let pool = server.pools().next().unwrap().1;
+    let row = pool.addresses(now).find(|row| row.addr == address).unwrap();
+    assert_eq!(row.state, AddressState::Free);
+    assert_eq!(pool.allocation_stats().failures, 1);
+}
+
+#[test]
 fn probed_acks_wait_for_the_injected_lease_store() {
     check_ack_persistence(Assign::AfterProbe);
 }

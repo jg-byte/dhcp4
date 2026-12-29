@@ -370,8 +370,9 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
             // Keep observations of conflicts during an outage. No new offer
             // may use a table whose durable state is still uncertain.
             if link.failed_at.is_some() && outcome == ProbeOutcome::NoConflict {
+                // Release the hold and count the failed allocation. The
+                // adapter already has a valid no-conflict result to report.
                 link.pools[pool].finish_probe(offer, ProbeOutcome::Failed, now);
-                self.probes_failed += 1;
                 return Ok(None);
             }
             let next = link.pools[pool].resolve_probe(
