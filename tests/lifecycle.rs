@@ -12,7 +12,7 @@ use std::time::Duration;
 use dhcp4::arp::{build_arp_probe, is_arp_conflict};
 use dhcp4::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
-    Timer,
+    Timer, TimerInput,
 };
 use dhcp4::config::{ClientOptions, ServerOptions};
 use dhcp4::lease::{Lease, Mtu};
@@ -262,7 +262,9 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
     let expiry = at(second + u64::from(rebound.timers.lease_secs()));
     let old = client.applied().unwrap();
     assert_eq!(old.expires_at().boot_time(), expiry.0);
-    let expired = client.on_timer(expiry, false, false, |_| Err(())).unwrap();
+    let expired = client
+        .on_timer(expiry, TimerInput::default(), |_| Err(()))
+        .unwrap();
     assert_eq!(expired, Timer::Expired(old));
     assert_eq!(client.phase(), Phase::Init);
     assert_eq!(client.applied(), None);

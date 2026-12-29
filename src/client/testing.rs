@@ -98,17 +98,19 @@ impl State {
     ) -> (Self, Action) {
         self.tick(
             LeaseAge::from_secs(lease_elapsed_secs),
-            retransmit_due,
+            TimerInput {
+                retry_due: retransmit_due,
+                manual_renewal: false,
+            },
             fresh_xid,
-            false,
         )
     }
 
-    fn tick(mut self, age: LeaseAge, due: bool, fresh_xid: u32, manual: bool) -> (Self, Action) {
+    fn tick(mut self, age: LeaseAge, input: TimerInput, fresh_xid: u32) -> (Self, Action) {
         let fresh = || Ok::<_, std::convert::Infallible>(TransactionId::new(fresh_xid));
         let Ok(tick) = match &mut self {
-            Self::Acquiring(state) => state.tick(due, fresh),
-            Self::Leased(state) => state.phase.tick(state.lease, age, due, manual, fresh),
+            Self::Acquiring(state) => state.tick(input.retry_due, fresh),
+            Self::Leased(state) => state.phase.tick(state.lease, age, input, fresh),
         };
         match tick {
             Tick::Wait => (self, Action::None),
@@ -127,9 +129,11 @@ impl State {
             Self::Acquiring(_) => (self, Action::None),
             Self::Leased(_) => self.tick(
                 LeaseAge::from_secs(lease_elapsed_secs),
-                false,
+                TimerInput {
+                    retry_due: false,
+                    manual_renewal: true,
+                },
                 fresh_xid,
-                true,
             ),
         }
     }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::reply::Response;
 use super::{
     AcquireState, ClientConfig, ClientRequest, LeaseAge, LeasePhase, LeaseState, State, Tick,
-    TransactionId,
+    TimerInput, TransactionId,
 };
 use crate::lease::{Lease, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
 use crate::wire::Packet;
@@ -212,13 +212,15 @@ pub enum Phase {
 /// Supply nondecreasing [`BootTime`] values from the same clock for all events.
 ///
 /// ```
-/// use dhcp4::client::{BootTime, ClientConfig, Phase, Session, Timer, TransactionId};
+/// use dhcp4::client::{BootTime, ClientConfig, Phase, Session, Timer, TimerInput, TransactionId};
 /// use std::time::Duration;
 ///
 /// let cfg = ClientConfig::new([2, 0, 0, 0, 0, 1]);
 /// let mut client = Session::new(cfg, None, Default::default());
 /// let now = BootTime(Duration::ZERO);
-/// let timer = client.on_timer(now, true, false, |_| Ok::<_, ()>(TransactionId::new(42))).unwrap();
+/// let timer = client
+///     .on_timer(now, TimerInput::default(), |_| Ok::<_, ()>(TransactionId::new(42)))
+///     .unwrap();
 /// assert!(matches!(timer, Timer::Send(_)));
 /// assert_eq!(client.phase(), Phase::Selecting);
 /// assert!(client.live_lease(now).is_none());
@@ -415,19 +417,20 @@ impl<'cfg> Session<'cfg> {
         self.state().timeout(age, retry)
     }
 
-    /// Advance timers. Set `due` for a scheduled retransmission and `manual`
-    /// to request early renewal. Only a new transaction invokes `fresh`.
+    /// Advance the session's deadlines and handle any external timer signals.
+    /// Only a new transaction invokes `fresh`.
     pub fn on_timer<E>(
         &mut self,
         now: BootTime,
-        due: bool,
-        manual: bool,
+        input: TimerInput,
         fresh: impl FnOnce(Start) -> Result<TransactionId, E>,
     ) -> Result<Timer, E> {
         let tick = match &mut self.phase {
-            Ownership::Acquiring(state) => state.tick(due, || fresh(Start::Acquisition))?,
+            Ownership::Acquiring(state) => {
+                state.tick(input.retry_due, || fresh(Start::Acquisition))?
+            }
             Ownership::Leased(phase, binding) => {
-                phase.tick(binding.lease, binding.age(now), due, manual, || {
+                phase.tick(binding.lease, binding.age(now), input, || {
                     fresh(Start::Renewal)
                 })?
             }

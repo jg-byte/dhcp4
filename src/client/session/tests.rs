@@ -22,7 +22,7 @@ pub(super) fn packet(lease: Lease, xid: u32, kind: MessageType) -> Packet {
 pub(super) fn send(session: &mut Session, now: BootTime, fresh: Option<Start>) -> Transmission {
     let mut expected = fresh;
     let tick = session
-        .on_timer(now, true, false, |start| {
+        .on_timer(now, TimerInput::RETRY, |start| {
             assert_eq!(Some(start), expected.take());
             Ok::<_, ()>(TransactionId::new(7))
         })
@@ -257,7 +257,7 @@ fn fresh_id_failure_changes_neither_phase_nor_request_time() {
     let state = session.state();
     assert!(
         session
-            .on_timer(at(1800), true, false, |_| Err(()))
+            .on_timer(at(1800), TimerInput::RETRY, |_| Err(()))
             .is_err()
     );
     assert_eq!(session.state(), state);

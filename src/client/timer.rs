@@ -10,6 +10,25 @@ use super::{
 use crate::lease::Lease;
 use std::time::Duration;
 
+/// External signals for [`Session::on_timer`](super::Session::on_timer).
+/// Both can occur on one wakeup. The default checks only the session's own
+/// deadlines and starts acquisition if the session is new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimerInput {
+    /// The retransmission timer has fired.
+    pub retry_due: bool,
+    /// Request early renewal of a bound lease.
+    pub manual_renewal: bool,
+}
+
+impl TimerInput {
+    /// A scheduled retransmission with no manual request.
+    pub const RETRY: Self = Self {
+        retry_due: true,
+        manual_renewal: false,
+    };
+}
+
 /// Time since the first REQUEST that established the current binding.
 #[derive(Clone, Copy)]
 pub(super) struct LeaseAge(Duration);
@@ -130,8 +149,7 @@ impl LeasePhase {
         &mut self,
         lease: Lease,
         age: LeaseAge,
-        due: bool,
-        manual: bool,
+        input: TimerInput,
         fresh: impl FnOnce() -> Result<TransactionId, E>,
     ) -> Result<Tick, E> {
         let timers = lease.timers;
@@ -142,9 +160,13 @@ impl LeasePhase {
         }
         let rebind = elapsed >= u64::from(timers.t2_secs());
         let (xid, attempt) = match *self {
-            Self::Bound if manual || elapsed >= u64::from(timers.t1_secs()) => (fresh()?, 0),
+            Self::Bound if input.manual_renewal || elapsed >= u64::from(timers.t1_secs()) => {
+                (fresh()?, 0)
+            }
             Self::Renewing { xid, .. } if rebind => (xid, 0),
-            Self::Renewing { xid, attempt } | Self::Rebinding { xid, attempt } if due => {
+            Self::Renewing { xid, attempt } | Self::Rebinding { xid, attempt }
+                if input.retry_due =>
+            {
                 (xid, attempt.saturating_add(1))
             }
             _ => return Ok(Tick::Wait),

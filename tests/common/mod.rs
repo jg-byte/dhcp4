@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use dhcp4::client::{BootTime, Received, Session, Timer, TransactionId, Transmission};
+use dhcp4::client::{BootTime, Received, Session, Timer, TimerInput, TransactionId, Transmission};
 use dhcp4::lease::{Lease, UnicastIpv4};
 use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
 use dhcp4::wire::{DnrOption, DomainName, Mtu};
@@ -20,7 +20,9 @@ pub fn at(secs: u64) -> BootTime {
 /// Drive the real timer with a deterministic transaction ID.
 pub fn transmit(client: &mut Session<'_>, now: BootTime, xid: u32) -> Transmission {
     let timer = client
-        .on_timer(now, false, false, |_| Ok::<_, ()>(TransactionId::new(xid)))
+        .on_timer(now, TimerInput::default(), |_| {
+            Ok::<_, ()>(TransactionId::new(xid))
+        })
         .unwrap();
     let Timer::Send(tx) = timer else {
         panic!("expected transmission, got {timer:?}")

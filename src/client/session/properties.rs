@@ -5,17 +5,15 @@
 
 use super::tests::{MAC, at, bound, packet};
 use super::*;
-use crate::client::RenewTarget;
 use crate::client::tests::sample_lease;
+use crate::client::{MAX_REQUEST_RETRIES, RenewTarget};
 use crate::lease::LeaseTimers;
 use crate::wire::{ClientIdentity, MessageType, decode_server};
 use proptest::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
-    Retry,
-    Manual,
-    Wait,
+    Timer(TimerInput),
     Ack,
     OtherServer,
     Stale,
@@ -24,11 +22,36 @@ enum Event {
     Nak,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AckCase {
+    Valid,
+    WrongXid,
+    WrongMac,
+    OtherServer,
+    WrongIp,
+    InstallFailure,
+}
+
+fn ack_case() -> impl Strategy<Value = AckCase> {
+    prop_oneof![
+        Just(AckCase::Valid),
+        Just(AckCase::WrongXid),
+        Just(AckCase::WrongMac),
+        Just(AckCase::OtherServer),
+        Just(AckCase::WrongIp),
+        Just(AckCase::InstallFailure),
+    ]
+}
+
 fn history() -> impl Strategy<Value = Vec<(u64, Event)>> {
+    let timer = (any::<bool>(), any::<bool>()).prop_map(|(retry_due, manual_renewal)| {
+        Event::Timer(TimerInput {
+            retry_due,
+            manual_renewal,
+        })
+    });
     let event = prop_oneof![
-        3 => Just(Event::Retry),
-        3 => Just(Event::Manual),
-        2 => Just(Event::Wait),
+        8 => timer,
         3 => Just(Event::Ack),
         2 => Just(Event::OtherServer),
         2 => Just(Event::Stale),
@@ -64,12 +87,10 @@ proptest! {
         for (delay, event) in events {
             now += delay;
             let age = now - origin;
-            let retry = matches!(event, Event::Retry);
-            let manual = matches!(event, Event::Manual);
-            if matches!(event, Event::Wait | Event::Retry | Event::Manual) {
-                let start = pending.is_none() && (manual || age >= 60) && age < 120;
+            if let Event::Timer(input) = event {
+                let start = pending.is_none() && (input.manual_renewal || age >= 60) && age < 120;
                 let mut drew_id = false;
-                let tick = session.on_timer(at(now), retry, manual, |kind| {
+                let tick = session.on_timer(at(now), input, |kind| {
                     assert_eq!(kind, Start::Renewal);
                     drew_id = true;
                     Ok::<_, ()>(TransactionId::new(next_id))
@@ -80,7 +101,7 @@ proptest! {
                     break;
                 }
                 let broadcast = age >= 90;
-                let send = start || pending.is_some_and(|r| retry || r.broadcast != broadcast);
+                let send = start || pending.is_some_and(|r| input.retry_due || r.broadcast != broadcast);
                 if send {
                     let r = pending.get_or_insert(Request { xid: next_id, first: now, broadcast });
                     if start {
@@ -147,12 +168,12 @@ proptest! {
     #[test]
     fn acquisition_preserves_identity_and_rejects_delayed_or_mismatched_replies(
         xid in any::<u32>(), gap in 0..100_000u64, offer_delay in 0..60u64,
-        retries in 0..=6u8, fault in 0..6u8,
+        retries in 0..=MAX_REQUEST_RETRIES + 1, case in ack_case(),
     ) {
         let lease = sample_lease();
 
         let mut session = Session::new(ClientConfig::new(MAC), None, InstallPolicy::default());
-        let tick = |session: &mut Session, now, new: bool| session.on_timer(at(now), true, false, |start| {
+        let tick = |session: &mut Session, now, new: bool| session.on_timer(at(now), TimerInput::RETRY, |start| {
             assert!(new);
             assert_eq!(start, Start::Acquisition);
             Ok::<_, ()>(TransactionId::new(xid))
@@ -168,7 +189,7 @@ proptest! {
         for n in 0..=retries {
             if n > 0 {
                 let result = tick(&mut session, started + u64::from(n), false);
-                if n == 6 {
+                if n > MAX_REQUEST_RETRIES {
                     prop_assert!(matches!(result, Timer::Restart));
                     prop_assert_eq!(session.phase(), Phase::Init);
                     break;
@@ -184,23 +205,24 @@ proptest! {
             prop_assert!(request.ciaddr.is_unspecified());
         }
         let mut ack = packet(lease, xid, MessageType::Ack);
-        match fault {
-            1 => ack.xid = xid.wrapping_add(1),
-            2 => ack.mac[5] ^= 1,
-            3 => ack.server_id = Some([198, 51, 100, 2].into()),
-            4 => ack.yiaddr = [198, 51, 100, 99].into(),
-            _ => (),
+        match case {
+            AckCase::Valid | AckCase::InstallFailure => (),
+            AckCase::WrongXid => ack.xid = xid.wrapping_add(1),
+            AckCase::WrongMac => ack.mac[5] ^= 1,
+            AckCase::OtherServer => ack.server_id = Some([198, 51, 100, 2].into()),
+            AckCase::WrongIp => ack.yiaddr = [198, 51, 100, 99].into(),
         }
         let now = at(started + 10);
         let response = session.on_packet(&ack, now);
-        if retries == 6 || (1..=4).contains(&fault) {
+        if retries > MAX_REQUEST_RETRIES || !matches!(case, AckCase::Valid | AckCase::InstallFailure) {
             prop_assert!(matches!(response, Received::Wait));
             prop_assert!(session.applied().is_none());
         } else {
             let Received::Apply(proposal) = response else { unreachable!() };
-            let installed = proposal.install(now, |_, _| Ok::<_, ()>(fault == 0)).unwrap();
+            let success = case == AckCase::Valid;
+            let installed = proposal.install(now, |_, _| Ok::<_, ()>(success)).unwrap();
             prop_assert_eq!(session.applied(), installed);
-            prop_assert_eq!(session.state().is_leased(), fault == 0);
+            prop_assert_eq!(session.state().is_leased(), success);
             if let Some(applied) = installed {
                 prop_assert_eq!(applied.expires_at.boot_time(), at(started + 3600).0);
             }
@@ -224,7 +246,7 @@ proptest! {
             let expected = if deadline == t1 { remaining } else { remaining.min(at(retry).0) };
             prop_assert_eq!(session.timeout(before, at(retry).0), expected);
             prop_assert_eq!(session.timeout(end, at(retry).0), Duration::ZERO);
-            let tick = session.on_timer(end, false, false, |_| Ok::<_, ()>(TransactionId::new(0))).unwrap();
+            let tick = session.on_timer(end, TimerInput::default(), |_| Ok::<_, ()>(TransactionId::new(0))).unwrap();
             if deadline == life {
                 prop_assert!(matches!(tick, Timer::Expired(_)));
             } else {

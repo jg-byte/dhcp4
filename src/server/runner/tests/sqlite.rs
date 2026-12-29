@@ -2,7 +2,7 @@
 
 //! Exercise real on-disk transactions and process restarts with a logical clock.
 
-use super::{TempDirGuard, secs};
+use super::{CommitMode, TempDirGuard, secs};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::server::{
     AddressState, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
@@ -136,11 +136,11 @@ fn idle_maintenance_deletes_expired_claims_for_removed_subnets() {
     clock.set(10);
     lane.restore(&mut db).unwrap();
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
-    assert!(lane.commit_leases(secs(0), &mut db, false));
+    assert!(lane.commit_leases(secs(0), &mut db, CommitMode::IfDue));
     assert_eq!(db.load(&lane.iface).unwrap().len(), 1);
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(90)));
     clock.set(100);
-    assert!(lane.commit_leases(secs(90), &mut db, false));
+    assert!(lane.commit_leases(secs(90), &mut db, CommitMode::IfDue));
     assert_eq!(db.load(&lane.iface).unwrap(), []);
     assert_eq!(lane.maintenance_in(secs(90)), None);
 }
@@ -303,12 +303,12 @@ fn moving_a_binding_publishes_both_addresses_together() {
     let mut lane = super::Lane::new(iface, vec![Pool::try_new(cfg).unwrap()]);
     lane.restore(&mut store).unwrap();
     assert!(lane.pools[0].bind_to(&owner, new, secs(0), Target::Transaction(&mut lane.staged)));
-    assert!(!lane.commit_leases(secs(0), &mut store, false));
+    assert!(!lane.commit_leases(secs(0), &mut store, CommitMode::IfDue));
     assert_eq!(store.load(&iface).unwrap(), [old]);
     assert_eq!(lane.pools[0].records(secs(0)).collect::<Vec<_>>(), [old]);
 
     clock.set(5);
-    assert!(lane.commit_leases(secs(5), &mut store, false));
+    assert!(lane.commit_leases(secs(5), &mut store, CommitMode::IfDue));
     let moved = LeaseRecord {
         address: new,
         remaining: Duration::from_secs(3595),
@@ -340,7 +340,7 @@ fn newer_grant_wins_after_a_reservation_moves_and_is_removed() {
     let mut lane = super::Lane::new(iface, vec![Pool::try_new(moved).unwrap()]);
     lane.restore(&mut db).unwrap();
     assert!(lane.pools[0].commit(&owner, new_ip, secs(0)));
-    assert!(lane.commit_leases(secs(0), &mut db, false));
+    assert!(lane.commit_leases(secs(0), &mut db, CommitMode::IfDue));
     drop(db);
 
     let mut db = open();
@@ -356,7 +356,7 @@ fn newer_grant_wins_after_a_reservation_moves_and_is_removed() {
         LeaseState::Retired(owner)
     );
     pool.release(&owner, older.address, secs(0));
-    assert!(restored.commit_leases(secs(0), &mut db, false));
+    assert!(restored.commit_leases(secs(0), &mut db, CommitMode::IfDue));
     let rows = db.load(&iface).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].address, new_ip);

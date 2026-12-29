@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use super::probes::{Probe, Probes};
-use super::{Incoming, Lane};
+use super::{CommitMode, Incoming, Lane};
 use crate::arp::ipc::Token;
 use crate::config::ServerOptions;
 use crate::server::transaction::Target;
@@ -177,7 +177,7 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
                 })?;
                 // Reconcile retired grants and expired rows before exposing
                 // the restored allocator to callers.
-                if !lane.commit_leases(MonoTime::default(), store, false) {
+                if !lane.commit_leases(MonoTime::default(), store, CommitMode::IfDue) {
                     let error = lane
                         .save_error
                         .take()
@@ -381,7 +381,9 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
                 now,
                 Target::Transaction(&mut link.staged),
             );
-            if outcome == ProbeOutcome::Conflict && !link.commit_leases(now, store, false) {
+            if outcome == ProbeOutcome::Conflict
+                && !link.commit_leases(now, store, CommitMode::IfDue)
+            {
                 return Ok(None);
             }
             next.and_then(|decision| link.pools[pool].after_probe(decision, now))
@@ -434,7 +436,7 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
     pub(super) fn maintain(&mut self, now: MonoTime) {
         for lane in &mut self.lanes {
             if let Some(store) = self.store.as_deref_mut() {
-                lane.commit_leases(now, store, false);
+                lane.commit_leases(now, store, CommitMode::IfDue);
             } else if lane.maintenance_in(now) == Some(Duration::ZERO) {
                 lane.prune(now);
                 for pool in &mut lane.pools {
@@ -450,7 +452,7 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
         if let Some(store) = self.store.as_deref_mut() {
             let mut failed = false;
             for lane in &mut self.lanes {
-                failed |= !lane.commit_leases(now, store, true);
+                failed |= !lane.commit_leases(now, store, CommitMode::Flush);
             }
             if failed {
                 return Err(io::Error::other("final DHCP lease commit failed"));

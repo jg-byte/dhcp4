@@ -663,7 +663,7 @@ fn atomic_lease_persistence_roundtrip_and_same_boot_aging() {
     assert!(lane.commit_leases(
         secs(2),
         &mut store(&dir.0, "boot-1", Duration::from_secs(500)),
-        false
+        CommitMode::IfDue
     ));
     assert!(dir.0.join("vlan10.leases").exists());
     assert!(!dir.0.join(".vlan10.leases.tmp").exists());
@@ -782,14 +782,14 @@ fn failed_snapshots_wait_for_the_retry_delay() {
         };
         let mut lane = lane("vlan10", 10);
         let at = |elapsed: Duration| MonoTime::new(start.saturating_add(elapsed));
-        assert!(!lane.commit_leases(at(Duration::ZERO), &mut store, true));
+        assert!(!lane.commit_leases(at(Duration::ZERO), &mut store, CommitMode::Flush));
         store.fail = false;
         for elapsed in [Duration::ZERO, just_short] {
             if start.checked_add(elapsed).is_none() {
                 continue;
             }
             assert!(
-                !lane.commit_leases(at(elapsed), &mut store, false),
+                !lane.commit_leases(at(elapsed), &mut store, CommitMode::IfDue),
                 "retried {elapsed:?} after {start:?}"
             );
             assert_eq!(
@@ -799,7 +799,7 @@ fn failed_snapshots_wait_for_the_retry_delay() {
         }
         if start.checked_add(COMMIT_RETRY).is_some() {
             assert!(store.tables.is_empty());
-            assert!(lane.commit_leases(at(COMMIT_RETRY), &mut store, false));
+            assert!(lane.commit_leases(at(COMMIT_RETRY), &mut store, CommitMode::IfDue));
             assert!(store.tables.contains_key(&lane.iface));
             assert_eq!(lane.failed_at, None);
         }
@@ -865,7 +865,7 @@ impl Server {
             now,
             Some(&mut self.store),
         );
-        self.lanes[0].commit_leases(now, &mut self.store, false);
+        self.lanes[0].commit_leases(now, &mut self.store, CommitMode::IfDue);
         answer
     }
 
@@ -873,7 +873,7 @@ impl Server {
     fn restart(&mut self, crash: bool) {
         if !crash {
             let now = self.now();
-            self.lanes[0].commit_leases(now, &mut self.store, true);
+            self.lanes[0].commit_leases(now, &mut self.store, CommitMode::Flush);
         }
         self.store.fail = false;
         self.booted = self.store.now;
@@ -1196,12 +1196,12 @@ fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
     let lane = &mut server.lanes[0];
     // The changed reservation must be recorded before any later grant.
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
-    assert!(lane.commit_leases(secs(0), &mut server.store, false));
+    assert!(lane.commit_leases(secs(0), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
-    assert!(lane.commit_leases(secs(59), &mut server.store, false));
+    assert!(lane.commit_leases(secs(59), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.saves, 1);
     server.store.now = Duration::from_secs(70);
-    assert!(lane.commit_leases(secs(60), &mut server.store, false));
+    assert!(lane.commit_leases(secs(60), &mut server.store, CommitMode::IfDue));
     assert_eq!(
         server.store.tables[&iface].0,
         format!("02:00:00:00:00:01 {ip} 3530\n")
@@ -1211,10 +1211,10 @@ fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
         Some(Duration::from_secs(3530))
     );
     server.store.now = Duration::from_secs(3600);
-    assert!(lane.commit_leases(secs(3590), &mut server.store, false));
+    assert!(lane.commit_leases(secs(3590), &mut server.store, CommitMode::IfDue));
     assert_eq!(server.store.tables[&iface].0, "");
     assert_eq!(lane.maintenance_in(secs(3590)), None);
-    assert!(lane.commit_leases(secs(6000), &mut server.store, false));
+    assert!(lane.commit_leases(secs(6000), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.saves, 3);
 }
 
@@ -1226,10 +1226,14 @@ fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
     let lane = &mut server.lanes[0];
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
     server.store.fail = true;
-    assert!(!lane.commit_leases(secs(0), &mut server.store, false));
+    assert!(!lane.commit_leases(secs(0), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.maintenance_in(secs(0)), Some(COMMIT_RETRY));
     server.store.fail = false;
-    assert!(lane.commit_leases(MonoTime::new(COMMIT_RETRY), &mut server.store, false));
+    assert!(lane.commit_leases(
+        MonoTime::new(COMMIT_RETRY),
+        &mut server.store,
+        CommitMode::IfDue
+    ));
     assert_eq!(server.store.tables[&lane.iface].0, "");
     assert_eq!(lane.maintenance_in(secs(10)), None);
     assert_eq!((lane.saves, lane.saves_failed), (1, 1));
@@ -1247,16 +1251,16 @@ fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
     store.now = Duration::from_secs(30);
     let mut lane = Lane::new(iface, vec![Pool::new(cfg.clone()).unwrap()]);
     lane.restore(&mut store).unwrap();
-    assert!(lane.commit_leases(secs(0), &mut store, false));
+    assert!(lane.commit_leases(secs(0), &mut store, CommitMode::IfDue));
     let before = store.tables[&iface].clone();
     assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
 
     store.fail = true;
-    assert!(!lane.commit_leases(secs(60), &mut store, false));
+    assert!(!lane.commit_leases(secs(60), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface], before);
     store.now = Duration::from_secs(95);
     store.fail = false;
-    assert!(lane.commit_leases(secs(65), &mut store, false));
+    assert!(lane.commit_leases(secs(65), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface].0, "declined 192.0.2.202 25\n");
     let mut restarted = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
     restarted.restore(&mut store).unwrap();
@@ -1264,7 +1268,7 @@ fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
         restarted.maintenance_in(secs(24)),
         Some(Duration::from_secs(1))
     );
-    assert!(restarted.commit_leases(secs(25), &mut store, false));
+    assert!(restarted.commit_leases(secs(25), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface].0, "");
 }
 

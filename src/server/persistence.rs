@@ -54,6 +54,44 @@ impl Claim {
 }
 
 impl<L> Pool<L> {
+    /// Queue deletions without losing the storage keys needed for a retry.
+    pub(super) fn mark_expired(&mut self, now: MonoTime) {
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.lease.durable_lifetime().is_some_and(|t| t.passed(now)) {
+                self.pending.insert(self.ip_of(index));
+            }
+        }
+        for (&ip, claim) in &self.withdrawn {
+            if claim.lifetime.passed(now) {
+                self.pending.insert(ip);
+            }
+        }
+    }
+
+    /// Drop expired claims and find the next durable deadline in the same pass.
+    pub(super) fn prune_expired(&mut self, now: MonoTime) -> Option<Lifetime> {
+        let mut next = None;
+        let mut keep = |lifetime: Lifetime| {
+            let remaining = lifetime.remaining(now);
+            if remaining.is_zero() {
+                return false;
+            }
+            if next.is_none_or(|t: Lifetime| remaining < t.remaining(now)) {
+                next = Some(lifetime);
+            }
+            true
+        };
+        for slot in &mut self.slots {
+            if let Some(lifetime) = slot.lease.durable_lifetime()
+                && !keep(lifetime)
+            {
+                slot.lease = Lease::Free;
+            }
+        }
+        self.withdrawn.retain(|_, claim| keep(claim.lifetime));
+        next
+    }
+
     fn slot_record(address: Ipv4Addr, lease: &Lease, now: MonoTime) -> Option<LeaseRecord> {
         let remaining = lease.durable_lifetime()?.remaining(now);
         let state = match lease {

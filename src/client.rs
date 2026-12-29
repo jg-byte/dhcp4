@@ -28,6 +28,7 @@ pub use session::{
     Transmission,
 };
 
+pub use timer::TimerInput;
 use timer::{LeaseAge, Tick};
 
 use crate::lease::{Ipv4Cidr, Lease, UnicastIpv4, renew_backoff_secs, retry_backoff_secs};

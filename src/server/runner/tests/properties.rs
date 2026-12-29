@@ -3,15 +3,16 @@
 //! Run the client and server over in-memory datagrams and a logical clock.
 //! Only delivery, relay forwarding and storage are simulated.
 
-use super::{Lane, MemoryStore, Origin, exchange, secs};
+use super::{CommitMode, Lane, MemoryStore, Origin, exchange, secs};
 use crate::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Received, RenewTarget, Session, Timer,
-    TransactionId, Transmission,
+    TimerInput, TransactionId, Transmission,
 };
 use crate::config::ServerOptions;
 use crate::lease::Lease;
 use crate::server::{
-    Assign, IfaceName, LocalRateLimiter, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
+    Assign, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState, LeaseStore,
+    LocalRateLimiter, MonoTime, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
     parse_pool_spec,
 };
 use crate::wire::{
@@ -19,6 +20,8 @@ use crate::wire::{
     decode_server, encode_discover, encode_release, encode_request,
 };
 use proptest::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -46,7 +49,7 @@ fn at(now: u64) -> BootTime {
 
 fn transmit(client: &mut Session<'_>, now: u64, xid: u32) -> Transmission {
     let tick = client
-        .on_timer(at(now), false, false, |_| {
+        .on_timer(at(now), TimerInput::default(), |_| {
             Ok::<_, ()>(TransactionId::new(xid))
         })
         .unwrap();
@@ -153,6 +156,33 @@ impl<'s> Network<'s> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenewalCase {
+    Valid,
+    WrongSource,
+    WrongPort,
+    NonzeroHops,
+    WrongMac,
+    UnexpectedClientId,
+    RequestedIp,
+    ServerId,
+    RelayAgentInfo,
+}
+
+fn renewal_case() -> impl Strategy<Value = RenewalCase> {
+    prop_oneof![
+        Just(RenewalCase::Valid),
+        Just(RenewalCase::WrongSource),
+        Just(RenewalCase::WrongPort),
+        Just(RenewalCase::NonzeroHops),
+        Just(RenewalCase::WrongMac),
+        Just(RenewalCase::UnexpectedClientId),
+        Just(RenewalCase::RequestedIp),
+        Just(RenewalCase::ServerId),
+        Just(RenewalCase::RelayAgentInfo),
+    ]
+}
+
 proptest! {
     #[test]
     fn shared_server_lease_survives_restart_renewal_and_rebinding(
@@ -217,7 +247,7 @@ proptest! {
     #[test]
     fn remote_renewal_needs_the_live_holder_and_a_direct_sender(
         age in prop_oneof![Just(59u64), Just(60), 0..120u64],
-        loaded in any::<bool>(), fault in 0u8..=8,
+        loaded in any::<bool>(), case in renewal_case(),
     ) {
         let server = Ipv4Addr::new(192, 0, 2, 1);
         let pool = remote(server, 24, 600, ",reserve=02:00:00:00:00:01=10.0.0.2");
@@ -230,19 +260,19 @@ proptest! {
         let mut sender = Origin { source: SocketAddrV4::new(ADDRESS, 68), hops: 0 };
         let (bytes, len) = encode_request(1, MAC, 0, ADDRESS, None, None, &ClientIdentity::default(), &[]);
         let (mut pkt, _) = decode_server(&bytes[..len]).unwrap();
-        match fault {
-            0 => {}
-            1 => sender.source.set_ip(GATEWAY),
-            2 => sender.source.set_port(67),
-            3 => sender.hops = 1,
-            4 => pkt.mac[5] = 2,
-            5 => pkt.client_id = ClientId::from_bytes(&[1, 2]),
-            6 => pkt.requested_ip = Some(ADDRESS),
-            7 => pkt.server_id = Some(server),
-            _ => pkt.relay_agent_info = crate::wire::Option82::from_bytes(&[1, 1, 1]),
+        match case {
+            RenewalCase::Valid => (),
+            RenewalCase::WrongSource => sender.source.set_ip(GATEWAY),
+            RenewalCase::WrongPort => sender.source.set_port(67),
+            RenewalCase::NonzeroHops => sender.hops = 1,
+            RenewalCase::WrongMac => pkt.mac[5] = 2,
+            RenewalCase::UnexpectedClientId => pkt.client_id = ClientId::from_bytes(&[1, 2]),
+            RenewalCase::RequestedIp => pkt.requested_ip = Some(ADDRESS),
+            RenewalCase::ServerId => pkt.server_id = Some(server),
+            RenewalCase::RelayAgentInfo => pkt.relay_agent_info = crate::wire::Option82::from_bytes(&[1, 1, 1]),
         }
         let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, now, None);
-        if loaded && age < 60 && fault == 0 {
+        if loaded && age < 60 && case == RenewalCase::Valid {
             prop_assert_eq!(reply.unwrap().msg_type, MessageType::Ack);
         } else {
             prop_assert_eq!(reply, None);
@@ -358,21 +388,84 @@ proptest! {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteFailure {
+    Refused,
+    OutcomeUnknown,
+}
+
+fn write_failure() -> impl Strategy<Value = WriteFailure> {
+    prop_oneof![
+        Just(WriteFailure::Refused),
+        Just(WriteFailure::OutcomeUnknown)
+    ]
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LeaseOperation {
+    Bind,
+    Release,
+    Decline,
+    Offer,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StoreEvent {
+    Restart,
+    Request {
+        client: u8,
+        slot: u8,
+        operation: LeaseOperation,
+        failure: Option<WriteFailure>,
+    },
+}
+
+fn store_history() -> impl Strategy<Value = Vec<(u64, StoreEvent)>> {
+    let operation = prop_oneof![
+        2 => Just(LeaseOperation::Bind),
+        1 => Just(LeaseOperation::Release),
+        1 => Just(LeaseOperation::Decline),
+        1 => Just(LeaseOperation::Offer),
+    ];
+    let failure = prop_oneof![2 => Just(None), 1 => write_failure().prop_map(Some)];
+    let request =
+        (0u8..4, 0u8..4, operation, failure).prop_map(|(client, slot, operation, failure)| {
+            StoreEvent::Request {
+                client,
+                slot,
+                operation,
+                failure,
+            }
+        });
+    let event = prop_oneof![5 => request, 1 => Just(StoreEvent::Restart)];
+    let elapsed = prop_oneof![5 => 0u64..10, 1 => Just(60), 1 => Just(600)];
+    prop::collection::vec((elapsed, event), 1..55)
+}
+
+type Rows = BTreeMap<Ipv4Addr, (LeaseState, Duration)>;
+
+fn rows_at(now: Duration, records: impl IntoIterator<Item = LeaseRecord>) -> Rows {
+    records
+        .into_iter()
+        .map(|row| (row.address, (row.state, now + row.remaining)))
+        .collect()
+}
+
 /// Model a store keyed by address on one interface. A failed write can
 /// have reached disk even though the caller received an error.
 #[derive(Default)]
 struct IncrementalStore {
-    rows: std::collections::BTreeMap<Ipv4Addr, (crate::server::LeaseState, Duration)>,
+    rows: Rows,
     time: Duration,
-    failure: u8,
+    failure: Option<WriteFailure>,
 }
 
-impl crate::server::LeaseStore for IncrementalStore {
-    fn load(&mut self, _: &IfaceName) -> std::io::Result<Vec<crate::server::LeaseRecord>> {
+impl LeaseStore for IncrementalStore {
+    fn load(&mut self, _: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         Ok(self
             .rows
             .iter()
-            .map(|(&address, &(state, until))| crate::server::LeaseRecord {
+            .map(|(&address, &(state, until))| LeaseRecord {
                 address,
                 state,
                 remaining: until.saturating_sub(self.time),
@@ -380,16 +473,11 @@ impl crate::server::LeaseStore for IncrementalStore {
             .collect())
     }
 
-    fn commit(
-        &mut self,
-        _: &IfaceName,
-        batch: crate::server::LeaseBatch<'_>,
-    ) -> std::io::Result<()> {
-        use crate::server::LeaseChange;
-        if self.failure == 1 {
-            return Err(std::io::Error::other("write refused"));
+    fn commit(&mut self, _: &IfaceName, batch: LeaseBatch<'_>) -> io::Result<()> {
+        if self.failure == Some(WriteFailure::Refused) {
+            return Err(io::Error::other("write refused"));
         }
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for change in batch.changes() {
             let address = match change {
                 LeaseChange::Upsert(row) => {
@@ -404,8 +492,8 @@ impl crate::server::LeaseStore for IncrementalStore {
             };
             assert!(seen.insert(address), "two operations on one address");
         }
-        if self.failure == 2 {
-            return Err(std::io::Error::other("commit result unknown"));
+        if self.failure == Some(WriteFailure::OutcomeUnknown) {
+            return Err(io::Error::other("commit result unknown"));
         }
         Ok(())
     }
@@ -414,20 +502,18 @@ impl crate::server::LeaseStore for IncrementalStore {
 proptest! {
     #[test]
     fn removing_a_subnet_preserves_claims_until_the_original_expiry(
-        age in 0u64..=60, elapsed in 0u64..=60, failure in 1u8..=2,
+        age in 0u64..=60, elapsed in 0u64..=60, failure in write_failure(),
     ) {
         use super::COMMIT_RETRY;
-        use crate::server::{LeaseStore, MonoTime};
 
         let iface = "lan".parse().unwrap();
         let mut snapshot = MemoryStore::default();
         let saved = "02:00:00:00:00:01 10.0.1.100 60\ndeclined 10.0.1.101 60\n";
         snapshot.tables.insert(iface, (saved.into(), Duration::ZERO));
         let mut delta = IncrementalStore {
-            rows: snapshot.load(&iface).unwrap().into_iter()
-                .map(|r| (r.address, (r.state, r.remaining))).collect(),
+            rows: rows_at(Duration::ZERO, snapshot.load(&iface).unwrap()),
             time: Duration::from_secs(age),
-            failure,
+            failure: Some(failure),
         };
         snapshot.now = delta.time;
 
@@ -442,15 +528,15 @@ proptest! {
 
         // Retry an uncertain write even if the claims expired during backoff.
         delta.time += Duration::from_secs(elapsed);
-        prop_assert!(!db_lane.commit_leases(secs(elapsed), &mut delta, true));
-        delta.failure = 0;
+        prop_assert!(!db_lane.commit_leases(secs(elapsed), &mut delta, CommitMode::Flush));
+        delta.failure = None;
         delta.time += COMMIT_RETRY;
         snapshot.now = delta.time;
         let now = MonoTime::new(Duration::from_secs(elapsed) + COMMIT_RETRY);
         let mut expected = snapshot.load(&iface).unwrap();
         expected.retain(|row| !row.remaining.is_zero());
-        prop_assert!(db_lane.commit_leases(now, &mut delta, false));
-        prop_assert!(file_lane.commit_leases(now, &mut snapshot, true));
+        prop_assert!(db_lane.commit_leases(now, &mut delta, CommitMode::IfDue));
+        prop_assert!(file_lane.commit_leases(now, &mut snapshot, CommitMode::Flush));
 
         for store in [&mut snapshot as &mut dyn LeaseStore, &mut delta] {
             prop_assert_eq!(store.load(&iface).unwrap(), &expected[..]);
@@ -462,13 +548,8 @@ proptest! {
     }
 
     #[test]
-    fn incremental_commits_match_full_snapshots_after_retries(
-        events in prop::collection::vec((0u8..4, 0u8..4, 0u8..6, 0u8..6, prop_oneof![
-            5 => 0u64..10, 1 => Just(60), 1 => Just(600)
-        ]), 1..55)
-    ) {
+    fn incremental_commits_match_full_snapshots_after_retries(events in store_history()) {
         use crate::server::transaction::Target;
-        use crate::server::{LeaseOwner, MonoTime};
         let (iface, cfg) = parse_pool_spec(
             "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=60s,start=192.0.2.10,end=192.0.2.13",
         ).unwrap();
@@ -476,22 +557,22 @@ proptest! {
         let mut lane = new_lane();
         let mut store = IncrementalStore::default();
         let mut start = Duration::ZERO;
-        for (client, slot, operation, failure, elapsed) in events {
+        for (elapsed, event) in events {
             store.time += Duration::from_secs(elapsed);
-            store.failure = failure;
-            let now = MonoTime::new(store.time.checked_sub(start).unwrap());
-            let ip = Ipv4Addr::new(192, 0, 2, slot + 10);
-            let owner = LeaseOwner::from([2, 0, 0, 0, 0, client + 1]);
-            if operation == 5 {
+            let StoreEvent::Request { client, slot, operation, failure } = event else {
                 // A crash can also happen before a failed commit is retried.
                 lane = new_lane();
                 lane.restore(&mut store).unwrap();
                 start = store.time;
                 continue;
-            }
+            };
+            store.failure = failure;
+            let now = MonoTime::new(store.time.checked_sub(start).unwrap());
+            let ip = Ipv4Addr::new(192, 0, 2, slot + 10);
+            let owner = LeaseOwner::from([2, 0, 0, 0, 0, client + 1]);
             let visible = |lane: &Lane| lane.pools[0].records(now).collect::<Vec<_>>();
             let before_retry = visible(&lane);
-            if !lane.commit_leases(now, &mut store, false) {
+            if !lane.commit_leases(now, &mut store, CommitMode::IfDue) {
                 prop_assert_eq!(visible(&lane), before_retry);
                 continue;
             }
@@ -499,25 +580,23 @@ proptest! {
             let pool = &mut lane.pools[0];
             let target = Target::Transaction(&mut lane.staged);
             match operation {
-                0 | 1 => { pool.bind_to(&owner, ip, now, target); }
-                2 => pool.release_to(&owner, ip, now, target),
-                3 => { pool.decline_to(&owner, ip, now, target); }
-                _ => { pool.allocate_offer(&owner, Some(ip), now, Assign::Directly); }
+                LeaseOperation::Bind => { pool.bind_to(&owner, ip, now, target); }
+                LeaseOperation::Release => pool.release_to(&owner, ip, now, target),
+                LeaseOperation::Decline => { pool.decline_to(&owner, ip, now, target); }
+                LeaseOperation::Offer => { pool.allocate_offer(&owner, Some(ip), now, Assign::Directly); }
             }
             prop_assert_eq!(&visible(&lane), &confirmed);
-            if lane.commit_leases(now, &mut store, false) {
-                let full = lane.pools[0].records(now)
-                    .map(|r| (r.address, (r.state, store.time + r.remaining))).collect();
+            if lane.commit_leases(now, &mut store, CommitMode::IfDue) {
+                let full = rows_at(store.time, lane.pools[0].records(now));
                 prop_assert_eq!(&store.rows, &full);
             } else {
                 prop_assert_eq!(visible(&lane), confirmed);
             }
         }
-        store.failure = 0;
+        store.failure = None;
         let now = MonoTime::new(store.time.checked_sub(start).unwrap());
-        prop_assert!(lane.commit_leases(now, &mut store, true));
-        let full = lane.pools[0].records(now)
-            .map(|r| (r.address, (r.state, store.time + r.remaining))).collect();
+        prop_assert!(lane.commit_leases(now, &mut store, CommitMode::Flush));
+        let full = rows_at(store.time, lane.pools[0].records(now));
         prop_assert_eq!(store.rows, full);
     }
 }

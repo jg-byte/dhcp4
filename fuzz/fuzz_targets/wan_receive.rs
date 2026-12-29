@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dhcp4::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session, Timer,
-    TransactionId,
+    TimerInput, TransactionId,
 };
 use dhcp4::lease::Ipv4Cidr;
 use dhcp4::raw::{internet_checksum, with_checksum_status};
@@ -52,7 +52,9 @@ fn receive(input: &[u8]) -> Option<Phase> {
     let mut client = Session::new(cfg, None, InstallPolicy::default());
     let now = BootTime(Duration::ZERO);
     let timer = client
-        .on_timer(now, true, false, |_| Ok::<_, ()>(TransactionId::new(XID)))
+        .on_timer(now, TimerInput::RETRY, |_| {
+            Ok::<_, ()>(TransactionId::new(XID))
+        })
         .unwrap();
     assert!(matches!(timer, Timer::Send(_)));
     assert_eq!(client.phase(), Phase::Selecting);

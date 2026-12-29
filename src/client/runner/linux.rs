@@ -22,7 +22,7 @@ use crate::arp::{Observation, build_arp_announce_frame};
 use crate::cli::Identity;
 use crate::client::{
     AppliedLease, BootTime, ClientConfig, ClientRequest, InstallPolicy, PacerState, Received,
-    RenewTarget, Session, Start, Timer, TransactionId, Transmission,
+    RenewTarget, Session, Start, Timer, TimerInput, TransactionId, Transmission,
 };
 use crate::config::ClientOptions;
 use crate::lease::{Lease, Mtu};
@@ -180,11 +180,14 @@ impl ClientRunner<'_> {
             .record_tx(self.epoch.elapsed().as_secs(), attempt, jitter);
     }
 
-    fn drive_timers(&mut self, manual: bool) -> io::Result<()> {
-        let due = self.pacer.due(self.epoch.elapsed().as_secs());
+    fn drive_timers(&mut self, manual_renewal: bool) -> io::Result<()> {
+        let input = TimerInput {
+            retry_due: self.pacer.due(self.epoch.elapsed().as_secs()),
+            manual_renewal,
+        };
         let tick = self
             .session
-            .on_timer(BootTime(boot_time()?), due, manual, |start| {
+            .on_timer(BootTime(boot_time()?), input, |start| {
                 match start {
                     Start::Acquisition => self.sockets.begin_acquisition()?,
                     Start::Renewal => self.sockets.drain_udp(),

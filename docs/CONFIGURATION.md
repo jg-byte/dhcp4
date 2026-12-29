@@ -128,6 +128,10 @@ before use.
 
 - Pass times from a single nondecreasing boot clock to `on_timer`, `on_packet`
   and `Pending::install`. Supply a fresh `TransactionId` when requested.
+- Call `on_timer(now, input, fresh)` with `TimerInput::default()` to advance
+  the session or `TimerInput::RETRY` when a retransmission is due. Set
+  `input.manual_renewal` to request an early renewal, even if a retry is
+  due on the same wakeup.
 - Send the returned `Transmission` using `tx.request.encode(mac, tx.secs, identity, prl)`.
   Feed decoded packets to `on_packet` for validation.
 - On `Received::Apply`, call `pending.install(now, update)` after any conflict
