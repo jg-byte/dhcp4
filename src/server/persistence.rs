@@ -160,10 +160,13 @@ impl<L> Pool<L> {
         out
     }
 
+    pub(super) fn can_restore(&self, ip: Ipv4Addr) -> bool {
+        ip != self.cfg.server_id.get() && self.cfg.subnet.cidr().contains_host(ip)
+    }
+
     /// A policy change cannot revoke time already granted to a client.
     pub(super) fn restore_claim(&mut self, ip: Ipv4Addr, claim: Claim, now: MonoTime) -> bool {
-        let server = self.cfg.server_id.get();
-        if ip == server || !self.cfg.subnet.cidr().contains_host(ip) {
+        if !self.can_restore(ip) {
             return false;
         }
         if claim.lifetime.passed(now) {

@@ -58,10 +58,13 @@ remaining lifetime is retained because some devices lack a trusted clock.
 Library users can supply a [custom lease store](CONFIGURATION.md#lease-stores)
 and a [rate limiter](../src/server/rate_limit.rs).
 
-### Changing reservations or lease duration
+### Changing subnets, reservations or lease duration
 
-With `leaseDir` enabled, a restart preserves unexpired leases on each
-served subnet. If a new reservation displaces a lease on a managed address,
+With `leaseDir` enabled, temporarily removing a subnet from an interface
+preserves its leases and quarantines. Restoring the subnet on that interface
+before expiry keeps those addresses protected for the remaining time.
+
+If a new reservation displaces a lease on a managed address,
 `dhcp4ctl` shows it as `quarantined` until the original client releases it
 or the lease expires. The client can acquire its new address in the meantime.
 

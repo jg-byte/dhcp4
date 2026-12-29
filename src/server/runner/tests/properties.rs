@@ -413,6 +413,55 @@ impl crate::server::LeaseStore for IncrementalStore {
 
 proptest! {
     #[test]
+    fn removing_a_subnet_preserves_claims_until_the_original_expiry(
+        age in 0u64..=60, elapsed in 0u64..=60, failure in 1u8..=2,
+    ) {
+        use super::COMMIT_RETRY;
+        use crate::server::{LeaseStore, MonoTime};
+
+        let iface = "lan".parse().unwrap();
+        let mut snapshot = MemoryStore::default();
+        let saved = "02:00:00:00:00:01 10.0.1.100 60\ndeclined 10.0.1.101 60\n";
+        snapshot.tables.insert(iface, (saved.into(), Duration::ZERO));
+        let mut delta = IncrementalStore {
+            rows: snapshot.load(&iface).unwrap().into_iter()
+                .map(|r| (r.address, (r.state, r.remaining))).collect(),
+            time: Duration::from_secs(age),
+            failure,
+        };
+        snapshot.now = delta.time;
+
+        // Only the second subnet is still served on this interface.
+        let mut file_lane = super::lane("lan", 2);
+        let mut db_lane = super::lane("lan", 2);
+        file_lane.restore(&mut snapshot).unwrap();
+        db_lane.restore(&mut delta).unwrap();
+        let until_expiry = Duration::from_secs(60 - age);
+        prop_assert_eq!(file_lane.maintenance_in(secs(0)), Some(until_expiry));
+        prop_assert_eq!(db_lane.maintenance_in(secs(0)), Some(until_expiry));
+
+        // Retry an uncertain write even if the claims expired during backoff.
+        delta.time += Duration::from_secs(elapsed);
+        prop_assert!(!db_lane.commit_leases(secs(elapsed), &mut delta, true));
+        delta.failure = 0;
+        delta.time += COMMIT_RETRY;
+        snapshot.now = delta.time;
+        let now = MonoTime::new(Duration::from_secs(elapsed) + COMMIT_RETRY);
+        let mut expected = snapshot.load(&iface).unwrap();
+        expected.retain(|row| !row.remaining.is_zero());
+        prop_assert!(db_lane.commit_leases(now, &mut delta, false));
+        prop_assert!(file_lane.commit_leases(now, &mut snapshot, true));
+
+        for store in [&mut snapshot as &mut dyn LeaseStore, &mut delta] {
+            prop_assert_eq!(store.load(&iface).unwrap(), &expected[..]);
+            let mut restored = super::lane("lan", 1);
+            restored.restore(store).unwrap();
+            let rows = restored.pools[0].records(secs(0)).collect::<Vec<_>>();
+            prop_assert_eq!(rows, &expected[..]);
+        }
+    }
+
+    #[test]
     fn incremental_commits_match_full_snapshots_after_retries(
         events in prop::collection::vec((0u8..4, 0u8..4, 0u8..6, 0u8..6, prop_oneof![
             5 => 0u64..10, 1 => Just(60), 1 => Just(600)

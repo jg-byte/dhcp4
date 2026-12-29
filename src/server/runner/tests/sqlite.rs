@@ -116,6 +116,36 @@ fn transactions_are_atomic_isolated_and_age_rows_individually() {
 }
 
 #[test]
+fn idle_maintenance_deletes_expired_claims_for_removed_subnets() {
+    let dir = TempDirGuard::new("sqlite-removed");
+    let clock = Cell::new(0);
+    let mut db =
+        SqliteLeaseStore::open(&dir.0, "boot", || Duration::from_secs(clock.get())).unwrap();
+    let mut lane = super::lane("lan", 1);
+    let expired = LeaseRecord {
+        remaining: Duration::from_secs(10),
+        ..binding(10)
+    };
+    write(
+        &mut db,
+        lane.iface,
+        [expired, binding(11)].map(LeaseChange::Upsert),
+    )
+    .unwrap();
+
+    clock.set(10);
+    lane.restore(&mut db).unwrap();
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
+    assert!(lane.commit_leases(secs(0), &mut db, false));
+    assert_eq!(db.load(&lane.iface).unwrap().len(), 1);
+    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(90)));
+    clock.set(100);
+    assert!(lane.commit_leases(secs(90), &mut db, false));
+    assert_eq!(db.load(&lane.iface).unwrap(), []);
+    assert_eq!(lane.maintenance_in(secs(90)), None);
+}
+
+#[test]
 fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
     let dir = TempDirGuard::new("sqlite-ack");
     let (iface, cfg) = parse_pool_spec(SPEC).unwrap();
