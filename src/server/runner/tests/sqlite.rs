@@ -2,12 +2,13 @@
 
 //! Exercise real on-disk transactions and process restarts with a logical clock.
 
-use super::{CommitMode, TempDirGuard, secs};
+use super::{CommitMode, secs};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::server::{
     AddressState, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
     LeaseStore, Server, ServerAction, SqliteLeaseStore, parse_pool_spec,
 };
+use crate::test_support::TempDirGuard;
 use crate::wire::{ClientId, ClientIdentity, MessageType, decode, encode_discover, encode_request};
 use rusqlite::Connection;
 use std::cell::Cell;

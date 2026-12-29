@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use super::*;
 use crate::client::session::MtuOverride;
 use crate::lease::LeaseDeadline;
+use crate::test_support::TempDirGuard;
 
 use crate::wire::UnicastMac;
 use std::path::PathBuf;
@@ -105,24 +106,6 @@ fn parses_and_rejects_recovery_records() {
         "3 198.51.100.10 33 - - 1024",
     ] {
         assert!(parse_recovery_record(bad).is_err(), "accepted {bad:?}");
-    }
-}
-
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(label: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("dhcp4c-{label}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
