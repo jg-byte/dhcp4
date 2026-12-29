@@ -95,7 +95,7 @@ impl LeaseRecord {
         if remaining == 0 {
             return;
         }
-        let (LeaseState::Bound(client) | LeaseState::Retired(client)) = &self.state else {
+        let Some(client) = self.state.owner() else {
             let _ = writeln!(out, "declined {ip} {remaining}");
             return;
         };

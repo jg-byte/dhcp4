@@ -35,12 +35,7 @@ struct DetachedLease {
 
 impl DetachedLease {
     fn record(&self, now: MonoTime) -> Option<LeaseRecord> {
-        let remaining = self.lifetime.remaining(now);
-        (!remaining.is_zero()).then_some(LeaseRecord {
-            address: self.address,
-            state: self.state,
-            remaining,
-        })
+        LeaseRecord::live(self.address, &self.state, self.lifetime, now)
     }
 }
 

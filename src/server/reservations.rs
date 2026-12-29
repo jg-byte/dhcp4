@@ -74,9 +74,8 @@ impl PoolConfig {
             .into_iter()
             .chain(self.relays.iter().map(|r| r.gateway))
         {
-            if (range.contains(&ip.get()) && !self.exclusions.contains(&ip.get()))
-                || index.by_ip.contains_key(&ip.get())
-            {
+            // Check the proposed reservations, which can differ from the live list.
+            if self.has_dynamic_slot(ip.get()) || index.by_ip.contains_key(&ip.get()) {
                 return Err(PoolError::IncludesGateway(ip));
             }
         }

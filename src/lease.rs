@@ -40,6 +40,12 @@ impl LeaseDeadline {
         Duration::from_nanos(self.0.get())
     }
 
+    /// An installed lease stays live until the exact deadline, including its
+    /// last fractional second. Installation requires a whole second instead.
+    pub(crate) fn is_live(self, now: Duration) -> bool {
+        now < self.boot_time()
+    }
+
     /// Time left at `now`, or zero once it has passed.
     #[must_use]
     pub fn remaining(self, now: Duration) -> Duration {

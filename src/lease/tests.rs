@@ -13,11 +13,10 @@ fn kernel_lifetime_spends_probe_and_queue_time_and_rejects_unusable_deadlines() 
         lease.lifetime(now + Duration::from_millis(5_100)),
         NonZeroU32::new(54)
     );
-    for at in [
-        expiry.saturating_sub(Duration::from_nanos(1)),
-        expiry,
-        expiry + Duration::from_secs(1),
-    ] {
+    let last_ns = expiry.saturating_sub(Duration::from_nanos(1));
+    assert!(lease.is_live(last_ns));
+    assert!(!lease.is_live(expiry));
+    for at in [last_ns, expiry, expiry + Duration::from_secs(1)] {
         assert_eq!(lease.lifetime(at), None);
     }
     let maximum = now + Duration::from_secs(u64::from(MAX_LEASE_SECS));

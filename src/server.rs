@@ -196,9 +196,14 @@ impl PoolConfig {
         self.subnet.cidr().contains(self.server_id.get())
     }
 
-    /// Include slots that a live reservation reload could enable later.
+    /// A reservation reload can enable any non-excluded slot, even in
+    /// reservations-only mode.
+    fn has_dynamic_slot(&self, ip: Ipv4Addr) -> bool {
+        self.dynamic_range().contains(&ip) && !self.exclusions.contains(&ip)
+    }
+
     pub(crate) fn may_assign(&self, address: UnicastIpv4) -> bool {
-        (self.dynamic_range().contains(&address.get()) && !self.exclusions.contains(&address.get()))
+        self.has_dynamic_slot(address.get())
             || self.reservations.iter().any(|&(_, ip)| ip == address)
     }
 
@@ -223,8 +228,7 @@ impl PoolConfig {
         let start = u32::from(self.pool_start.get());
         let end = u32::from(self.pool_end.get());
         let distance = end.checked_sub(start).ok_or(PoolError::Reversed)?;
-        let server = self.server_id.get();
-        if self.dynamic_range().contains(&server) && !self.exclusions.contains(&server) {
+        if self.has_dynamic_slot(self.server_id.get()) {
             return Err(PoolError::IncludesServer);
         }
         let span = usize::try_from(distance)

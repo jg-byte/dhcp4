@@ -35,6 +35,15 @@ pub enum LeaseState {
     Quarantined,
 }
 
+impl LeaseState {
+    pub(super) fn owner(&self) -> Option<&LeaseOwner> {
+        match self {
+            Self::Bound(owner) | Self::Retired(owner) => Some(owner),
+            Self::Quarantined => None,
+        }
+    }
+}
+
 /// One durable claim. The key is the interface together with the address.
 /// Each row has its own remaining lifetime, measured at load or commit time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -404,7 +404,11 @@ impl<'cfg> Session<'cfg> {
         let Ownership::Leased(_, binding) = &self.phase else {
             return None;
         };
-        (now.0 < binding.applied.expires_at.boot_time()).then_some(binding.lease)
+        binding
+            .applied
+            .expires_at
+            .is_live(now.0)
+            .then_some(binding.lease)
     }
 
     /// Delay until the next event, bounded by T1, T2 or expiry.
@@ -448,7 +452,7 @@ impl<'cfg> Session<'cfg> {
         // An ACK queued before expiry can be read after it.
         if self
             .applied()
-            .is_some_and(|old| old.expires_at.boot_time() <= now.0)
+            .is_some_and(|old| !old.expires_at.is_live(now.0))
         {
             return Received::Deconfigure(self.reset());
         }
@@ -537,7 +541,7 @@ impl Pending<'_> {
             Ownership::Acquiring(_) => None,
         };
         if now.0 < self.received.0
-            || previous.is_some_and(|old| old.expires_at.boot_time() <= now.0)
+            || previous.is_some_and(|old| !old.expires_at.is_live(now.0))
             || self.next.applied.expires_at.lifetime(now.0).is_none()
             || !update(previous, self.next.applied)?
         {

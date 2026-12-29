@@ -305,7 +305,7 @@ impl ClientRunner<'_> {
         }
         // Network operations may consume the last seconds of either lease.
         // Never restore or publish an expired assignment.
-        let live = |now| previous.is_none_or(|old| old.expires_at.boot_time() > now);
+        let live = |now| previous.is_none_or(|old| old.expires_at.is_live(now));
         let installed = pending.install(BootTime(boot_time()?), |old, next| {
             self.network
                 .update(old, next, || boot_time().is_ok_and(live))

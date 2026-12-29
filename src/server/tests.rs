@@ -220,6 +220,35 @@ fn exclusions_apply_to_requests_probes_reload_and_saved_leases() {
 }
 
 #[test]
+fn reservation_reload_and_probe_policy_agree_on_eligible_addresses() {
+    let mut cfg = test_pool().cfg;
+    let ip = |n| uip(192, 0, 2, n);
+    cfg.reservations_only = true;
+    cfg.exclusions.insert(ip(11).get());
+    let fixed = ([2, 0, 0, 0, 0, 1], ip(20));
+    cfg.reservations = vec![fixed];
+    let mut pool = Pool::try_new(cfg).unwrap();
+    for n in 9..=21 {
+        let address = ip(n);
+        let eligible = matches!(n, 10 | 12 | 20);
+        assert_eq!(pool.cfg.may_assign(address), eligible);
+        assert_eq!(
+            pool.cfg
+                .probe_ranges(true)
+                .any(|r| r.contains(&address.get())),
+            eligible
+        );
+        assert_eq!(pool.owns_ip(address.get()), n == 20);
+    }
+
+    let reserve = |n| vec![fixed, ([2, 0, 0, 0, 0, 2], ip(n))];
+    assert!(pool.replace_reservations(reserve(11), secs(0)).is_err());
+    pool.replace_reservations(reserve(12), secs(0)).unwrap();
+    assert!(pool.owns_ip(ip(12).get()));
+    assert!(!pool.owns_ip(ip(11).get()));
+}
+
+#[test]
 fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
     let mut cfg = test_pool().cfg;
     cfg.reservations_only = true;

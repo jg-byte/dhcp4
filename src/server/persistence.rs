@@ -31,6 +31,23 @@ impl Lease {
     }
 }
 
+impl LeaseRecord {
+    /// Expired claims are absent from snapshots and become deletes in a batch.
+    pub(super) fn live(
+        address: Ipv4Addr,
+        state: &LeaseState,
+        lifetime: Lifetime,
+        now: MonoTime,
+    ) -> Option<Self> {
+        let remaining = lifetime.remaining(now);
+        (!remaining.is_zero()).then_some(Self {
+            address,
+            state: *state,
+            remaining,
+        })
+    }
+}
+
 impl Claim {
     pub(super) fn new(client: Option<&Client>, remaining: Duration, now: MonoTime) -> Self {
         let limit = if client.is_some() {
@@ -93,29 +110,21 @@ impl<L> Pool<L> {
     }
 
     fn slot_record(address: Ipv4Addr, lease: &Lease, now: MonoTime) -> Option<LeaseRecord> {
-        let remaining = lease.durable_lifetime()?.remaining(now);
+        let lifetime = lease.durable_lifetime()?;
         let state = match lease {
             Lease::Bound(b) => LeaseState::Bound(b.client),
             Lease::Retired(b) => LeaseState::Retired(b.client),
             Lease::Quarantined(_) => LeaseState::Quarantined,
             _ => return None,
         };
-        (!remaining.is_zero()).then_some(LeaseRecord {
-            address,
-            remaining,
-            state,
-        })
+        LeaseRecord::live(address, &state, lifetime, now)
     }
 
     fn withdrawn_record(address: Ipv4Addr, claim: &Claim, now: MonoTime) -> Option<LeaseRecord> {
-        let remaining = claim.lifetime.remaining(now);
-        (!remaining.is_zero()).then(|| LeaseRecord {
-            address,
-            remaining,
-            state: claim
-                .client
-                .map_or(LeaseState::Quarantined, LeaseState::Retired),
-        })
+        let state = claim
+            .client
+            .map_or(LeaseState::Quarantined, LeaseState::Retired);
+        LeaseRecord::live(address, &state, claim.lifetime, now)
     }
 
     pub(super) fn records(&self, now: MonoTime) -> impl Iterator<Item = LeaseRecord> + '_ {
@@ -244,13 +253,9 @@ impl<L> Pool<L> {
     }
 
     pub(super) fn restore_record(&mut self, record: &LeaseRecord, now: MonoTime) -> bool {
-        let client = match &record.state {
-            LeaseState::Bound(c) | LeaseState::Retired(c) => Some(c),
-            LeaseState::Quarantined => None,
-        };
         self.restore_claim(
             record.address,
-            Claim::new(client, record.remaining, now),
+            Claim::new(record.state.owner(), record.remaining, now),
             now,
         )
     }
