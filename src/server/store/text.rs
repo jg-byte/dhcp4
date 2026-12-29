@@ -8,22 +8,25 @@ use crate::wire::{ClientId, parse_mac};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-impl LeaseRecord {
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug)]
+pub(super) struct Snapshot {
+    pub(super) records: Vec<LeaseRecord>,
+    pub(super) rebase: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Snapshot {
     /// A damaged row may be the only record of an active grant. Reject the
     /// whole file before restoring anything. Standalone imports can still
     /// recover individual valid rows with parse_snapshot.
-    #[cfg(any(target_os = "linux", test))]
-    pub(super) fn decode_file(
-        bytes: &[u8],
-        boot_id: &str,
-        clock: &impl super::BootClock,
-    ) -> std::io::Result<Vec<Self>> {
+    pub(super) fn decode(bytes: &[u8], boot_id: &str, now: Duration) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind::InvalidData};
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(InvalidData, e))?;
         if text.trim().is_empty() {
             return Err(Error::new(InvalidData, "empty lease file"));
         }
-        let mut age = Duration::ZERO;
+        let mut age = None;
         let mut rows = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (i, line) in text.lines().enumerate() {
@@ -34,20 +37,24 @@ impl LeaseRecord {
                 // An empty boot ID is encoded as two adjacent spaces.
                 let (id, seconds) = header.split_once(' ').ok_or_else(invalid)?;
                 let saved = seconds.parse().map_err(|_| invalid())?;
-                if !id.is_empty() && id == boot_id {
-                    age = clock.now()?.saturating_sub(Duration::from_secs(saved));
-                }
+                age = super::age_on_boot(boot_id, now, id, saved);
             } else if !line.trim().is_empty() {
-                let record = Self::parse(line, age).ok_or_else(invalid)?;
+                let record =
+                    LeaseRecord::parse(line, age.unwrap_or_default()).ok_or_else(invalid)?;
                 if !seen.insert(record.address) {
                     return Err(invalid());
                 }
                 rows.push(record);
             }
         }
-        Ok(rows)
+        Ok(Self {
+            rebase: !boot_id.is_empty() && age.is_none() && !rows.is_empty(),
+            records: rows,
+        })
     }
+}
 
+impl LeaseRecord {
     pub(in crate::server) fn parse_snapshot(
         text: &str,
         age: Duration,
@@ -115,25 +122,28 @@ mod tests {
     #[test]
     fn snapshots_age_only_on_the_same_boot() {
         let rows = "02:00:00:00:00:02 192.0.2.12 250\ndeclined 192.0.2.14 120\n";
-        let clock = || Duration::from_secs(150);
-        for (header, boot, age) in [
-            ("#boot a 100\n", "a", 50),
-            ("#boot a 160\n", "a", 0),
-            ("#boot a 100\n", "b", 0),
-            ("#boot  100\n", "", 0),
-            ("", "a", 0),
+        let now = Duration::from_secs(150);
+        for (header, boot, age, rebase) in [
+            ("#boot a 100\n", "a", 50, false),
+            ("#boot a 160\n", "a", 0, false),
+            ("#boot a 100\n", "b", 0, true),
+            ("#boot a 100\n", "", 0, false),
+            ("#boot  100\n", "", 0, false),
+            ("#boot  100\n", "a", 0, true),
+            ("", "a", 0, true),
         ] {
             let input = format!("{header}{rows}");
-            let records = LeaseRecord::decode_file(input.as_bytes(), boot, &clock).unwrap();
+            let snapshot = Snapshot::decode(input.as_bytes(), boot, now).unwrap();
+            assert_eq!(snapshot.rebase, rebase);
+            let records = snapshot.records;
             assert_eq!(records.len(), 2);
             assert_eq!(records[0].remaining, Duration::from_secs(250 - age));
             assert_eq!(records[1].remaining, Duration::from_secs(120 - age));
             assert_eq!(records[1].state, LeaseState::Quarantined);
         }
-        assert_eq!(
-            LeaseRecord::decode_file(b"#boot a 100\n", "a", &clock).unwrap(),
-            []
-        );
+        let empty = Snapshot::decode(b"#boot a 100\n", "b", now).unwrap();
+        assert_eq!(empty.records, []);
+        assert!(!empty.rebase);
     }
 
     #[test]
@@ -145,7 +155,7 @@ mod tests {
             b"declined 192.0.2.12 60\n\xff\xfe",
             b"declined 192.0.2.12 60\n02:00:00:00:00:02 192.0.2.12 250\n",
         ] {
-            let err = LeaseRecord::decode_file(bytes, "a", &|| Duration::ZERO).unwrap_err();
+            let err = Snapshot::decode(bytes, "a", Duration::ZERO).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         }
     }

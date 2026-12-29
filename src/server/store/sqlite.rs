@@ -192,11 +192,7 @@ fn decode(row: &Row<'_>, boot_id: &str, now: Duration) -> Result<LeaseRecord, Da
     let seconds = row.get::<_, u64>(4)?;
     let saved_boot: String = row.get(5)?;
     let saved_at = row.get::<_, u64>(6)?;
-    let age = if !boot_id.is_empty() && boot_id == saved_boot {
-        now.saturating_sub(Duration::from_secs(saved_at))
-    } else {
-        Duration::ZERO
-    };
+    let age = super::age_on_boot(boot_id, now, &saved_boot, saved_at).unwrap_or_default();
     Ok(LeaseRecord {
         address,
         state,

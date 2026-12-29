@@ -12,10 +12,9 @@ use std::time::Duration;
 /// One `<iface>.leases` file per interface in an exclusively locked directory.
 ///
 /// Each file starts with a `#boot <boot_id> <seconds>` line recording the boot
-/// it was saved in and how long that boot had been running. A file saved
-/// earlier in the same boot is aged by the time since; a file from another
-/// boot, or without the line, is not aged, since a router without a real-time
-/// clock cannot tell how long it was down.
+/// it was saved in and how long that boot had been running. On the first
+/// load after a reboot, preserve the saved lifetimes and atomically record
+/// the new boot time so subsequent restarts count time from this load.
 pub struct FileLeaseStore<C = fn() -> Duration> {
     dir: Dir,
     path: PathBuf,
@@ -68,27 +67,33 @@ impl<C: BootClock> LeaseStore for FileLeaseStore<C> {
         else {
             return Ok(Vec::new());
         };
-        LeaseRecord::decode_file(&bytes, &self.boot_id, &self.boot_time)
-            .map_err(|e| in_file(&self.path.join(&name), &e))
+        let now = self.boot_time.now()?;
+        let snapshot = super::text::Snapshot::decode(&bytes, &self.boot_id, now)
+            .map_err(|e| in_file(&self.path.join(&name), &e))?;
+        if snapshot.rebase {
+            self.save(iface, now, snapshot.records.iter().copied())?;
+        }
+        Ok(snapshot.records)
     }
 
     fn commit(&mut self, iface: &IfaceName, batch: LeaseBatch<'_>) -> io::Result<()> {
-        self.buffer.clear();
-        for record in batch.snapshot() {
-            record.append(&mut self.buffer);
-        }
-        self.save(iface)
+        self.save(iface, self.boot_time.now()?, batch.snapshot())
     }
 }
 
 impl<C: BootClock> FileLeaseStore<C> {
-    fn save(&self, iface: &IfaceName) -> io::Result<()> {
+    fn save(
+        &mut self,
+        iface: &IfaceName,
+        now: Duration,
+        records: impl Iterator<Item = LeaseRecord>,
+    ) -> io::Result<()> {
+        self.buffer.clear();
+        for record in records {
+            record.append(&mut self.buffer);
+        }
         let (name, temp) = (format!("{iface}.leases"), format!(".{iface}.leases.tmp"));
-        let header = format!(
-            "#boot {} {}\n",
-            self.boot_id,
-            whole_secs_rounded_up(self.boot_time.now()?)
-        );
+        let header = format!("#boot {} {}\n", self.boot_id, whole_secs_rounded_up(now));
         // A temporary file left by a crash would block the next save.
         self.dir
             .remove(temp.as_ref())

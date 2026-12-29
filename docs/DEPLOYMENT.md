@@ -53,8 +53,10 @@ their deadlines. Clients must retransmit to receive a reply. If the server
 restarts first, it loads the last transaction that reached durable storage.
 
 Expired bindings and quarantines are removed even on idle links.
-Both backends age leases using elapsed boot time. Across boots, the saved
-remaining lifetime is retained because some devices lack a trusted clock.
+Both backends age leases using elapsed boot time. After a reboot, the first
+load preserves the saved time remaining because downtime is unknown. When
+a boot ID is available, the store records the new time before serving clients.
+Further restarts on that boot count elapsed time even after a crash.
 Library users can supply a [custom lease store](CONFIGURATION.md#lease-stores)
 and a [rate limiter](../src/server/rate_limit.rs).
 

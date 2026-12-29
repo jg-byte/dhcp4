@@ -17,6 +17,13 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+/// Only timestamps from the same known boot are comparable. A clock
+/// earlier than the rounded save time gives zero elapsed time.
+fn age_on_boot(boot_id: &str, now: Duration, saved_boot: &str, saved_at: u64) -> Option<Duration> {
+    (!boot_id.is_empty() && boot_id == saved_boot)
+        .then(|| now.saturating_sub(Duration::from_secs(saved_at)))
+}
+
 /// Durable states. Offers and in-flight probes are local to a running server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseState {
