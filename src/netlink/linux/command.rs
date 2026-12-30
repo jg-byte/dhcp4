@@ -18,14 +18,15 @@ use rustix::net::{
     recvfrom, send, socket_with,
 };
 
-use super::super::{
+use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
+use crate::netlink::message::build_link_state_msg;
+use crate::netlink::{
     AddressChange, AddressDump, AddressInfo, ConfigError, IfIndex, Ipv4Assignment, LinkInfo,
     LinkQuery, LinkReplyError, RouteDump, RouteInfo, build_addr_msg, build_default_route_msg,
-    build_get_addr_msg, build_get_link_msg, build_get_route_msg, build_link_state_msg,
-    build_mac_msg, build_mtu_msg, first_seq, is_off_subnet, parse_ack, parse_addr_dump,
-    parse_link_reply, parse_route_dump, request_id,
+    build_get_addr_msg, build_get_link_msg, build_get_route_msg, build_mac_msg, build_mtu_msg,
+    first_seq, is_off_subnet, parse_ack, parse_addr_dump, parse_link_reply, parse_route_dump,
+    request_id,
 };
-use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
 use crate::sys;
 use crate::wire::{Mtu, UnicastMac};
 

@@ -8,8 +8,9 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{AddressState, IfaceName};
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
+use crate::netlink::IfaceName;
+use crate::server::AddressState;
 
 pub(crate) const HEADER: [u8; 2] = [2, 1];
 pub(crate) const MAX_LEN: usize = 192 * 1024;

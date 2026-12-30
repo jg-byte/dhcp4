@@ -20,7 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The socket cannot be reached, or the answer is missing or not one this
 /// protocol defines.
 pub fn query(path: &Path, request: &Request) -> io::Result<Response> {
-    super::checked_reply(request, ask(&connect_path(path, TIMEOUT)?, request)?)
+    super::protocol::checked_reply(request, ask(&connect_path(path, TIMEOUT)?, request)?)
 }
 
 fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {

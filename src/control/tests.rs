@@ -3,7 +3,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use super::{
+use super::protocol::{
     Counts, DecodeError, Filter, HEADER_LEN, LEASE_LEN, Lease, MAX_RESPONSE_LEN, PAGE_LEN, Page,
     Pool, Probing, Query, REQUEST_LEN, Refusal, Request, Response, Saving, States, Statistics,
     Status, VERSION, follow,

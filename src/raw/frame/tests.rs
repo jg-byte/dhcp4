@@ -16,7 +16,7 @@ fn socket_activation_filters_match_the_native_programs() {
             .map(|i| [u32::from(i.code), u32::from(i.jt), u32::from(i.jf), i.k])
             .collect::<Vec<_>>()
     };
-    let filters: serde_json::Value = serde_json::from_str(include_str!("filters.json")).unwrap();
+    let filters: serde_json::Value = serde_json::from_str(include_str!("../filters.json")).unwrap();
     assert_eq!(
         filters,
         serde_json::json!({

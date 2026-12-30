@@ -18,7 +18,7 @@ use super::{
     from_kernel, parse_ack, parse_addr_dump, request_id,
 };
 use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
-use crate::netlink::{
+use crate::netlink::message::{
     AF_INET, AF_UNSPEC, DEFAULT_ROUTE_METRIC, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP, IFF_LOWER_UP,
     IFF_UP, IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfInfoMsg, NLM_F_CREATE,
     NLM_F_DUMP_INTR, NLM_F_REPLACE, NLMSG_DONE, NLMSG_ERROR, NLMSG_ERROR_MIN_LEN, NLMSG_HDR_LEN,

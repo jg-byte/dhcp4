@@ -4,7 +4,8 @@
 
 use std::net::Ipv4Addr;
 
-use super::{IfIndex, MAX_IPV4_PREFIX, is_off_subnet, parse_link_carrier_event};
+use super::message::MAX_IPV4_PREFIX;
+use super::{IfIndex, is_off_subnet, parse_link_carrier_event};
 
 /// The gateway is off-link exactly when its first `prefix` bits differ from
 /// the address's, and always for a host route.

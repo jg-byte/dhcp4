@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{
+use super::frame::{
     ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, Observation, build_arp_announce, build_arp_probe,
     conflicts, is_arp_conflict,
 };

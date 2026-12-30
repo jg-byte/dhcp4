@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{Layout, Options, layout};
+use super::options::{Layout, Options, layout};
 use crate::arp::engine::Allowed;
 use crate::config::ServerOptions;
 use crate::netlink::IfaceName;
