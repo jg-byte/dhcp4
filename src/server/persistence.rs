@@ -11,10 +11,7 @@ use crate::lease::MAX_LEASE_SECS;
 use crate::wire::{ClientId, parse_mac};
 
 use super::clock::whole_secs_rounded_up;
-use super::{
-    Binding, Client, DECLINE_QUARANTINE, Lease, LeaseEvent, Lifetime, MonoTime, Pool,
-    is_valid_subnet_host,
-};
+use super::{Binding, Client, DECLINE_QUARANTINE, Lease, LeaseEvent, Lifetime, MonoTime, Pool};
 
 /// A saved binding or decline.
 #[derive(Clone, Debug)]
@@ -147,7 +144,7 @@ impl<L> Pool<L> {
     /// A policy change cannot revoke time already granted to a client.
     pub(super) fn restore_claim(&mut self, ip: Ipv4Addr, claim: Claim, now: MonoTime) -> bool {
         let server = self.cfg.server_id.get();
-        if ip == server || !is_valid_subnet_host(ip, server, self.cfg.subnet_mask) {
+        if ip == server || !self.cfg.subnet.cidr().contains_host(ip) {
             return false;
         }
         if claim.lifetime.passed(now) {

@@ -8,9 +8,45 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use dhcp4::lease::{PrefixLen, UnicastIpv4};
+use dhcp4::client::{BootTime, Received, Session, Timer, TimerInput, TransactionId, Transmission};
+use dhcp4::lease::{Lease, UnicastIpv4};
 use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
 use dhcp4::wire::{DnrOption, DomainName, Mtu};
+
+pub fn at(secs: u64) -> BootTime {
+    BootTime(Duration::from_secs(secs))
+}
+
+/// Drive the real timer with a deterministic transaction ID.
+pub fn transmit(client: &mut Session<'_>, now: BootTime, xid: u32) -> Transmission {
+    let timer = client
+        .on_timer(now, TimerInput::default(), |_| {
+            Ok::<_, ()>(TransactionId::new(xid))
+        })
+        .unwrap();
+    let Timer::Send(tx) = timer else {
+        panic!("expected transmission, got {timer:?}")
+    };
+    tx
+}
+
+/// Only the interface update is simulated.
+pub fn install(client: &mut Session<'_>, ack: &dhcp4::wire::Packet, now: BootTime) -> Lease {
+    let Received::Apply(pending) = client.on_packet(ack, now) else {
+        panic!("expected lease proposal");
+    };
+    let expected = pending.lease();
+    let applied = pending
+        .install(now, |_, next| {
+            assert_eq!(next.ip(), expected.ip);
+            Ok::<_, ()>(true)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.applied(), Some(applied));
+    assert_eq!(client.live_lease(now), Some(expected));
+    expected
+}
 
 pub const LOOPBACKS: [Ipv4Addr; 6] = [
     Ipv4Addr::LOCALHOST,         // 127.0.0.1
@@ -38,8 +74,8 @@ pub fn uip(a: u8, b: u8, c: u8, d: u8) -> UnicastIpv4 {
 pub fn base_pool_cfg() -> PoolConfig {
     let adn = DomainName::parse("dns.lan.arpa").unwrap();
     PoolConfig {
-        server_id: uip(10, 0, 40, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 40, 1).into(),
+        subnet: "10.0.40.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 40, 10),
         pool_end: uip(10, 0, 40, 14),
         lease_secs: NonZeroU32::new(3600).unwrap(),

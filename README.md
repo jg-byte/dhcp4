@@ -71,6 +71,7 @@ cargo install --locked --git https://github.com/jg-byte/dhcp4
 | --- | --- | --- |
 | [client-wan.json](examples/client-wan.json) | `dhcp4c`, `dhcp4net` | Router's ISP connection |
 | [server-lan.json](examples/server-lan.json) | `dhcp4d`, `dhcp4arp` | LAN and guest network |
+| [server-relay.json](examples/server-relay.json) | `dhcp4d` | Two routed subnets sharing one server address |
 
 Installation and start commands: [examples](examples/README.md).
 

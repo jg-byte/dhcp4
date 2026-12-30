@@ -11,73 +11,72 @@ use std::time::Duration;
 
 use dhcp4::arp::{build_arp_probe, is_arp_conflict};
 use dhcp4::client::{
-    Action, ClientConfig, ClientRequest, LeasePhase, LeaseState, RenewTarget, State,
+    BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
+    Timer, TimerInput,
 };
 use dhcp4::config::{ClientOptions, ServerOptions};
-use dhcp4::lease::{Lease, Mtu, PrefixLen};
+use dhcp4::lease::{Lease, Mtu};
 use dhcp4::server::{DECLINE_QUARANTINE, DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig};
 use dhcp4::wire::{
     CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions, decode,
-    encode_decline, encode_discover, encode_release, encode_reply, encode_request,
+    encode_decline, encode_discover, encode_release, encode_reply,
 };
 
-use common::{base_pool_cfg, millis, uip};
+use common::{at, base_pool_cfg, install, millis, transmit, uip};
 
-fn drive_dora_with_prl(
+fn drive_dora_with_prl<'cfg>(
     pool: &mut Pool,
     mac: [u8; 6],
-    cfg: &ClientConfig<'_>,
+    cfg: &ClientConfig<'cfg>,
     prl: &[u8],
     now_ms: u64,
     xid: u32,
-) -> (State, Lease) {
+) -> (Session<'cfg>, Lease) {
     let id = ClientIdentity::default();
-    let (state, Action::Send(ClientRequest::Discover { xid: d_xid, .. })) =
-        State::INIT.on_tick(0, true, xid)
-    else {
-        panic!("expected Discover");
-    };
-    let (disc_raw, disc_len) = encode_discover(d_xid, mac, 0, &id, prl);
+    let mut client = Session::new(
+        *cfg,
+        None,
+        InstallPolicy {
+            baseline_mtu: Mtu::new(1500),
+            no_default_route: false,
+        },
+    );
+    let now = BootTime(Duration::from_millis(now_ms));
+    let discover = transmit(&mut client, now, xid);
+    assert!(matches!(discover.request, ClientRequest::Discover { .. }));
+    let (disc_raw, disc_len) = discover.request.encode(mac, discover.secs, &id, prl);
     let (_, off_raw, off_len) = pool
         .handle(&decode(&disc_raw[..disc_len]).unwrap(), millis(now_ms))
         .expect("server should reply with Offer");
     let off_pkt = decode(&off_raw[..off_len]).unwrap();
     assert_eq!(off_pkt.msg_type, MessageType::Offer);
 
-    let (state, Action::Send(ClientRequest::Request { offer, .. })) =
-        state.on_packet(cfg, &off_pkt)
-    else {
+    let Received::Send(tx) = client.on_packet(&off_pkt, now) else {
         panic!("expected Request after Offer");
     };
-    let (req_raw, req_len) = encode_request(
-        d_xid,
-        mac,
-        0,
-        Ipv4Addr::UNSPECIFIED,
-        Some(offer.ip.get()),
-        Some(offer.server_id.get()),
-        &id,
-        prl,
-    );
+    assert!(matches!(tx.request, ClientRequest::Request { .. }));
+    let (req_raw, req_len) = tx.request.encode(mac, tx.secs, &id, prl);
     let (_, ack_raw, ack_len) = pool
         .handle(&decode(&req_raw[..req_len]).unwrap(), millis(now_ms + 100))
         .expect("server should reply with Ack");
     let ack_pkt = decode(&ack_raw[..ack_len]).unwrap();
     assert_eq!(ack_pkt.msg_type, MessageType::Ack);
 
-    let (state, Action::ApplyLease(lease)) = state.on_packet(cfg, &ack_pkt) else {
-        panic!("expected ApplyLease after Ack");
-    };
-    (state, lease)
+    let lease = install(
+        &mut client,
+        &ack_pkt,
+        BootTime(Duration::from_millis(now_ms + 100)),
+    );
+    (client, lease)
 }
 
-fn drive_dora(
+fn drive_dora<'cfg>(
     pool: &mut Pool,
     mac: [u8; 6],
-    cfg: &ClientConfig<'_>,
+    cfg: &ClientConfig<'cfg>,
     now_ms: u64,
     xid: u32,
-) -> (State, Lease) {
+) -> (Session<'cfg>, Lease) {
     drive_dora_with_prl(pool, mac, cfg, DEFAULT_CLIENT_PRL, now_ms, xid)
 }
 
@@ -174,7 +173,7 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
     let mac = [0x02, 0x44, 0x55, 0x66, 0x77, 0x01];
     let cfg = ClientConfig::new(mac);
 
-    let (state, lease1) = drive_dora_with_prl(
+    let (mut client, lease1) = drive_dora_with_prl(
         &mut pool,
         mac,
         &cfg,
@@ -187,8 +186,9 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
     assert_eq!(lease1.gateway, Some(uip(10, 0, 40, 1)));
 
     // At T1, client enters Renewing and unicasts to Server 1.
-    let (state, act) = state.on_tick(u64::from(lease1.timers.t1_secs()), false, 0x4444_0002);
-    let Action::Send(ClientRequest::Renew { xid, target, .. }) = act else {
+    let first = 1 + u64::from(lease1.timers.t1_secs());
+    let renew = transmit(&mut client, at(first), 0x4444_0002);
+    let ClientRequest::Renew { xid, target, .. } = renew.request else {
         panic!("expected unicast Renew at T1");
     };
     assert_eq!(target, RenewTarget::Unicast(lease1.server_id));
@@ -209,46 +209,40 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
         relay_agent_info: None,
         giaddr: Ipv4Addr::UNSPECIFIED,
     };
-    let (ack_raw, ack_len) = encode_reply(xid, 0, mac, lease1.ip.get(), &updated_opts);
-    let (state, Action::ApplyLease(updated)) =
-        state.on_packet(&cfg, &decode(&ack_raw[..ack_len]).unwrap())
-    else {
-        panic!("expected updated lease ApplyLease");
-    };
+    let (ack_raw, ack_len) = encode_reply(xid.get(), 0, mac, lease1.ip.get(), &updated_opts);
+    let updated = install(
+        &mut client,
+        &decode(&ack_raw[..ack_len]).unwrap(),
+        at(first),
+    );
     assert_eq!(updated.ip, lease1.ip);
     assert_eq!(updated.gateway, Some(uip(10, 0, 40, 254)));
     assert_eq!(updated.mtu, Mtu::new(1420));
     assert_eq!(updated.timers.lease_secs(), 7200);
 
     // Unicast T1 fails (server unreachable); advancing to T2 switches to broadcast Rebinding.
-    let (renewing_state, act_t1) =
-        state.on_tick(u64::from(updated.timers.t1_secs()), false, 0x4444_0003);
+    let second = first + u64::from(updated.timers.t1_secs());
+    let rebind = first + u64::from(updated.timers.t2_secs());
+    let renew = transmit(&mut client, at(second), 0x4444_0003);
     assert!(matches!(
-        act_t1,
-        Action::Send(ClientRequest::Renew {
+        renew.request,
+        ClientRequest::Renew {
             target: RenewTarget::Unicast(_),
             ..
-        })
+        }
     ));
-    let (rebinding_state, act_t2) =
-        renewing_state.on_tick(u64::from(updated.timers.t2_secs()), false, 0x4444_0004);
-    assert!(matches!(
-        rebinding_state,
-        State::Leased(LeaseState {
-            phase: LeasePhase::Rebinding { .. },
-            ..
-        })
-    ));
-    let Action::Send(ClientRequest::Renew {
+    let tx = transmit(&mut client, at(rebind), 0x4444_0004);
+    assert_eq!(client.phase(), Phase::Rebinding);
+    let ClientRequest::Renew {
         xid: reb_xid,
         target: RenewTarget::Broadcast,
         ..
-    }) = act_t2
+    } = tx.request
     else {
         panic!("expected broadcast Rebind at T2");
     };
 
-    // Branch A: Failover server answers Rebinding ACK and becomes new server_id.
+    // Failover server answers the rebind and becomes the new server.
     let failover_srv = Ipv4Addr::new(10, 0, 40, 2);
     let failover_opts = ReplyOptions {
         server_id: failover_srv,
@@ -256,39 +250,34 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
         mtu: Mtu::new(1480),
         ..updated_opts
     };
-    let (fo_raw, fo_len) = encode_reply(reb_xid, 0, mac, updated.ip.get(), &failover_opts);
-    let (s_failover, Action::ApplyLease(rebound)) =
-        rebinding_state.on_packet(&cfg, &decode(&fo_raw[..fo_len]).unwrap())
-    else {
-        panic!("expected Rebinding failover ApplyLease");
-    };
+    let (fo_raw, fo_len) = encode_reply(reb_xid.get(), 0, mac, updated.ip.get(), &failover_opts);
+    let rebound = install(&mut client, &decode(&fo_raw[..fo_len]).unwrap(), at(rebind));
     assert_eq!(rebound.ip, updated.ip);
     assert_eq!(rebound.server_id.get(), failover_srv);
     assert_eq!(rebound.mtu, Mtu::new(1480));
-    assert!(matches!(
-        s_failover,
-        State::Leased(LeaseState {
-            phase: LeasePhase::Bound,
-            ..
-        })
-    ));
+    assert_eq!(client.phase(), Phase::Bound);
 
-    // Branch B: No server answers before lease expiry -> immediate Deconfig -> INIT -> Discover.
-    let (s_exp, a_exp) =
-        rebinding_state.on_tick(u64::from(updated.timers.lease_secs()), false, 0x4444_0005);
-    assert_eq!((s_exp, a_exp), (State::INIT, Action::Deconfig));
-    assert!(matches!(
-        s_exp.on_tick(0, true, 0x4444_0006),
-        (_, Action::Send(ClientRequest::Discover { .. }))
-    ));
+    // The new lease began with the first unanswered unicast, before T2.
+    // No further reply arrives before expiry.
+    let expiry = at(second + u64::from(rebound.timers.lease_secs()));
+    let old = client.applied().unwrap();
+    assert_eq!(old.expires_at().boot_time(), expiry.0);
+    let expired = client
+        .on_timer(expiry, TimerInput::default(), |_| Err(()))
+        .unwrap();
+    assert_eq!(expired, Timer::Expired(old));
+    assert_eq!(client.phase(), Phase::Init);
+    assert_eq!(client.applied(), None);
+    let discover = transmit(&mut client, expiry, 0x4444_0006);
+    assert!(matches!(discover.request, ClientRequest::Discover { .. }));
 }
 
 #[test]
 fn pool_exhaustion_reclamation_and_reservation_isolation() {
     let mac_res = [0x02, 0x99, 0x00, 0x00, 0x00, 0xaa];
     let cfg = PoolConfig {
-        server_id: uip(10, 0, 40, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 40, 1).into(),
+        subnet: "10.0.40.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 40, 11),
         pool_end: uip(10, 0, 40, 13),
         lease_secs: NonZeroU32::new(60).unwrap(),

@@ -3,6 +3,8 @@
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::client::session::MtuOverride;
+use crate::lease::LeaseDeadline;
 
 use crate::wire::UnicastMac;
 use std::path::PathBuf;
@@ -166,12 +168,12 @@ fn recovery_record_atomic_write_load_and_init_reboot_handoff() {
         reboot.on_tick(0, true, 0xabcd_1234),
         (
             State::Acquiring(AcquireState::Rebooting {
-                xid: 0xabcd_1234,
+                xid: crate::client::TransactionId::new(0xabcd_1234),
                 ip: loaded.ip,
                 attempt: 0,
             }),
             Action::Send(ClientRequest::RebootRequest {
-                xid: 0xabcd_1234,
+                xid: crate::client::TransactionId::new(0xabcd_1234),
                 ip: loaded.ip,
                 attempt: 0,
             })

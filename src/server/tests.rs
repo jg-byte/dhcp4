@@ -49,8 +49,8 @@ fn enforces_reservations_quarantine_and_option_omission() {
     let other_mac = [2, 0, 0, 0, 0, 0xbb];
 
     let mut pool = Pool::new(PoolConfig {
-        server_id: uip(10, 0, 10, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 10, 1).into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -128,10 +128,30 @@ fn relay() -> Relay {
     }
 }
 
+fn relay_origin(source: UnicastIpv4) -> Origin {
+    Origin {
+        source: SocketAddrV4::new(source.get(), 67),
+        hops: 1,
+    }
+}
+
+fn via_relay(pool: &mut Pool, pkt: &Packet, now: MonoTime) -> Option<ReplyDecision> {
+    let (_, request) = protocol::route(
+        std::slice::from_mut(pool),
+        pkt,
+        relay_origin(relay().source),
+        now,
+    )?;
+    match request.decide(Assign::Directly)? {
+        Decision::Reply(reply) => Some(reply),
+        Decision::Probe(..) => panic!("remote probe"),
+    }
+}
+
 fn test_pool() -> Pool {
     Pool::new(PoolConfig {
-        server_id: uip(192, 0, 2, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(192, 0, 2, 1).into(),
+        subnet: "192.0.2.0/24".parse().unwrap(),
         pool_start: uip(192, 0, 2, 10),
         pool_end: uip(192, 0, 2, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -200,6 +220,35 @@ fn exclusions_apply_to_requests_probes_reload_and_saved_leases() {
 }
 
 #[test]
+fn reservation_reload_and_probe_policy_agree_on_eligible_addresses() {
+    let mut cfg = test_pool().cfg;
+    let ip = |n| uip(192, 0, 2, n);
+    cfg.reservations_only = true;
+    cfg.exclusions.insert(ip(11).get());
+    let fixed = ([2, 0, 0, 0, 0, 1], ip(20));
+    cfg.reservations = vec![fixed];
+    let mut pool = Pool::try_new(cfg).unwrap();
+    for n in 9..=21 {
+        let address = ip(n);
+        let eligible = matches!(n, 10 | 12 | 20);
+        assert_eq!(pool.cfg.may_assign(address), eligible);
+        assert_eq!(
+            pool.cfg
+                .probe_ranges(true)
+                .any(|r| r.contains(&address.get())),
+            eligible
+        );
+        assert_eq!(pool.owns_ip(address.get()), n == 20);
+    }
+
+    let reserve = |n| vec![fixed, ([2, 0, 0, 0, 0, 2], ip(n))];
+    assert!(pool.replace_reservations(reserve(11), secs(0)).is_err());
+    pool.replace_reservations(reserve(12), secs(0)).unwrap();
+    assert!(pool.owns_ip(ip(12).get()));
+    assert!(!pool.owns_ip(ip(11).get()));
+}
+
+#[test]
 fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
     let mut cfg = test_pool().cfg;
     cfg.reservations_only = true;
@@ -219,16 +268,14 @@ fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
         ciaddr: old.get(),
         ..req(other, MessageType::Request, None)
     };
-    for pkt in [
-        unknown,
-        renew,
-        Packet {
-            giaddr: relay().gateway.get(),
-            ..unknown
-        },
-    ] {
+    for pkt in [unknown, renew] {
         assert!(pool.step_pool(&pkt, secs(1)).is_none());
     }
+    let relayed = Packet {
+        giaddr: relay().gateway.get(),
+        ..unknown
+    };
+    assert!(via_relay(&mut pool, &relayed, secs(1)).is_none());
     assert!(!pool.commit(&Client::from(other), old.get(), secs(31)));
     let known = req(owner, MessageType::Discover, Some(old.get()));
     assert_eq!(
@@ -421,7 +468,7 @@ fn request_states_require_the_right_evidence_before_extending_a_lease() {
     pkt.requested_ip = Some(pool.config().pool_end.get());
     assert_eq!(pool.step_pool(&pkt, secs(5)).unwrap().reply, Reply::Nak);
     pkt.giaddr = Ipv4Addr::new(192, 0, 2, 2);
-    let nak = pool.step_pool(&pkt, secs(5)).unwrap();
+    let nak = via_relay(&mut pool, &pkt, secs(5)).unwrap();
     assert_eq!(
         nak.target,
         ReplyTarget::Relay(UnicastIpv4::new(pkt.giaddr).unwrap())
@@ -897,10 +944,7 @@ fn relayed_requests_are_answered_only_through_listed_gateways() {
     let ask = |cfg: &PoolConfig, giaddr: Ipv4Addr| {
         let mut pkt = req([2, 0, 0, 0, 0, 1], MessageType::Discover, None);
         pkt.giaddr = giaddr;
-        Pool::new(cfg.clone())
-            .unwrap()
-            .step_pool(&pkt, secs(0))
-            .map(|d| d.target)
+        via_relay(&mut Pool::new(cfg.clone()).unwrap(), &pkt, secs(0)).map(|d| d.target)
     };
     let listed = test_pool().config().clone();
     assert_eq!(
@@ -968,6 +1012,21 @@ fn relays_are_admitted_only_as_listed() {
     assert!(!none.admits_relay(from(source, 67), gateway, 1));
 }
 
+#[test]
+fn valid_range_endpoints_cannot_span_an_unusable_block() {
+    let (_, mut cfg) = parse_pool_spec(
+        "iface=lan,server=10.0.0.1,cidr=192.88.0.0/16,lease=1h,\
+         start=192.88.98.251,end=192.88.100.5,relay=10.0.0.2=192.88.0.1",
+    )
+    .unwrap();
+    assert_eq!(
+        Pool::try_new(cfg.clone()).err(),
+        Some(PoolError::UnusableAddress(Ipv4Addr::new(192, 88, 99, 0)))
+    );
+    cfg.pool_end = uip(192, 88, 98, 255);
+    assert!(Pool::try_new(cfg).is_ok());
+}
+
 /// A pool may hold `MAX_POOL_SIZE` addresses and no more, counting reservations
 /// outside its range.
 #[test]
@@ -977,8 +1036,8 @@ fn pool_size_stops_at_its_limit() {
     let with = |size: usize, reservations| {
         let last = u32::from(start.get()) + u32::try_from(size).unwrap() - 1;
         Pool::try_new(PoolConfig {
-            server_id: uip(10, 0, 0, 1),
-            subnet_mask: PrefixLen::new(16).unwrap(),
+            server_id: uip(10, 0, 0, 1).into(),
+            subnet: "10.0.0.0/16".parse().unwrap(),
             pool_start: start,
             pool_end: UnicastIpv4::new(last.into()).unwrap(),
             relays: vec![],
@@ -1035,9 +1094,9 @@ fn relay_configuration_is_checked() {
 fn reply_options_follow_configuration_and_request_list() {
     let bare = test_pool().config().clone();
     let mut full = bare.clone();
-    full.router = Some(full.server_id);
-    full.dns_servers = vec![full.server_id];
-    full.ntp_servers = vec![full.server_id];
+    full.router = Some(full.server_id.address());
+    full.dns_servers = vec![full.server_id.address()];
+    full.ntp_servers = vec![full.server_id.address()];
     full.domain_name = Some(DomainName::parse("lan").unwrap());
     full.mtu = Mtu::new(1500);
     full.dnr = DnrOption::encode(
@@ -1447,7 +1506,10 @@ fn inform_returns_configuration_without_allocating_or_extending_a_lease() {
     assert_eq!(ack.msg_type, MessageType::Ack);
     assert_eq!(ack.yiaddr, Ipv4Addr::UNSPECIFIED);
     assert_eq!(ack.lease_time, None);
-    assert_eq!(ack.subnet_mask, Some(pool.config().subnet_mask.to_mask()));
+    assert_eq!(
+        ack.subnet_mask,
+        Some(pool.config().subnet.prefix().to_mask())
+    );
     assert!(!pool.take_dirty());
 
     let (_, raw, len) = pool
@@ -1472,8 +1534,8 @@ fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
     let pinned_mac = [2, 0, 0, 0, 0, 0xaa];
     let pinned_ip = uip(10, 0, 10, 10);
     let cfg = PoolConfig {
-        server_id: uip(10, 0, 10, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 10, 1).into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1530,8 +1592,8 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
     let adn = DomainName::parse("dns.home.arpa").unwrap();
     let dnr = DnrOption::encode(1, &adn, &[Ipv4Addr::new(10, 0, 10, 1)], &[]).unwrap();
     let mut pool = Pool::new(PoolConfig {
-        server_id: uip(10, 0, 10, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 10, 1).into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1558,7 +1620,13 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
     let mut disc = req([2, 0, 0, 0, 0, 1], MessageType::Discover, None);
     disc.relay_agent_info = Some(opt82);
     disc.giaddr = Ipv4Addr::new(10, 0, 10, 2);
-    let (target, raw, len) = pool.handle(&disc, millis(1_000)).unwrap();
+    let source = relay_origin(uip(10, 0, 9, 2));
+    assert!(pool.handle(&disc, millis(1_000)).is_none());
+    let Some(Action::Reply(target, raw, len)) =
+        pool.handle_from(&disc, source, millis(1_000), Assign::Directly)
+    else {
+        panic!("missing relayed offer")
+    };
     assert_eq!(
         target,
         ReplyTarget::Relay(UnicastIpv4::new(Ipv4Addr::new(10, 0, 10, 2)).unwrap())
@@ -1575,13 +1643,19 @@ fn echoes_option82_emits_dnr_and_isolates_noisy_mac() {
     // Spoofed loopback giaddr reflection must be dropped.
     let mut spoof = req([2, 0, 0, 0, 0, 3], MessageType::Discover, None);
     spoof.giaddr = Ipv4Addr::LOCALHOST;
-    assert!(pool.handle(&spoof, millis(1_000)).is_none());
+    assert!(
+        pool.handle_from(&spoof, source, millis(1_000), Assign::Directly)
+            .is_none()
+    );
 
     // Noisy MAC floods past its per-MAC burst; peer MAC is still served at the same timestamp.
     for _ in 0..20 {
-        let _ = pool.handle(&disc, millis(1_000));
+        let _ = pool.handle_from(&disc, source, millis(1_000), Assign::Directly);
     }
-    assert!(pool.handle(&disc, millis(1_000)).is_none());
+    assert!(
+        pool.handle_from(&disc, source, millis(1_000), Assign::Directly)
+            .is_none()
+    );
     let peer = req([2, 0, 0, 0, 0, 2], MessageType::Discover, None);
     assert!(pool.handle(&peer, millis(1_000)).is_some());
 }
@@ -1604,8 +1678,8 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
 
     // Reservation outside the /24 subnet must be rejected by Pool::new.
     let bad_cfg = PoolConfig {
-        server_id: uip(10, 0, 10, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 10, 1).into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 20),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1629,8 +1703,8 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
     let pinned_mac = [2, 0, 0, 0, 0, 0xaa];
     let pinned_ip = uip(10, 0, 10, 10);
     let mut pool = Pool::new(PoolConfig {
-        server_id: uip(10, 0, 10, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(10, 0, 10, 1).into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1712,8 +1786,8 @@ fn server_filters_optional_reply_fields_by_client_param_req_list() {
     let domain = DomainName::parse("home.arpa").unwrap();
     let dnr = DnrOption::encode(1, &domain, &[srv_ip.get()], &[]).unwrap();
     let mut pool = Pool::new(PoolConfig {
-        server_id: srv_ip,
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: srv_ip.into(),
+        subnet: "10.0.10.0/24".parse().unwrap(),
         pool_start: uip(10, 0, 10, 10),
         pool_end: uip(10, 0, 10, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1770,8 +1844,8 @@ fn reserved_mac_reclaims_static_ip_across_option61_changes() {
     let res_mac = [0x02, 0, 0, 0, 0, 0xaa];
     let res_ip = Ipv4Addr::new(192, 0, 2, 10);
     let mut pool = Pool::new(PoolConfig {
-        server_id: uip(192, 0, 2, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(192, 0, 2, 1).into(),
+        subnet: "192.0.2.0/24".parse().unwrap(),
         pool_start: uip(192, 0, 2, 10),
         pool_end: uip(192, 0, 2, 12),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -1882,8 +1956,8 @@ fn dump_and_load_leases_persists_declined_quarantine_and_clamps_ttl() {
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01];
     let other_mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02];
     let cfg = || PoolConfig {
-        server_id: uip(192, 0, 2, 1),
-        subnet_mask: PrefixLen::new(24).unwrap(),
+        server_id: uip(192, 0, 2, 1).into(),
+        subnet: "192.0.2.0/24".parse().unwrap(),
         pool_start: uip(192, 0, 2, 10),
         pool_end: uip(192, 0, 2, 15),
         lease_secs: NonZeroU32::new(3600).unwrap(),
@@ -2236,7 +2310,12 @@ fn relayed_and_bound_clients_are_not_probed() {
         ..req([2, 0, 0, 0, 0, 1], MessageType::Discover, None)
     };
     assert!(matches!(
-        pool.handle_probed(&relayed, secs(10)),
+        pool.handle_from(
+            &relayed,
+            relay_origin(relay().source),
+            secs(10),
+            Assign::AfterProbe
+        ),
         Some(Action::Reply(ReplyTarget::Relay(_), ..))
     ));
 

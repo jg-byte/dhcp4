@@ -40,6 +40,12 @@ impl LeaseDeadline {
         Duration::from_nanos(self.0.get())
     }
 
+    /// An installed lease stays live until the exact deadline, including its
+    /// last fractional second. Installation requires a whole second instead.
+    pub(crate) fn is_live(self, now: Duration) -> bool {
+        now < self.boot_time()
+    }
+
     /// Time left at `now`, or zero once it has passed.
     #[must_use]
     pub fn remaining(self, now: Duration) -> Duration {
@@ -247,7 +253,38 @@ pub struct Ipv4Cidr {
     mask: u32,
 }
 
+impl serde::Serialize for Ipv4Cidr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl core::fmt::Display for Ipv4Cidr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}/{}", self.network(), self.mask.count_ones())
+    }
+}
+
 impl Ipv4Cidr {
+    /// The network containing `ip` at a validated DHCP prefix length.
+    #[must_use]
+    pub const fn from_prefix(ip: Ipv4Addr, prefix: PrefixLen) -> Self {
+        let mask = prefix.to_mask().to_bits();
+        Self {
+            network: ip.to_bits() & mask,
+            mask,
+        }
+    }
+
+    /// A usable DHCP host, excluding the network and directed broadcast addresses.
+    #[must_use]
+    pub fn contains_host(self, ip: Ipv4Addr) -> bool {
+        self.contains(ip)
+            && ip != self.network()
+            && ip != self.broadcast()
+            && is_usable_unicast_ipv4(ip)
+    }
+
     /// The network that contains `ip`. `None` if `prefix` is above 32.
     #[must_use]
     pub const fn new(ip: Ipv4Addr, prefix: u8) -> Option<Self> {

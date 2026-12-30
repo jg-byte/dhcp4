@@ -4,7 +4,7 @@
 //! configurations (1..=16 slots, reservations inside and outside the range,
 //! relay on/off, every optional server option) driven by long sequences of
 //! wire packets - structured client requests and raw bytes - through
-//! `decode -> Pool::handle -> encode_reply`, with time advancing and live reservation changes.
+//! `decode -> Pool::handle_from -> encode_reply`, with time advancing and live reservation changes.
 //!
 //! Complements Kani's `pool_invariant_is_inductive_over_all_transitions`,
 //! which is exhaustive but over two fixed 2-slot layouts.
@@ -30,8 +30,10 @@ use std::time::Duration;
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use dhcp4::lease::{MIN_LEASE_SECS, PrefixLen, UnicastIpv4};
-use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig, Relay, ReplyTarget};
+use dhcp4::lease::{MIN_LEASE_SECS, UnicastIpv4};
+use dhcp4::server::{
+    Action, Assign, DEFAULT_RELAY_HOPS, MonoTime, Origin, Pool, PoolConfig, Relay, ReplyTarget,
+};
 use dhcp4::wire::{
     DnrOption, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE, MessageType,
     Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_MESSAGE_TYPE,
@@ -137,8 +139,8 @@ fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
     let srv = uip(Ipv4Addr::from(SERVER));
     let adn = DomainName::parse("dns.home.arpa")?;
     Some(PoolConfig {
-        server_id: srv,
-        subnet_mask: PrefixLen::new(24)?,
+        server_id: srv.into(),
+        subnet: "10.0.30.0/24".parse().ok()?,
         pool_start: uip(local(8)),
         pool_end: uip(local(8 + span - 1)),
         lease_secs: NonZeroU32::new(u32::from(c.lease_secs).max(MIN_LEASE_SECS))?,
@@ -259,13 +261,21 @@ fuzz_target!(|input: Input| {
         let Ok(pkt) = decode(&wire) else {
             continue;
         };
-        let res = pool.handle(&pkt, now);
+        let origin = Origin {
+            source: if pkt.giaddr.is_unspecified() {
+                std::net::SocketAddrV4::new(pkt.ciaddr, 68)
+            } else {
+                std::net::SocketAddrV4::new(pkt.giaddr, 67)
+            },
+            hops: wire[3],
+        };
+        let res = pool.handle_from(&pkt, origin, now, Assign::Directly);
         assert!(
             pool.invariant_holds(now),
             "invariant broken by {pkt:?}"
         );
 
-        let Some((target, raw, len)) = res else {
+        let Some(Action::Reply(target, raw, len)) = res else {
             continue;
         };
         assert_eq!(pkt.op, OP_BOOTREQUEST);

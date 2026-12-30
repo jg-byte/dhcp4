@@ -59,7 +59,7 @@ fn parses_cidr_and_duration_and_builds_valid_pool() {
     )
     .unwrap();
     assert_eq!(iface.as_str(), "vlan10");
-    assert_eq!(cfg.subnet_mask.get(), 24);
+    assert_eq!(cfg.subnet.prefix().get(), 24);
     assert_eq!(cfg.pool_start.get(), Ipv4Addr::new(192, 168, 10, 100));
     assert_eq!(cfg.pool_end.get(), Ipv4Addr::new(192, 168, 10, 254));
     assert_eq!(cfg.lease_secs, NonZeroU32::new(43_200).unwrap());
@@ -80,7 +80,7 @@ fn parses_explicit_range_and_legacy_mask() {
 
     let (_, cfg_mask) =
         parse_pool_spec("iface=vlan30,server=192.168.30.1,mask=255.255.255.0,lease=43200").unwrap();
-    assert_eq!(cfg_mask.subnet_mask.get(), 24);
+    assert_eq!(cfg_mask.subnet.prefix().get(), 24);
     assert_eq!(cfg_mask.pool_start.get(), Ipv4Addr::new(192, 168, 30, 100));
     assert_eq!(cfg_mask.pool_end.get(), Ipv4Addr::new(192, 168, 30, 254));
     assert!(Pool::new(cfg_mask).is_some());
