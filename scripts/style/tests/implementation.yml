@@ -17,9 +17,13 @@ valid:
   - 'fn f() { if let Some(v) = x { use_it(v); } }'
   - 'fn f() { if x.is_some() { do_it(y.unwrap()); } }'
   - 'fn f() { if x.is_ok() { return; } else { use_it(x.unwrap_err()); } }'
+  - 'fn f() { if a.x.is_some() { b.x.unwrap(); } }'
+  - 'fn f() { if next().value.is_some() { next().value.unwrap(); } }'
 invalid:
   - 'fn f() { if x.is_some() { do_it(x.unwrap()); } }'
   - 'fn f() { if r.is_ok() { return r.unwrap(); } }'
+  - 'fn f() { if self.item.is_some() { return self.item.expect("item"); } }'
+  - 'fn f() { if r.is_err() { return r.unwrap_err(); } }'
 ---
 id: catch-unwind
 valid:
@@ -37,9 +41,28 @@ invalid:
 id: explicit-binding-type
 valid:
   - 'fn f() { let x: u8 = text.parse()?; }'
+  - 'fn f() { let x: Id = raw.into(); }'
   - 'fn f() { use_it(text.parse::<u8>()?); }'
   - 'fn f() { let request = Apply(text.parse::<Addr>().unwrap()); }'
   - 'fn f() { let rows = items.collect::<Result<Vec<_>, Error>>()?; }'
 invalid:
   - 'fn f() { let x = text.parse::<u8>()?; }'
   - 'fn f() { let items = rows.collect::<Vec<_>>(); }'
+  - 'fn f() { let value = input.parse::<u64>().expect("valid input"); }'
+  - 'fn f() { let value = input.parse()?; }'
+  - 'fn f() { let value = input.into(); }'
+---
+id: format-skip
+valid:
+  - '#[cfg(test)] mod tests;'
+  - '#[allow(dead_code)] struct A;'
+invalid:
+  - '#[rustfmt::skip] const VALUES: [u8; 2] = [1, 2];'
+---
+id: before-main
+valid:
+  - 'fn main() { init(); }'
+  - '#[test] fn ctor() {}'
+invalid:
+  - '#[ctor] fn setup() {}'
+  - '#[ctor::ctor] fn setup() {}'

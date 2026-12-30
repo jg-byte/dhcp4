@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 id: mixed-import
 language: Rust
-severity: warning
+severity: error
 message: Import from one module at a time. Run make fmt to regroup imports.
 rule:
   kind: use_list
@@ -32,10 +32,10 @@ rule:
           - inside: { kind: mod_item, stopBy: end }
 ---
 id: non-leaf-api
-files: ['src/**/*.rs']
+files: ['src/**/*.rs', 'crates/*/src/**/*.rs']
 ignores: ['**/tests.rs', '**/tests/**']
 language: Rust
-severity: hint
+severity: info
 message: Consider putting the implementation in a leaf module and re-exporting it here.
 rule:
   kind: source_file
@@ -49,17 +49,19 @@ rule:
           - kind: struct_item
           - kind: enum_item
           - kind: trait_item
+          - kind: function_item
+          - kind: type_item
 ---
 id: macro-definition
 language: Rust
-severity: hint
+severity: info
 message: Check that ordinary Rust cannot express this clearly. Keep macro_rules! limited to simple generation.
 rule:
   kind: macro_definition
 ---
 id: code-generation
 language: Rust
-severity: hint
+severity: info
 message: Check that ordinary Rust or a simple macro_rules! definition would be insufficient.
 rule:
   any:
@@ -70,7 +72,7 @@ rule:
 ---
 id: generated-docs
 language: Rust
-severity: hint
+severity: info
 message: Prefer /// or //! comments when the documentation can be written directly.
 rule:
   kind: attribute
@@ -80,7 +82,7 @@ rule:
 # Syntax alone cannot resolve aliases, shadowing, or a function's defining crate.
 id: imported-function
 language: Rust
-severity: hint
+severity: info
 message: Prefer calling a free function through its module unless the name is already unambiguous.
 rule:
   kind: identifier
@@ -91,6 +93,7 @@ rule:
         field: name
         inside: { kind: use_declaration, field: argument }
     - inside: { kind: use_list }
+    - inside: { kind: use_as_clause, field: alias }
   all:
     - inside:
         kind: use_declaration
@@ -107,6 +110,30 @@ rule:
         has:
           kind: call_expression
           stopBy: end
-          has: { field: function, pattern: $NAME }
+          has:
+            field: function
+            any:
+              - pattern: $NAME
+              - kind: generic_function
+                has: { field: function, pattern: $NAME }
 constraints:
   NAME: { regex: '^[a-z]' }
+---
+id: inline-unit-tests
+language: Rust
+severity: error
+message: Move inline unit tests to the module's tests.rs and declare mod tests.
+rule:
+  kind: mod_item
+  has: { field: name, regex: '^tests?$' }
+  all:
+    - has: { field: body, kind: declaration_list }
+    - has: { kind: attribute, regex: '^test$', stopBy: end }
+---
+id: unstable-feature
+language: Rust
+severity: error
+message: Use stable Rust features.
+rule:
+  kind: attribute
+  has: { kind: identifier, regex: '^feature$' }

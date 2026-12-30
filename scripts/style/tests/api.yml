@@ -7,6 +7,8 @@ invalid:
   - "fn f(x: &'a Vec<u8>) {}"
   - 'fn f(x: &Option<T>) {}'
   - 'fn f(x: &Box<T>) {}'
+  - 'fn f(x: &std::sync::Arc<T>) {}'
+  - "fn f(x: &Cow<'_, str>) {}"
   - 'fn f(x: &std::path::PathBuf) {}'
   - 'fn f(&self) -> &String { &self.name }'
 ---
@@ -14,12 +16,26 @@ id: fallible-constructor
 valid:
   - 'impl A { fn new() -> Option<Self> { None } }'
   - 'impl A { fn try_new() -> Result<Self, E> { todo!() } }'
+  - 'impl A { fn try_new_per_second(rate: u32) -> Result<Self, E> { Self::new(rate) } }'
+  - 'impl A { fn with_burst(self, n: u32) -> Result<Self, E> { Self::new(n) } }'
+  - 'impl A { fn change(&mut self) -> Result<Self, E> { Self::new() } }'
+  - 'impl A { fn from_bytes(bytes: &[u8]) -> Result<Self, E> { Self::new(bytes) } }'
+  - 'impl A { fn inspect() -> Result<bool, E> { Ok(Self::new().is_valid()) } }'
+  - 'impl A { fn open() -> io::Result<Self> { load() } }'
+  - 'impl A { fn load() -> Result<Self, E> { let a = Self::new()?; a.populate() } }'
   - 'impl Factory for A { fn new() -> Result<Self, E> { todo!() } }'
+  - 'impl Factory for A { fn create() -> Result<Self, E> { Self::new() } }'
 invalid:
   - 'impl A { pub fn new(x: T) -> io::Result<Self> { todo!() } }'
+  - 'impl A { pub fn new_with_clock(c: Clock) -> Result<Self, E> { todo!() } }'
+  - 'impl A { pub fn per_second(rate: u32) -> Result<Self, E> { Self::new(rate).ok_or(E) } }'
+  - 'impl A { fn build(n: u32) -> Result<Self, E> { validate(n).map(Self::new) } }'
+  - 'impl A { fn bounded() -> std::io::Result<Self> { Self::try_new_with_limit(10) } }'
 ---
 id: mutable-getter
 valid:
+  - 'impl BorrowMut<T> for A { fn borrow_mut(&mut self) -> &mut T { &mut self.item } }'
+  - 'impl Store for A { fn item(&mut self) -> &mut T { &mut self.item } }'
   - 'impl A { fn item_mut(&mut self) -> &mut T { &mut self.item } }'
   - 'impl A { fn item(&self) -> &T { &self.item } }'
 invalid:
