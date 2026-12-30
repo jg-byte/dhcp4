@@ -10,12 +10,14 @@ interface. Linux marks such as `proto dhcp`, metric 1024 and address protocol
 16 can also be set by systemd-networkd. They cannot identify which program
 installed a route.
 
-The client omits hostname, vendor class and client ID by default. It ignores
-static route options. Configure `denyCidrs` for networks that must remain
-separate from the uplink. `stateFile` enables recovery after a restart and
+The [anonymous profile](RFC-7844.md) is the default. It omits host name,
+vendor class and client ID. A restart cleans up saved settings and starts
+fresh discovery. For networks that require identification, select the
+[standard profile](CONFIGURATION.md#client-dhcp4c) explicitly.
+
+Both profiles ignore static route options. Configure `denyCidrs` for networks
+that must remain separate from the uplink. `stateFile` enables crash cleanup.
 `leaseFile` publishes lease metadata, including DNS servers, for other services.
-The [RFC 7844 matrix](RFC-7844.md) covers client identifiers, saved addresses
-and the privacy implications of these settings.
 
 `dhcp4d` separates pools by interface and can serve configured relays. Each
 pool supports MAC reservations, DNS, NTP and encrypted resolver discovery

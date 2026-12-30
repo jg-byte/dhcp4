@@ -28,6 +28,38 @@ pub struct ClientIdentity<'config> {
     pub client_id: Option<&'config ClientId>,
 }
 
+/// Select the options that accompany a client message. A borrowed
+/// [`ClientIdentity`] selects the standard encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClientEncoding<'config> {
+    /// RFC 7844 §3.1. Supply a fresh random value for each packet, independent
+    /// of its transaction ID. The caller supplies the parameter request list.
+    Anonymous {
+        /// Entropy for the order of the options in this packet.
+        order: u32,
+    },
+    /// Include the configured identity and advertise the receive buffer size.
+    Standard(ClientIdentity<'config>),
+}
+
+impl<'config> From<&ClientIdentity<'config>> for ClientEncoding<'config> {
+    fn from(identity: &ClientIdentity<'config>) -> Self {
+        Self::Standard(*identity)
+    }
+}
+
+// Fisher-Yates using successive mixed-radix digits of a single random word.
+// The largest list is the seven-entry WAN parameter request list (7! orders).
+pub(crate) fn shuffle<T>(values: &mut [T], order: u32) {
+    let mut remaining = order as usize;
+    let prefix_lengths = (2..=values.len()).rev();
+    for count in prefix_lengths {
+        values.swap(count - 1, remaining % count);
+        remaining /= count;
+    }
+}
+
 /// Fixed-size buffer writer so encoding never allocates or panics.
 struct Writer {
     buf: [u8; MAX_PACKET_LEN],
@@ -193,6 +225,50 @@ impl Writer {
         }
     }
 
+    fn push_client_options(
+        &mut self,
+        encoding: ClientEncoding<'_>,
+        kind: MessageType,
+        requested_ip: Option<Ipv4Addr>,
+        server_id: Option<Ipv4Addr>,
+        prl: Option<&[u8]>,
+    ) {
+        enum Field {
+            Type,
+            Requested(Ipv4Addr),
+            Server(Ipv4Addr),
+            ClientOptions,
+        }
+        let mut fields = [
+            Some(Field::Type),
+            requested_ip.map(Field::Requested),
+            server_id.map(Field::Server),
+            Some(Field::ClientOptions),
+        ];
+        if let ClientEncoding::Anonymous { order } = encoding {
+            shuffle(&mut fields, order);
+        }
+        let options = fields.into_iter().flatten();
+        for option in options {
+            match option {
+                Field::Type => self.push_u8(OPT_MESSAGE_TYPE, kind as u8),
+                Field::Requested(ip) => self.push_ip(OPT_REQUESTED_IP, ip),
+                Field::Server(ip) => self.push_ip(OPT_SERVER_ID, ip),
+                Field::ClientOptions => {
+                    if let ClientEncoding::Standard(id) = encoding {
+                        self.push_identity(&id);
+                    }
+                    if let Some(list) = prl.filter(|codes| !codes.is_empty()) {
+                        self.push_opt(OPT_PARAM_REQ_LIST, list);
+                    }
+                }
+            }
+        }
+        if matches!(encoding, ClientEncoding::Standard(_)) && prl.is_some() {
+            self.push_u16(OPT_MAX_MSG_SIZE, CLIENT_MAX_MSG_SIZE);
+        }
+    }
+
     fn finish(mut self) -> ([u8; MAX_PACKET_LEN], usize) {
         self.buf[self.pos] = OPT_END;
         self.pos += 1;
@@ -203,11 +279,11 @@ impl Writer {
 
 /// Encode an RFC 2131 `DHCPDISCOVER`.
 #[must_use]
-pub fn encode_discover(
+pub fn encode_discover<'config>(
     xid: u32,
     mac: [u8; 6],
     secs: u16,
-    id: &ClientIdentity<'_>,
+    encoding: impl Into<ClientEncoding<'config>>,
     prl: &[u8],
 ) -> ([u8; MAX_PACKET_LEN], usize) {
     let mut w = Writer::new_header(
@@ -219,26 +295,27 @@ pub fn encode_discover(
         Ipv4Addr::UNSPECIFIED,
         mac,
     );
-    w.push_u8(OPT_MESSAGE_TYPE, MessageType::Discover as u8);
-    w.push_identity(id);
-    if !prl.is_empty() {
-        w.push_opt(OPT_PARAM_REQ_LIST, prl);
-    }
-    w.push_u16(OPT_MAX_MSG_SIZE, CLIENT_MAX_MSG_SIZE);
+    w.push_client_options(
+        encoding.into(),
+        MessageType::Discover,
+        None,
+        None,
+        Some(prl),
+    );
     w.finish()
 }
 
 /// Encode an RFC 2131 `DHCPREQUEST`.
 #[must_use]
 #[expect(clippy::too_many_arguments)]
-pub fn encode_request(
+pub fn encode_request<'config>(
     xid: u32,
     mac: [u8; 6],
     secs: u16,
     ciaddr: Ipv4Addr,
     requested_ip: Option<Ipv4Addr>,
     server_id: Option<Ipv4Addr>,
-    id: &ClientIdentity<'_>,
+    encoding: impl Into<ClientEncoding<'config>>,
     prl: &[u8],
 ) -> ([u8; MAX_PACKET_LEN], usize) {
     let flags = if ciaddr.is_unspecified() {
@@ -255,29 +332,24 @@ pub fn encode_request(
         Ipv4Addr::UNSPECIFIED,
         mac,
     );
-    w.push_u8(OPT_MESSAGE_TYPE, MessageType::Request as u8);
-    if let Some(ip) = requested_ip {
-        w.push_ip(OPT_REQUESTED_IP, ip);
-    }
-    if let Some(srv) = server_id {
-        w.push_ip(OPT_SERVER_ID, srv);
-    }
-    w.push_identity(id);
-    if !prl.is_empty() {
-        w.push_opt(OPT_PARAM_REQ_LIST, prl);
-    }
-    w.push_u16(OPT_MAX_MSG_SIZE, CLIENT_MAX_MSG_SIZE);
+    w.push_client_options(
+        encoding.into(),
+        MessageType::Request,
+        requested_ip,
+        server_id,
+        Some(prl),
+    );
     w.finish()
 }
 
 /// Encode an RFC 2131 Section 4.4.6 `DHCPRELEASE`.
 #[must_use]
-pub fn encode_release(
+pub fn encode_release<'config>(
     xid: u32,
     mac: [u8; 6],
     ciaddr: Ipv4Addr,
     server_id: Ipv4Addr,
-    id: &ClientIdentity<'_>,
+    encoding: impl Into<ClientEncoding<'config>>,
 ) -> ([u8; MAX_PACKET_LEN], usize) {
     let mut w = Writer::new_header(
         OP_BOOTREQUEST,
@@ -288,20 +360,24 @@ pub fn encode_release(
         Ipv4Addr::UNSPECIFIED,
         mac,
     );
-    w.push_u8(OPT_MESSAGE_TYPE, MessageType::Release as u8);
-    w.push_ip(OPT_SERVER_ID, server_id);
-    w.push_identity(id);
+    w.push_client_options(
+        encoding.into(),
+        MessageType::Release,
+        None,
+        Some(server_id),
+        None,
+    );
     w.finish()
 }
 
 /// Encode an RFC 2131 Section 4.4.1 `DHCPDECLINE`.
 #[must_use]
-pub fn encode_decline(
+pub fn encode_decline<'config>(
     xid: u32,
     mac: [u8; 6],
     declined_ip: Ipv4Addr,
     server_id: Ipv4Addr,
-    id: &ClientIdentity<'_>,
+    encoding: impl Into<ClientEncoding<'config>>,
 ) -> ([u8; MAX_PACKET_LEN], usize) {
     let mut w = Writer::new_header(
         OP_BOOTREQUEST,
@@ -312,10 +388,13 @@ pub fn encode_decline(
         Ipv4Addr::UNSPECIFIED,
         mac,
     );
-    w.push_u8(OPT_MESSAGE_TYPE, MessageType::Decline as u8);
-    w.push_ip(OPT_REQUESTED_IP, declined_ip);
-    w.push_ip(OPT_SERVER_ID, server_id);
-    w.push_identity(id);
+    w.push_client_options(
+        encoding.into(),
+        MessageType::Decline,
+        Some(declined_ip),
+        Some(server_id),
+        None,
+    );
     w.finish()
 }
 

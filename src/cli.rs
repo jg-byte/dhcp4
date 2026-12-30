@@ -11,7 +11,9 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::config::{ClientOptions, ConfigError, LeaseBackend, NetHelper, ServerOptions};
+use crate::config::{
+    ClientOptions, ClientProfile, ConfigError, LeaseBackend, NetHelper, ServerOptions,
+};
 use crate::control::{Filter, Query, Request, States};
 use crate::lease::Ipv4Cidr;
 use crate::netlink::IfaceName;
@@ -172,16 +174,19 @@ struct ClientInline {
     /// Interface to configure.
     #[arg(value_name="INTERFACE", required_unless_present_any=["config","check_config"])]
     iface: Option<IfaceName>,
+    /// Select DHCPv4 privacy and saved address reuse policy.
+    #[arg(long, value_enum, default_value_t = ClientProfile::default())]
+    profile: ClientProfile,
     /// Set the interface MAC before DHCP (e.g. 02:11:22:33:44:55).
     #[arg(long)]
     mac: Option<UnicastMac>,
-    /// Send a hostname (option 12).
+    /// Send a hostname (option 12, standard profile only).
     #[arg(long)]
     hostname: Option<Hostname>,
-    /// Send a vendor class (option 60).
+    /// Send a vendor class (option 60, standard profile only).
     #[arg(long)]
     vendor_class: Option<VendorClass>,
-    /// Send a hex-encoded client identifier (option 61).
+    /// Send a hex-encoded client identifier (option 61, standard profile only).
     #[arg(long, value_name = "HEX")]
     client_id: Option<ClientId>,
     /// Probe before binding and watch for conflicting ARP claims while bound.
@@ -240,6 +245,7 @@ impl ClientSettings {
             };
             let options = ClientOptions {
                 iface: inline.iface.ok_or("missing interface")?,
+                profile: inline.profile,
                 mac: inline.mac,
                 hostname: inline.hostname,
                 vendor_class: inline.vendor_class,

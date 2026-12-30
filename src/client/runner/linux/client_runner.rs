@@ -18,6 +18,7 @@ use super::sockets::Sockets;
 use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop};
 use crate::arp::{self, Observation, linux as arp_linux};
 use crate::cli::Identity;
+use crate::client::messages::Messages;
 use crate::client::runner::recovery::{DirFile, Resolver};
 use crate::client::{
     AppliedLease, BootTime, ClientConfig, ClientRequest, InstallPolicy, PacerState, Received,
@@ -30,7 +31,7 @@ use crate::netlink::{IfIndex, IfaceName, LinkQuery};
 use crate::privileges;
 use crate::server::activation::{self, Inherited};
 use crate::sys::{self, Renewals, Shutdown};
-use crate::wire::{self, ClientIdentity, OptionOverload, ResolverOptions, UnicastMac, WanOptions};
+use crate::wire::{self, OptionOverload, ResolverOptions, UnicastMac};
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
@@ -82,9 +83,7 @@ impl ConflictBackoff {
 struct ClientRunner<'config> {
     iface: &'config IfaceName,
     ifindex: IfIndex,
-    mac: [u8; 6],
-    id: ClientIdentity<'config>,
-    prl: &'static [u8],
+    messages: Messages<'config>,
     overload: OptionOverload,
     lease_file: Option<DirFile>,
     resolver: Resolver,
@@ -128,17 +127,51 @@ impl ClientRunner<'_> {
         Ok(())
     }
 
-    /// A failed RELEASE must never prevent local cleanup.
-    fn send_release(&self, lease: Lease) {
-        let Ok(xid) = sys::random_u32() else { return };
-        let server = lease.server_id.get();
-        let (raw, len) = wire::encode_release(xid, self.mac, lease.ip.get(), server, &self.id);
-        let _ = self.sockets.send_udp(&raw[..len], server);
+    /// A changed address invalidates even a live lease. Do not send a queued
+    /// packet for the old identity or try to release it under the new one.
+    fn refresh_mac(&mut self) -> io::Result<bool> {
+        let current = self.watch.mac()?;
+        if self.session.mac() == current.get() {
+            return Ok(false);
+        }
+        self.change_mac(current)?;
+        Ok(true)
     }
 
-    fn send_request(&mut self, Transmission { request: req, secs }: Transmission) {
-        let mac = self.mac;
-        let (raw, len) = req.encode(mac, secs, &self.id, self.prl);
+    fn change_mac(&mut self, current: UnicastMac) -> io::Result<()> {
+        let previous = self.session.reset_with_mac(current);
+        self.deconfigure(previous)
+    }
+
+    fn send_release(&mut self) -> io::Result<()> {
+        let mac = self.watch.mac()?.get();
+        if mac != self.session.mac() {
+            return Ok(());
+        }
+        let Some(lease) = self.session.live_lease(BootTime(sys::boot_time()?)) else {
+            return Ok(());
+        };
+        let server = lease.server_id.get();
+        let (raw, len) = wire::encode_release(
+            sys::random_u32()?,
+            mac,
+            lease.ip.get(),
+            server,
+            self.messages.encoding(sys::random_u32)?,
+        );
+        self.sockets.send_udp(&raw[..len], server)
+    }
+
+    fn send_request(
+        &mut self,
+        Transmission { request: req, secs }: Transmission,
+    ) -> io::Result<()> {
+        if self.refresh_mac()? {
+            return Ok(());
+        }
+        let mac = self.session.mac();
+        let encoding = self.messages.encoding(sys::random_u32)?;
+        let (raw, len) = req.encode(mac, secs, encoding, self.messages.parameters());
         let attempt = match req {
             ClientRequest::Discover { attempt, .. } => {
                 self.resolver = Resolver::default();
@@ -151,6 +184,13 @@ impl ClientRunner<'_> {
                 remaining_secs,
                 ..
             } => {
+                if self
+                    .session
+                    .live_lease(BootTime(sys::boot_time()?))
+                    .is_none()
+                {
+                    return self.clear_active();
+                }
                 let dst = match target {
                     RenewTarget::Unicast(srv) => srv.get(),
                     RenewTarget::Broadcast => Ipv4Addr::BROADCAST,
@@ -162,7 +202,7 @@ impl ClientRunner<'_> {
                 self.last_renewal = Some(now);
                 self.pacer
                     .record_renew_tx(now.duration_since(self.epoch).as_secs(), remaining_secs);
-                return;
+                return Ok(());
             }
         };
         if let Err(e) = self.sockets.broadcast(&raw[..len], mac) {
@@ -171,6 +211,7 @@ impl ClientRunner<'_> {
         let jitter = sys::random_u32().unwrap_or(1).to_ne_bytes()[0];
         self.pacer
             .record_tx(self.epoch.elapsed().as_secs(), attempt, jitter);
+        Ok(())
     }
 
     fn drive_timers(&mut self, manual_renewal: bool) -> io::Result<()> {
@@ -182,7 +223,10 @@ impl ClientRunner<'_> {
             .session
             .on_timer(BootTime(sys::boot_time()?), input, |start| {
                 match start {
-                    Start::Acquisition => self.sockets.begin_acquisition()?,
+                    Start::Acquisition => {
+                        self.messages.begin_acquisition(sys::random_u32)?;
+                        self.sockets.begin_acquisition()?;
+                    }
                     Start::Renewal => self.sockets.drain_udp(),
                 }
                 sys::random_u32().map(TransactionId::new)
@@ -191,7 +235,7 @@ impl ClientRunner<'_> {
             Timer::Wait => (),
             Timer::Restart => self.reset_transport(),
             Timer::Expired(old) => return self.deconfigure(Some(old)),
-            Timer::Send(tx) => self.send_request(tx),
+            Timer::Send(tx) => self.send_request(tx)?,
         }
         Ok(())
     }
@@ -205,15 +249,19 @@ impl ClientRunner<'_> {
         }
     }
 
-    fn send_decline(&self, lease: Lease) -> io::Result<()> {
+    fn send_decline(&mut self, lease: Lease) -> io::Result<()> {
+        if self.refresh_mac()? {
+            return Ok(());
+        }
+        let mac = self.session.mac();
         let (raw, len) = wire::encode_decline(
             sys::random_u32()?,
-            self.mac,
+            mac,
             lease.ip.get(),
             lease.server_id.get(),
-            &self.id,
+            self.messages.encoding(sys::random_u32)?,
         );
-        self.sockets.broadcast(&raw[..len], self.mac)
+        self.sockets.broadcast(&raw[..len], mac)
     }
 
     fn decline(&mut self, lease: Lease) -> io::Result<()> {
@@ -242,7 +290,7 @@ impl ClientRunner<'_> {
 
     fn announce(&self) {
         if let Some((arp, lease)) = self.bound_arp() {
-            let frame = arp::build_arp_announce_frame(self.mac, lease.ip.get());
+            let frame = arp::build_arp_announce_frame(self.session.mac(), lease.ip.get());
             if let Err(e) = arp.socket().send(&frame) {
                 eprintln!("dhcp4c: {}: ARP announcement failed: {e}", self.iface);
             }
@@ -257,6 +305,7 @@ impl ClientRunner<'_> {
             return Ok(());
         };
         let previous = self.session.applied();
+        let mac = self.session.mac();
         let pending = match self.session.on_packet(&packet, BootTime(sys::boot_time()?)) {
             Received::Wait => return Ok(()),
             Received::Deconfigure(old) => return self.deconfigure(old),
@@ -264,8 +313,7 @@ impl ClientRunner<'_> {
                 if self.lease_file.is_some() {
                     self.resolver.merge(resolver);
                 }
-                self.send_request(tx);
-                return Ok(());
+                return self.send_request(tx);
             }
             Received::Apply(pending) => pending,
         };
@@ -278,7 +326,7 @@ impl ClientRunner<'_> {
                 let conflict = Stop::Signal(&self.shutdown).detect_conflict(
                     self.ifindex,
                     Some(arp.socket()),
-                    self.mac,
+                    mac,
                     lease.ip,
                     arp_linux::probe_jitter_ms(sys::random_u32()?),
                 );
@@ -295,6 +343,11 @@ impl ClientRunner<'_> {
             }
             // Ignore signals received while acquiring or probing this address.
             self.renewals.take()?;
+        }
+        // Probing may have blocked while the link changed identity.
+        let current = self.watch.mac()?;
+        if current.get() != mac {
+            return self.change_mac(current);
         }
         // Network operations may consume the last seconds of either lease.
         // Never restore or publish an expired assignment.
@@ -414,9 +467,14 @@ impl ClientRunner<'_> {
             };
 
             // A lost link or an ARP claim takes precedence over a queued ACK.
-            if ready.link && self.watch.drain(Instant::now()) {
-                self.carrier_down()?;
-                continue;
+            if ready.link {
+                if self.watch.drain(Instant::now()) {
+                    self.carrier_down()?;
+                    continue;
+                }
+                if self.refresh_mac()? {
+                    continue;
+                }
             }
             if ready.arp
                 && let Some((socket, lease)) = self.bound_arp()
@@ -424,7 +482,7 @@ impl ClientRunner<'_> {
                 arp.consume();
                 if arp_linux::recv_conflict(
                     socket.socket(),
-                    self.mac,
+                    self.session.mac(),
                     lease.ip.get(),
                     Observation::Bound,
                 )? {
@@ -438,10 +496,9 @@ impl ClientRunner<'_> {
             }
         }
         if self.session.applied().is_some() {
-            if let Ok(now) = sys::boot_time()
-                && let Some(lease) = self.session.live_lease(BootTime(now))
-            {
-                self.send_release(lease);
+            // A failed RELEASE must never prevent local cleanup.
+            if let Err(e) = self.send_release() {
+                eprintln!("dhcp4c: sending DHCPRELEASE: {e}");
             }
             self.clear_active()?;
         }
@@ -541,7 +598,8 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
     if let Some(file) = &lease_file {
         file.remove()?;
     }
-    let previous = network.recover()?;
+    let messages = Messages::new(args);
+    let previous = messages.previous_address(network.recover()?);
     network
         .purge()
         .map_err(|e| format!("removing stale dhcp4c settings on {}: {e}", args.iface))?;
@@ -558,17 +616,7 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
     ClientRunner {
         iface: &args.iface,
         ifindex,
-        mac: cfg.mac,
-        id: ClientIdentity {
-            hostname: args.hostname.as_ref(),
-            vendor_class: args.vendor_class.as_ref(),
-            client_id: args.client_id.as_ref(),
-        },
-        prl: WanOptions {
-            mtu: args.accept_mtu,
-            resolver: args.lease_file.is_some(),
-        }
-        .parameter_list(),
+        messages,
         overload: if args.accept_overload {
             OptionOverload::Accept
         } else {

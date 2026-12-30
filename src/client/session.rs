@@ -12,7 +12,7 @@ use super::{
     Tick, TimerInput, TransactionId,
 };
 use crate::lease::{Lease, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
-use crate::wire::Packet;
+use crate::wire::{Packet, UnicastMac};
 
 /// Includes suspend time. Never measured against the retransmission clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +317,20 @@ impl<'cfg> Session<'cfg> {
         self.phase = Ownership::Acquiring(AcquireState::Init);
         self.exchange = Exchange::Idle;
         old
+    }
+
+    /// Hardware address used to send requests and validate replies.
+    #[must_use]
+    pub fn mac(&self) -> [u8; 6] {
+        self.cfg.mac
+    }
+
+    /// Start fresh discovery under a new link-layer identity. Remove the
+    /// returned settings locally without sending RELEASE under the new MAC.
+    #[must_use]
+    pub fn reset_with_mac(&mut self, mac: UnicastMac) -> Option<AppliedLease> {
+        self.cfg.mac = mac.get();
+        self.reset()
     }
 
     /// Current protocol phase, without access to mutable state.

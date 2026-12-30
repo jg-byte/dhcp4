@@ -21,9 +21,11 @@ mod types;
 
 pub use decoder::{OptionOverload, ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use encoder::shuffle;
 pub use encoder::{
-    ClientIdentity, ReplyOptions, encode_decline, encode_discover, encode_release, encode_reply,
-    encode_request,
+    ClientEncoding, ClientIdentity, ReplyOptions, encode_decline, encode_discover, encode_release,
+    encode_reply, encode_request,
 };
 pub(crate) use options::RawTlvIter;
 #[cfg(any(target_os = "linux", test))]

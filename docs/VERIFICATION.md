@@ -9,6 +9,7 @@ outside those bounds.
 
 | Behavior | Evidence |
 | --- | --- |
+| Privacy baseline | [Message tests](../src/client/messages/tests.rs) enumerate each outbound option order, check parameter membership and verify saved-address policy. [Configuration tests](../src/config/tests.rs) check both file and CLI validation. |
 | Reply validation | [Client tests](../src/client/tests.rs) vary transaction ID, MAC, client identifier, address and server across client states. INIT-REBOOT requires a matching ACK. A matching NAK restarts discovery. |
 | Lease clock | [Session tests](../src/client/session/tests.rs) check that the selecting REQUEST copies the last DISCOVER's `secs` and retries keep the first REQUEST's timestamp through rebinding. A queued ACK loses to expiry. |
 | Timer ordering | [Lease proofs](../src/lease/proofs.rs) check duration bounds and `0 < T1 < T2 < expiry`. [Timer proofs](../src/client/proofs.rs) cover unicast renewal, broadcast rebinding, expiry and wake delays bounded by retry pacing and the next deadline. |
@@ -78,7 +79,7 @@ checks and the public API tests run without a VM or elevated privileges.
 
 ```sh
 cargo test --locked --test client_policy --test server_engine
-PROPTEST_CASES=4096 cargo test --locked --lib ::properties::
+PROPTEST_CASES=4096 cargo test --locked --lib -- ::properties:: client::messages
 ```
 
 Run `make test` for the native suite and `make test-veth` for the Linux
