@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-only
+id: flexible-borrow
+valid:
+  - 'fn f(a: &[u8], b: &str, c: Option<&T>, out: &mut Vec<u8>) {}'
+  - "struct View<'data> { data: &'data Vec<u8> }"
+invalid:
+  - "fn f(x: &'a Vec<u8>) {}"
+  - 'fn f(x: &Option<T>) {}'
+  - 'fn f(x: &Box<T>) {}'
+  - 'fn f(x: &std::path::PathBuf) {}'
+  - 'fn f(&self) -> &String { &self.name }'
+---
+id: fallible-constructor
+valid:
+  - 'impl A { fn new() -> Option<Self> { None } }'
+  - 'impl A { fn try_new() -> Result<Self, E> { todo!() } }'
+  - 'impl Factory for A { fn new() -> Result<Self, E> { todo!() } }'
+invalid:
+  - 'impl A { pub fn new(x: T) -> io::Result<Self> { todo!() } }'
+---
+id: mutable-getter
+valid:
+  - 'impl A { fn item_mut(&mut self) -> &mut T { &mut self.item } }'
+  - 'impl A { fn item(&self) -> &T { &self.item } }'
+invalid:
+  - 'impl A { fn item(&mut self) -> &mut T { &mut self.item } }'
+---
+id: field-getter
+valid:
+  - 'impl A { fn item(&self) -> &T { &self.item } }'
+  - 'impl A { fn get_by_id(&self, id: Id) -> Option<T> { self.items.get(id) } }'
+  - 'impl Get for A { fn get_key(&self) -> u8 { self.key } }'
+invalid:
+  - 'impl A { fn get_key(&self) -> u8 { self.key } }'
+  - 'impl A { fn get_item(&self) -> &T { &self.item } }'
+---
+id: take-accessor
+valid:
+  - 'impl A { fn take_item(&mut self) -> Option<T> { self.item.take() } }'
+invalid:
+  - 'impl A { fn get_item(&mut self) -> Option<T> { self.item.take() } }'
+---
+id: replace-accessor
+valid:
+  - 'impl A { fn set_item(&mut self, x: T) { self.item = x; } }'
+  - 'impl A { fn replace_item(&mut self, x: T) -> T { mem::replace(&mut self.item, x) } }'
+invalid:
+  - 'impl A { fn set_item(&mut self, x: T) -> T { mem::replace(&mut self.item, x) } }'
+  - 'impl A { fn set_item(&mut self, x: T) -> Option<T> { self.item.replace(x) } }'
+---
+id: type-lifetime
+valid:
+  - "fn field<'a>(s: &'a T) -> &'a U { &s.field }"
+  - "struct Frame<'packet>(&'packet [u8]);"
+invalid:
+  - "struct Frame<'a>(&'a [u8]);"
+  - "enum Item<'x> { Data(&'x str) }"
+---
+id: dynamic-parameter
+valid:
+  - 'fn f(s: &mut impl Store, x: Result<T, Box<dyn Error>>) {}'
+invalid:
+  - 'fn f(s: &mut dyn Store) {}'
+  - 'fn f(s: Box<dyn Store>) {}'
+---
+id: shared-ownership
+valid:
+  - 'struct Owner { marker: PhantomData<Rc<()>> }'
+invalid:
+  - 'struct Owner { data: Arc<T> }'
+  - 'fn f(data: std::rc::Rc<T>) {}'
+---
+id: boolean-parameters
+valid:
+  - 'fn f(enabled: bool, max: usize) -> bool { enabled }'
+invalid:
+  - 'fn f(a: bool, n: u8, b: bool) {}'
+---
+id: tuple-struct
+valid:
+  - 'pub struct Id(pub u32);'
+  - 'struct Id(u32,);'
+  - 'struct Range { low: u8, high: u8 }'
+invalid:
+  - 'struct Range(pub u8, pub u8);'
+  - 'struct Pair(T, U);'

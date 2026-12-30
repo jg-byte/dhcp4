@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-only
+id: mixed-import
+valid:
+  - 'use a::b::{C, D};'
+invalid:
+  - 'use a::{B, c::D};'
+  - 'use a::{B, c::{D, E}};'
+  - 'use a::{B, c::D as Value};'
+---
+id: module-glob
+valid:
+  - 'mod tests { use super::*; }'
+  - 'pub use types::*;'
+  - 'use proptest::prelude::*;'
+  - 'fn parse() { use State::*; }'
+invalid:
+  - 'use std::io::*;'
+  - 'use super::*;'
+---
+id: non-leaf-api
+valid:
+  - 'mod a; pub use a::A;'
+  - 'pub struct A; mod tests;'
+invalid:
+  - 'mod child; pub struct Server;'
+---
+id: macro-definition
+valid:
+  - 'fn f() { println!("hello"); }'
+invalid:
+  - 'macro_rules! m { () => { true }; }'
+---
+id: code-generation
+valid:
+  - '#[derive(Debug)] struct A;'
+  - 'const DOC: &str = include_str!("README.md");'
+invalid:
+  - '#[proc_macro_derive(Example)] fn derive(input: Tokens) -> Tokens { input }'
+  - 'include!(concat!(env!("OUT_DIR"), "/generated.rs"));'
+---
+id: generated-docs
+valid:
+  - '#[doc(hidden)] fn f() {}'
+  - |
+    /// A network.
+    struct Network;
+invalid:
+  - '#[doc = concat!("Hello", " world")] struct A;'
+---
+id: imported-function
+valid:
+  - 'use std::mem; fn f() { mem::drop(x); }'
+  - 'use std::os::fd::RawFd; fn f() { fd(); }'
+  - 'use foo::bar; fn bar() { bar::run(); } fn f() { bar(); }'
+  - 'use foo::Widget; fn f() { Widget(x); }'
+  - 'pub use foo::bar; fn f() { bar(); }'
+invalid:
+  - 'use foo::bar; fn f() { bar(); }'
+  - 'use foo::{Baz, bar}; fn f() { bar(x); }'
