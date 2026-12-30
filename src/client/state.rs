@@ -3,7 +3,7 @@
 //! Client configuration and the states used by packet and timer transitions.
 
 use crate::lease::{Ipv4Cidr, Lease, UnicastIpv4};
-use crate::wire::{ClientId, ClientIdentity};
+use crate::wire::{ClientEncoding, ClientId};
 
 /// Maximum `DHCPREQUEST` retries before returning to `Init` (RFC 2131 Section 4.4.1).
 pub const MAX_REQUEST_RETRIES: u8 = 5;
@@ -243,11 +243,11 @@ impl ClientRequest {
     /// Encode this transition without performing I/O. The state determines
     /// which of ciaddr, Requested IP and Server Identifier are present.
     #[must_use]
-    pub fn encode(
+    pub fn encode<'config>(
         self,
         mac: [u8; 6],
         secs: u16,
-        identity: &ClientIdentity<'_>,
+        encoding: impl Into<ClientEncoding<'config>>,
         prl: &[u8],
     ) -> ([u8; crate::wire::MAX_PACKET_LEN], usize) {
         use std::net::Ipv4Addr;
@@ -256,7 +256,7 @@ impl ClientRequest {
 
         let (xid, ciaddr, requested, server) = match self {
             Self::Discover { xid, .. } => {
-                return wire::encode_discover(xid.get(), mac, secs, identity, prl);
+                return wire::encode_discover(xid.get(), mac, secs, encoding, prl);
             }
             Self::Request { xid, offer, .. } => (
                 xid,
@@ -276,7 +276,7 @@ impl ClientRequest {
             ciaddr,
             requested,
             server,
-            identity,
+            encoding,
             prl,
         )
     }

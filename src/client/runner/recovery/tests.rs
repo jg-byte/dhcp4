@@ -30,6 +30,8 @@ fn parse<const N: usize>(args: [&str; N]) -> Result<ClientOptions, Box<dyn std::
 fn parses_client_args_and_rejects_invalid_inputs() {
     let args = parse([
         "eth0",
+        "--profile",
+        "standard",
         "--mac",
         "02:aa:bb:cc:dd:ee",
         "--hostname",

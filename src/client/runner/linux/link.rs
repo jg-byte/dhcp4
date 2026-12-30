@@ -3,11 +3,13 @@
 //! Keep carrier state and monitor recovery together. Any lost down edge
 //! can invalidate a lease, even when the link is back up by the next read.
 
+use std::io;
 use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
 use crate::netlink::linux::{LinkMonitor, NetlinkSocket};
 use crate::netlink::{IfIndex, IfaceName, LinkQuery};
+use crate::wire::UnicastMac;
 
 /// Reopen immediately after one failure, then double the wait up to a minute.
 fn monitor_backoff(failures: u32) -> Duration {
@@ -56,6 +58,14 @@ impl LinkWatch {
 
     pub(super) fn up(&self) -> bool {
         self.up
+    }
+
+    pub(super) fn mac(&mut self) -> io::Result<UnicastMac> {
+        self.netlink
+            .link(LinkQuery::Index(self.ifindex))?
+            .address
+            .and_then(UnicastMac::new)
+            .ok_or_else(|| io::Error::other("interface has no unicast Ethernet address"))
     }
 
     pub(super) fn fd(&self) -> Option<BorrowedFd<'_>> {

@@ -29,6 +29,6 @@ Security-relevant areas include:
 - Server pool isolation, reservation enforcement, lease persistence paths, and
   rate limiting.
 
-Note that DHCPv4 itself provides no cryptographic authentication of peers (see
-[RFC-CONFORMANCE.md](../docs/RFC-CONFORMANCE.md) for documented protocol boundaries and threat
-model).
+Neither daemon authenticates DHCP peers. See the [protocol checks](../docs/VERIFICATION.md#protocol-checks)
+and [RFC 7844 privacy baseline](../docs/RFC-7844.md) for limits on sender
+validation and identity disclosure.

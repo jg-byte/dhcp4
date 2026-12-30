@@ -35,7 +35,7 @@ make fuzz
 `KANI_MEMORY_LIMIT` to cap the container's memory. To run one proof, use
 `./scripts/kani.sh --harness NAME`. The comment on each proof states its limits.
 
-`make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/RFC-CONFORMANCE.md),
+`make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/VERIFICATION.md#kani-and-miri),
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
 
