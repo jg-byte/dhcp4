@@ -988,7 +988,8 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
                 (3, _) => {
                     server.restart(random(2) == 0);
                     restarts += 1;
-                    for (holder, lease) in held.iter().enumerate() {
+                    let held_addresses = held.iter().enumerate();
+                    for (holder, lease) in held_addresses {
                         if let Some((ip, until)) = *lease {
                             let left = until.saturating_sub(t);
                             server.assert_durable((ip, client_mac(holder), left), &context);
@@ -1002,7 +1003,8 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
             match answer.map(|a| (a.msg_type, a.yiaddr)) {
                 Some((MessageType::Ack, ip)) => {
                     acks += 1;
-                    for (other, theirs) in held.iter().enumerate() {
+                    let held_addresses = held.iter().enumerate();
+                    for (other, theirs) in held_addresses {
                         assert!(
                             other == c || theirs.is_none_or(|(theirs, _)| theirs != ip),
                             "{context}: {ip} acknowledged to clients {c} and {other}"

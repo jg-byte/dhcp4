@@ -26,7 +26,8 @@ impl Options {
         if links.is_empty() {
             return Err("no interface to probe on".into());
         }
-        for (i, (iface, allowed)) in links.iter().enumerate() {
+        let indexed_links = links.iter().enumerate();
+        for (i, (iface, allowed)) in indexed_links {
             if links[..i].iter().any(|(other, _)| other == iface) {
                 return Err(format!("{iface}: allowed more than once"));
             }

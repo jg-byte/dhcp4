@@ -104,7 +104,8 @@ pub fn exec_activated(
 ) -> std::io::Error {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    for (i, (_, fd)) in sockets.iter().enumerate() {
+    let descriptors = sockets.iter().enumerate();
+    for (i, (_, fd)) in descriptors {
         let expected = 3 + i32::try_from(i).unwrap();
         assert_eq!(
             fd.as_raw_fd(),

@@ -445,7 +445,8 @@ impl<L: RateLimiter> ServerOptions<L> {
             // Only the first pool may serve directly attached clients.
             // Other networks require a relay for acquisition.
             // Disjoint subnets also identify a unicast renewal's pool.
-            for (_, pool) in checked.iter().filter(|(existing, _)| *existing == iface) {
+            let interface_pools = checked.iter().filter(|(existing, _)| *existing == iface);
+            for (_, pool) in interface_pools {
                 if cfg.relays.is_empty() {
                     return Err(ConfigError::Duplicate(iface));
                 }

@@ -130,7 +130,8 @@ impl<'run, L: RateLimiter, S: LeaseStore + ?Sized> Runner<'run, L, S> {
                     MonoTime::new(self.start.elapsed())
                 })?;
             }
-            for (ingress, &readable) in ready.lanes.iter().enumerate() {
+            let ready_lanes = ready.lanes.iter().enumerate();
+            for (ingress, &readable) in ready_lanes {
                 if readable {
                     self.service(ingress, helper.as_mut());
                 }

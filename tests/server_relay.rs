@@ -48,7 +48,8 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
         relay_agent_info: None,
     };
 
-    for (i, lb) in LOOPBACKS.into_iter().enumerate() {
+    let relays = LOOPBACKS.into_iter().enumerate();
+    for (i, lb) in relays {
         let now = u64::try_from(i + 1).unwrap() * 1_000;
         let relay = Packet {
             giaddr: lb,

@@ -712,7 +712,8 @@ fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
     let mut links = vec![Lane::new(name, vec![Pool::new(cfg).unwrap()])];
     let pool = &mut links[0].pools[0];
     // The two fixed addresses straddle the page boundary.
-    for id in (1..u8::try_from(PAGE_LEN).unwrap()).chain([0xfe, 0xfd]) {
+    let last_octets = (1..u8::try_from(PAGE_LEN).unwrap()).chain([0xfe, 0xfd]);
+    for id in last_octets {
         take(pool, [2, 0, 0, 0, 0, id], None, false, at(0));
     }
     let expected: Vec<_> = pool

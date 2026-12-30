@@ -154,7 +154,8 @@ impl FakeKernel {
             RTM_NEWADDR | RTM_DELADDR => {
                 let (msg, attrs) = IfAddrMsg::ref_from_prefix(body).unwrap();
                 let (mut local, mut proto) = (None, 0);
-                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
+                let attributes = message::attributes(attrs).map(Result::unwrap);
+                for (k, data) in attributes {
                     match k {
                         IFA_LOCAL => local = Some(ip(data)),
                         IFA_PROTO => proto = data[0],
@@ -184,7 +185,8 @@ impl FakeKernel {
             RTM_NEWROUTE | RTM_DELROUTE => {
                 let (msg, attrs) = RtMsg::ref_from_prefix(body).unwrap();
                 let (mut gateway, mut priority, mut source) = (None, 0, None);
-                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
+                let attributes = message::attributes(attrs).map(Result::unwrap);
+                for (k, data) in attributes {
                     match k {
                         RTA_GATEWAY => gateway = Some(ip(data)),
                         RTA_PREFSRC => source = Some(ip(data)),
@@ -215,7 +217,8 @@ impl FakeKernel {
                 if msg.change.get() & IFF_UP != 0 {
                     self.up = msg.flags.get() & IFF_UP != 0;
                 }
-                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
+                let attributes = message::attributes(attrs).map(Result::unwrap);
+                for (k, data) in attributes {
                     match k {
                         IFLA_MTU => self.mtu = word(data),
                         IFLA_ADDRESS => self.mac = data.try_into().unwrap(),

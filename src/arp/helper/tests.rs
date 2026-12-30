@@ -135,7 +135,8 @@ fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
     let options = Options::for_server(&server.with_arp_probe(true)).unwrap();
     let names: Vec<_> = options.links().iter().map(|(i, _)| i.to_string()).collect();
     assert_eq!(names, ["lan0", "lan1"]);
-    for ((iface, allowed), (_, cfg)) in options.links().iter().zip([&pools[0], &pools[2]]) {
+    let links_and_pools = options.links().iter().zip([&pools[0], &pools[2]]);
+    for ((iface, allowed), (_, cfg)) in links_and_pools {
         let pool = Pool::new(cfg.clone()).unwrap();
         let slots: Vec<u32> = pool
             .addresses(MonoTime::default())

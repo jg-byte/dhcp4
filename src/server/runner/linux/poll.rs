@@ -85,14 +85,14 @@ impl<'fd> Poller<'fd> {
             .flat_map(Management::channels)
             .map(|c| PollFd::new(c, PollFlags::IN));
         let mut used = 0;
-        for fd in self
+        let descriptors = self
             .fixed
             .iter()
             .cloned()
             .chain(channel)
             .chain(listener)
-            .chain(peers)
-        {
+            .chain(peers);
+        for fd in descriptors {
             *fds.get_mut(used)
                 .ok_or_else(|| io::Error::other("too many DHCP poll descriptors"))? = fd;
             used += 1;

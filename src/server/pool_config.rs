@@ -173,7 +173,8 @@ impl PoolConfig {
             .ok_or(PoolError::Capacity)?;
         // A special-use block can lie entirely between valid endpoints.
         // Bound the work by MAX_POOL_SIZE before checking the interior.
-        for ip in (start..end).skip(1).map(Ipv4Addr::from) {
+        let interior_addresses = (start..end).skip(1).map(Ipv4Addr::from);
+        for ip in interior_addresses {
             if !subnet.contains_host(ip) {
                 return Err(PoolError::UnusableAddress(ip));
             }

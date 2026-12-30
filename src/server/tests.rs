@@ -775,7 +775,8 @@ fn every_pool_state(mut check: impl FnMut(&Pool<NoAdmission>, MonoTime)) {
                     }
                     for next_free in 0..SLOTS {
                         let mut pool = base.clone();
-                        for (i, (slot, lease)) in pool.slots.iter_mut().zip(state).enumerate() {
+                        let slots = pool.slots.iter_mut().zip(state).enumerate();
+                        for (i, (slot, lease)) in slots {
                             slot.lease = match lease {
                                 Lease::Probing(p) => Lease::Probing(Probe {
                                     id: probe_id(i),
@@ -807,7 +808,8 @@ fn release_and_decline_match_their_specification_in_every_state() {
     every_pool_state(|start, now| {
         let before = leases(start);
         for client in &four_clients() {
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 let mut pool = start.clone();
                 pool.release(client, ip, now);
                 let mut released = before;
@@ -864,7 +866,8 @@ fn restore_matches_its_specification_in_every_state() {
         for client in &four_clients() {
             let owner = client.mac == OWNER;
             let holds_one = before.iter().any(|l| live_holder(l, now) == Some(*client));
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 let free = named < SLOTS
                     && live_holder(&before[named], now).is_none()
                     && !withheld(&before[named], now);
@@ -1183,7 +1186,8 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                     && (i == 0) == owner
             };
 
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 // Commit: binds the named slot if the client may hold it (an
                 // address still being probed was never offered), and frees the
                 // client's other live slot.
@@ -1214,13 +1218,10 @@ fn offer_and_commit_match_their_specification_in_every_state() {
             }
 
             // Test a DISCOVER without a requested address once per client and state.
-            for (named, requested) in NAMED_IPS.map(Some).into_iter().chain([None]).enumerate() {
-                for probe in [false, true] {
-                    let discovery = if probe {
-                        Assign::AfterProbe
-                    } else {
-                        Assign::Directly
-                    };
+            let requested_addresses = NAMED_IPS.map(Some).into_iter().chain([None]).enumerate();
+            for (named, requested) in requested_addresses {
+                for discovery in [Assign::Directly, Assign::AfterProbe] {
+                    let probe = discovery == Assign::AfterProbe;
                     let mut pool = start.clone();
                     let allocation = pool.allocate_offer(client, requested, now, discovery);
                     let after = leases(&pool);
@@ -1258,7 +1259,8 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                                 "{context}"
                             );
                         }
-                        for j in (0..SLOTS).filter(|&j| j != i) {
+                        let other_slots = (0..SLOTS).filter(|&j| j != i);
+                        for j in other_slots {
                             assert_eq!(after[j], before[j], "{context}");
                         }
                         if held.is_none() && requested.is_some() && named < SLOTS && usable(named) {
@@ -1297,7 +1299,8 @@ fn finishing_a_probe_matches_its_specification_in_every_state() {
     every_pool_state(|start, now| {
         let before = leases(start);
         for client in &four_clients() {
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 // This slot's probe, another slot's, and one never issued.
                 for id in [
                     probe_id(named),
@@ -2222,7 +2225,8 @@ fn each_conflict_quarantines_only_its_own_address() {
             "{} probed twice",
             next.addr()
         );
-        for (idx, slot) in pool.slots.iter().enumerate() {
+        let slots = pool.slots.iter().enumerate();
+        for (idx, slot) in slots {
             let ip = pool.ip_of(idx);
             match slot.active(clock::secs(11)) {
                 Lease::Quarantined(_) => assert!(conflicted.contains(&ip), "{ip}"),

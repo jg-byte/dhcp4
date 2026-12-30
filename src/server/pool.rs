@@ -404,7 +404,8 @@ impl<L: RateLimiter> Pool<L> {
         if !(1..=MAX_RELAY_HOPS).contains(&cfg.relay_hops) {
             return Err(PoolError::RelayHops);
         }
-        for (i, relay) in cfg.relays.iter().enumerate() {
+        let relays = cfg.relays.iter().enumerate();
+        for (i, relay) in relays {
             let gateway = relay.gateway;
             if !subnet.contains_host(gateway.get()) || gateway == cfg.server_id.address() {
                 return Err(PoolError::Host("relay gateway", gateway));
@@ -546,7 +547,8 @@ impl<L> Pool<L> {
             return false;
         }
 
-        for (index, slot) in self.slots.iter().enumerate() {
+        let slots = self.slots.iter().enumerate();
+        for (index, slot) in slots {
             let ip = self.ip_of(index);
             if (slot.assignable()
                 && (ip == self.cfg.server_id.get()

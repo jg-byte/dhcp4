@@ -36,7 +36,8 @@ proptest::proptest! {
         if let Ok(options) = file {
             let id = options.client_id.as_ref().expect("the file specifies clientId");
             assert_eq!(id.as_bytes().len() * 2, text.len());
-            for (index, byte) in id.as_bytes().iter().enumerate() {
+            let octets = id.as_bytes().iter().enumerate();
+            for (index, byte) in octets {
                 let start = index * 2;
                 let pair = &text[start..start + 2];
                 assert_eq!(Ok(*byte), u8::from_str_radix(pair, 16));

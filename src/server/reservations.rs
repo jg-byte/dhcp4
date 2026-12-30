@@ -70,11 +70,11 @@ impl PoolConfig {
                 index.extra_count += 1;
             }
         }
-        for ip in self
+        let gateways = self
             .router
             .into_iter()
-            .chain(self.relays.iter().map(|r| r.gateway))
-        {
+            .chain(self.relays.iter().map(|r| r.gateway));
+        for ip in gateways {
             // Check the proposed reservations, which can differ from the live list.
             if self.has_dynamic_slot(ip.get()) || index.by_ip.contains_key(&ip.get()) {
                 return Err(PoolError::IncludesGateway(ip));
@@ -117,7 +117,8 @@ impl<L> Pool<L> {
             return Err(ReservationError::RequiresRestart);
         }
         let mut changes = Vec::new();
-        for (i, (_, view)) in self.slot_views(now).enumerate() {
+        let slots = self.slot_views(now).enumerate();
+        for (i, (_, view)) in slots {
             let owner = index.by_ip.get(&view.addr).copied();
             if i >= span && owner != view.reserved_for {
                 return Err(ReservationError::RequiresRestart);

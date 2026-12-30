@@ -39,6 +39,7 @@ use dhcp4::wire::{
 };
 use libfuzzer_sys::fuzz_target;
 
+const MAX_EVENTS: usize = 256;
 const SERVER: [u8; 4] = [10, 0, 30, 1];
 
 #[derive(Debug, Arbitrary)]
@@ -125,7 +126,8 @@ fn uip(ip: Ipv4Addr) -> UnicastIpv4 {
 fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
     let span = 1 + c.span % 16;
     let mut reservations: Vec<([u8; 6], UnicastIpv4)> = Vec::new();
-    for &(m, o) in c.reservations.iter().take(4) {
+    let candidates = c.reservations.iter().take(4);
+    for &(m, o) in candidates {
         let (m, r) = (mac(m), local(o));
         if r != Ipv4Addr::from(SERVER)
             && reservations
@@ -223,7 +225,8 @@ fuzz_target!(|input: Input| {
         assert!(pool.invariant_holds(now), "invariant broken by load_leases");
     }
 
-    for ev in input.events.iter().take(256) {
+    let events = input.events.iter().take(MAX_EVENTS);
+    for ev in events {
         let wire = match ev {
             Event::Advance(ms) => {
                 elapsed = elapsed.saturating_add(Duration::from_millis(u64::from(*ms)));

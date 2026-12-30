@@ -172,7 +172,8 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
         if requests && let Err(stop) = helper.requests(now) {
             return Ok(stop);
         }
-        for (link, readable) in backlog.iter_mut().enumerate() {
+        let queued_frames = backlog.iter_mut().enumerate();
+        for (link, readable) in queued_frames {
             if !*readable {
                 continue;
             }
@@ -256,7 +257,8 @@ fn start(options: Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<
     } else {
         adopt_iface_arp
     };
-    for ((iface, _), &at) in options.links.iter().zip(&layout.arp) {
+    let inherited_sockets = options.links.iter().zip(&layout.arp);
+    for ((iface, _), &at) in inherited_sockets {
         let socket =
             adopt(take(at)?, iface, ifindex(iface)?).map_err(|e| format!("arp.{iface}: {e}"))?;
         arp.push(socket);
