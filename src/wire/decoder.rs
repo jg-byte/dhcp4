@@ -26,13 +26,13 @@ fn set_once<T>(slot: &mut Option<T>, code: u8, value: T) -> Result<(), DecodeErr
 }
 
 #[derive(Default)]
-struct DecodedOptions<'a> {
+struct DecodedOptions<'packet> {
     accept_overload: bool,
     overload: Option<u8>,
-    hostname: Option<&'a [u8]>,
-    vendor: Option<&'a [u8]>,
-    dns: Option<&'a [u8]>,
-    domain: Option<&'a [u8]>,
+    hostname: Option<&'packet [u8]>,
+    vendor: Option<&'packet [u8]>,
+    dns: Option<&'packet [u8]>,
+    domain: Option<&'packet [u8]>,
     client_id: Option<ClientId>,
     msg_type: Option<MessageType>,
     subnet_mask: Option<Ipv4Addr>,
@@ -43,8 +43,8 @@ struct DecodedOptions<'a> {
     server_id: Option<Ipv4Addr>,
     renewal_time: Option<u32>,
     rebinding_time: Option<u32>,
-    raw_param_req_list: Option<&'a [u8]>,
-    raw_relay_agent_info: Option<&'a [u8]>,
+    raw_param_req_list: Option<&'packet [u8]>,
+    raw_relay_agent_info: Option<&'packet [u8]>,
 }
 
 fn decode_options<'a>(
@@ -179,10 +179,10 @@ fn decode_lease_option<'a>(
 
 /// Borrowed, bounded options. No allocation on the server packet path.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ResolverOptions<'a> {
-    dns: Option<&'a [u8]>,
+pub struct ResolverOptions<'packet> {
+    dns: Option<&'packet [u8]>,
     /// Domain name, if the packet has one.
-    pub domain: Option<&'a str>,
+    pub domain: Option<&'packet str>,
 }
 
 impl ResolverOptions<'_> {

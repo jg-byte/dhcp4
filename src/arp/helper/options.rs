@@ -22,7 +22,7 @@ impl Options {
     /// # Errors
     ///
     /// No interface, one named twice, or one with no address.
-    pub fn new(links: Vec<(IfaceName, Allowed)>) -> Result<Self, String> {
+    pub fn try_new(links: Vec<(IfaceName, Allowed)>) -> Result<Self, String> {
         if links.is_empty() {
             return Err("no interface to probe on".into());
         }
@@ -63,7 +63,7 @@ impl Options {
                 ));
             }
         }
-        let mut options = Self::new(links)?;
+        let mut options = Self::try_new(links)?;
         options.endpoint = server.arp_helper().cloned();
         Ok(options)
     }

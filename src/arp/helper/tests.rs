@@ -22,21 +22,21 @@ fn pool() -> Allowed {
 }
 
 fn options(names: &[&str]) -> Options {
-    Options::new(names.iter().map(|name| (iface(name), pool())).collect()).unwrap()
+    Options::try_new(names.iter().map(|name| (iface(name), pool())).collect()).unwrap()
 }
 
 #[test]
 fn options_name_each_interface_once() {
     assert_eq!(
-        Options::new(Vec::new()),
+        Options::try_new(Vec::new()),
         Err("no interface to probe on".into())
     );
     assert_eq!(
-        Options::new(vec![(iface("lan0"), pool()), (iface("lan0"), pool())]),
+        Options::try_new(vec![(iface("lan0"), pool()), (iface("lan0"), pool())]),
         Err("lan0: allowed more than once".into())
     );
     assert_eq!(
-        Options::new(vec![(iface("lan0"), Allowed::default())]),
+        Options::try_new(vec![(iface("lan0"), Allowed::default())]),
         Err("lan0: no address to probe".into())
     );
     assert_eq!(options(&["lan0", "lan1"]).links().len(), 2);
@@ -127,7 +127,7 @@ fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
             "iface=lan1,server=203.0.113.1,cidr=203.0.113.0/28,lease=1h,reservationsOnly=true,reserve=02:00:00:00:00:03=203.0.113.5",
         ),
     ];
-    let server = ServerOptions::new(pools.clone(), None).unwrap();
+    let server = ServerOptions::try_new(pools.clone(), None).unwrap();
     assert_eq!(
         Options::for_server(&server),
         Err("ARP probing is not enabled in these settings (arpProbe, --arp-probe)".into())
@@ -161,7 +161,7 @@ fn a_remote_first_pool_never_grants_local_probe_access() {
         "iface=lan,server=10.3.0.1,cidr=10.3.0.0/24,lease=1h",
     ]
     .map(|spec| server::parse_pool_spec(spec).unwrap());
-    let server = ServerOptions::new(pools, None)
+    let server = ServerOptions::try_new(pools, None)
         .unwrap()
         .with_arp_probe(true);
     let options = Options::for_server(&server).unwrap();

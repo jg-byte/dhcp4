@@ -27,8 +27,8 @@ mod timer;
 
 pub use pacer_state::PacerState;
 pub use session::{
-    AppliedLease, BootTime, InstallPolicy, Pending, Phase, Received, Session, Start, Timer,
-    Transmission,
+    AppliedLease, BootTime, InstallPolicy, MtuOverride, Pending, Phase, Received, Session, Start,
+    Timer, Transmission,
 };
 use state::{AcquireState, LeasePhase, LeaseState, ServerReply, State};
 pub use state::{

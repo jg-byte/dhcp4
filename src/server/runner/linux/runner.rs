@@ -41,16 +41,16 @@ pub(super) fn send(
     }
 }
 
-pub(super) struct Runner<'a, L, S: ?Sized> {
-    server: Server<'a, L, S>,
-    sockets: &'a [UdpSocket],
+pub(super) struct Runner<'run, L, S: ?Sized> {
+    server: Server<'run, L, S>,
+    sockets: &'run [UdpSocket],
     rx: [u8; UDP_RX_BUF_LEN],
     stats: Statistics,
     start: Instant,
 }
 
-impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Runner<'a, L, S> {
-    pub(super) fn new(server: Server<'a, L, S>, sockets: &'a [UdpSocket]) -> Self {
+impl<'run, L: RateLimiter, S: LeaseStore + ?Sized> Runner<'run, L, S> {
+    pub(super) fn new(server: Server<'run, L, S>, sockets: &'run [UdpSocket]) -> Self {
         Self {
             server,
             sockets,

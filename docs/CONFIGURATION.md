@@ -158,8 +158,8 @@ reboot recovery and rejected installations through the public API.
 
 Use [`Server`](../src/server/runner/engine.rs) to run the same protocol code as
 `dhcp4d` in your own event loop. Build `ServerOptions` with `new` or `from_json`.
-`Server::new(options)` runs in memory and rejects a configured `leaseDir`.
-`Server::with_store(options, &mut store)` uses the supplied
+`Server::try_new(options)` runs in memory and rejects a configured `leaseDir`.
+`Server::try_with_store(options, &mut store)` uses the supplied
 [`LeaseStore`](../src/server/store/lease_store.rs). Startup requires successful reads and
 any commits needed to reconcile expired leases or policy changes.
 The Linux runner handles socket activation, management and the ARP helper.

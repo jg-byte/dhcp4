@@ -331,8 +331,8 @@ impl Outcome {
 }
 
 /// What `dhcp4net` may change, from its own copy of `dhcp4c`'s settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Policy {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy<'config> {
     /// Allow DHCP-driven WAN MTU changes only when enabled locally.
     pub accept_mtu: bool,
     /// Refuse to install an address without a default gateway when routes are enabled.
@@ -344,7 +344,7 @@ pub struct Policy {
     /// The only hardware address it sets, if any.
     pub mac: Option<UnicastMac>,
     /// Networks no installed address or gateway may touch.
-    pub deny_cidrs: Vec<Ipv4Cidr>,
+    pub deny_cidrs: &'config [Ipv4Cidr],
 }
 
 /// Why [`Policy::check`] refused a request.
@@ -361,7 +361,7 @@ pub enum Refusal {
     Denied,
 }
 
-impl Policy {
+impl Policy<'_> {
     /// Whether the helper may carry out `request`. The interface and the
     /// metric of installed routes are the helper's own, whatever is asked.
     ///
@@ -389,7 +389,7 @@ impl Policy {
                 prefix,
                 gateway,
                 ..
-            }) if lease::assignment_conflicts_with_cidrs(ip, prefix, gateway, &self.deny_cidrs) => {
+            }) if lease::assignment_conflicts_with_cidrs(ip, prefix, gateway, self.deny_cidrs) => {
                 Err(Refusal::Denied)
             }
             Request::Apply(Ipv4Assignment { mtu: Some(mtu), .. }) | Request::SetMtu(mtu)

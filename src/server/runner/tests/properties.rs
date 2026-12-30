@@ -75,14 +75,14 @@ enum Outgoing {
     Release(Lease),
 }
 
-struct Network<'s> {
-    server: Server<'s, LocalRateLimiter, MemoryStore>,
+struct Network<'store> {
+    server: Server<'store, LocalRateLimiter, MemoryStore>,
     iface: IfaceName,
 }
 
-impl<'s> Network<'s> {
+impl<'store> Network<'store> {
     fn new(
-        store: &'s mut MemoryStore,
+        store: &'store mut MemoryStore,
         server: Ipv4Addr,
         prefix: u8,
         lifetime: u32,
@@ -95,11 +95,11 @@ impl<'s> Network<'s> {
         .unwrap();
         let mut pools = vec![(iface, other)];
         pools.insert(index, (iface, remote_config(server, prefix, lifetime, "")));
-        let options = ServerOptions::new(pools, None)
+        let options = ServerOptions::try_new(pools, None)
             .unwrap()
             .with_arp_probe(true);
         Self {
-            server: Server::with_store(options, store).unwrap(),
+            server: Server::try_with_store(options, store).unwrap(),
             iface,
         }
     }

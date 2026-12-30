@@ -146,7 +146,7 @@ fn call(nr: libc::c_long, args: [libc::c_long; 4]) -> Result<(), i32> {
     outcome(unsafe { libc::syscall(nr, args[0], args[1], args[2], args[3]) })
 }
 
-type Expect<'a> = dyn FnMut(&str, Result<(), i32>, Result<(), i32>) + 'a;
+type Expect<'check> = dyn FnMut(&str, Result<(), i32>, Result<(), i32>) + 'check;
 
 fn try_rebinding(expect: &mut Expect<'_>, wan: i32, lan: i32) {
     let packet = libc::c_long::from(PACKET);

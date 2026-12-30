@@ -130,16 +130,16 @@ impl ParamReqList {
 }
 
 /// Zero-index strict TLV iterator for fixed-format option payloads (e.g. Option 82 sub-options).
-pub(crate) struct RawTlvIter<'a>(&'a [u8]);
+pub(crate) struct RawTlvIter<'options>(&'options [u8]);
 
-impl<'a> RawTlvIter<'a> {
-    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+impl<'options> RawTlvIter<'options> {
+    pub(crate) const fn new(bytes: &'options [u8]) -> Self {
         Self(bytes)
     }
 }
 
-impl<'a> Iterator for RawTlvIter<'a> {
-    type Item = Result<(u8, &'a [u8]), ()>;
+impl<'options> Iterator for RawTlvIter<'options> {
+    type Item = Result<(u8, &'options [u8]), ()>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.0.is_empty() {

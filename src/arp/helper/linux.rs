@@ -201,13 +201,13 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
 ///
 /// Missing, extra or mismatched inherited sockets, no inherited sockets
 /// without `arpHelper`, or a socket that fails.
-pub fn run_with(options: &Options) -> Result<(), Box<dyn Error>> {
+pub fn run_with(options: Options) -> Result<(), Box<dyn Error>> {
     // First, before anything else opens a descriptor that could land on fd 3.
     start(options, activation::inherited()?)
 }
 
 /// [`run_with`], first switching to `arpHelper.helperUid` if started as root.
-pub(super) fn run_as(options: &Options, identity: Identity) -> Result<(), Box<dyn Error>> {
+pub(super) fn run_as(options: Options, identity: Identity) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     let configured = options.endpoint.as_ref().map(|helper| helper.helper_uid);
     if let Some(account) = identity.account(configured)? {
@@ -223,7 +223,7 @@ pub(super) fn run_as(options: &Options, identity: Identity) -> Result<(), Box<dy
     start(options, inherited)
 }
 
-fn start(options: &Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
+fn start(options: Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
     let Some(inherited) = inherited else {
         let endpoint = options.endpoint.as_ref().ok_or(
             "needs its sockets from a launcher (LISTEN_FDS), or arpHelper to open its own",
@@ -239,10 +239,12 @@ fn start(options: &Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box
             .collect::<Result<Vec<_>, String>>()?;
         privileges::keep_only(CapabilitySet::empty())
             .map_err(|e| format!("dropping capabilities: {e}"))?;
-        return probe(options, arp, connect(endpoint)?, Some(endpoint.server_uid));
+        let channel = connect(endpoint)?;
+        let server_uid = endpoint.server_uid;
+        return probe(options, arp, channel, Some(server_uid));
     };
     let (roles, fds): (Vec<_>, Vec<_>) = inherited.into_iter().unzip();
-    let layout = options::layout(&roles, options)?;
+    let layout = options::layout(&roles, &options)?;
     let mut fds: Vec<Option<OwnedFd>> = fds.into_iter().map(Some).collect();
     let mut take = |at: usize| fds[at].take().ok_or("socket taken twice");
 
@@ -287,22 +289,22 @@ fn connect(endpoint: &ArpHelper) -> Result<Channel, Box<dyn Error>> {
 
 /// Probe on `arp`, one socket per link in [`Options::links`] order.
 fn probe(
-    options: &Options,
+    options: Options,
     arp: Vec<ArpSocket>,
     channel: Channel,
     server_uid: Option<u32>,
 ) -> Result<(), Box<dyn Error>> {
-    let links = options
+    let links: Vec<Link> = options
         .links
-        .iter()
+        .into_iter()
         .zip(&arp)
         .map(|((iface, allowed), socket)| Link {
-            iface: *iface,
+            iface,
             mac: socket.mac().get(),
-            allowed: allowed.clone(),
+            allowed,
         })
         .collect();
-    let shutdown = Shutdown::new()?;
+    let shutdown = Shutdown::try_new()?;
     let mut helper = Helper {
         channel,
         server_uid,

@@ -155,7 +155,7 @@ fn idle_maintenance_deletes_expired_claims_for_removed_subnets() {
 fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
     let dir = TempDirGuard::new("sqlite-ack");
     let (iface, cfg) = server::parse_pool_spec(SPEC).unwrap();
-    let options = || ServerOptions::new([(iface, cfg.clone())], Some(dir.0.clone())).unwrap();
+    let options = || ServerOptions::try_new([(iface, cfg.clone())], Some(dir.0.clone())).unwrap();
     assert_eq!(options().lease_backend(), Some(LeaseBackend::Sqlite));
     let clock = Cell::new(0u64);
     let now = || Duration::from_secs(clock.get());
@@ -170,7 +170,7 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
     drop(db);
 
     let mut db = open();
-    let mut server = Server::with_store(options(), &mut db).unwrap();
+    let mut server = Server::try_with_store(options(), &mut db).unwrap();
     let source = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68);
     let client_id = ClientId::from_bytes(&[1, 0, 255]).unwrap();
     let id = ClientIdentity {
@@ -225,7 +225,7 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
 
     clock.set(3604);
     let mut db = open();
-    let mut server = Server::with_store(options(), &mut db).unwrap();
+    let mut server = Server::try_with_store(options(), &mut db).unwrap();
     let row = server
         .pools()
         .next()

@@ -483,7 +483,7 @@ fn reservation_conflicts_are_segment_scoped() {
     // A static address may sit outside the dynamic range on each segment.
     let lan = |extra: &str| segment("lan", "192.0.2", extra);
     let guest = segment("guest", "192.0.3", "");
-    assert!(ServerOptions::new([lan(""), guest], None).is_ok());
+    assert!(ServerOptions::try_new([lan(""), guest], None).is_ok());
     for extra in [
         ",reserve=02:00:00:00:00:01=192.0.2.6",
         ",reserve=02:00:00:00:00:02=192.0.2.5",
@@ -497,7 +497,7 @@ fn reservation_conflicts_are_segment_scoped() {
     ] {
         assert!(
             matches!(
-                ServerOptions::new([lan(extra)], None),
+                ServerOptions::try_new([lan(extra)], None),
                 Err(ConfigError::Pool { .. })
             ),
             "{extra}"
@@ -506,7 +506,7 @@ fn reservation_conflicts_are_segment_scoped() {
     let (iface, mut pool) = lan("");
     pool.router = Some(pool.pool_start);
     assert!(matches!(
-        ServerOptions::new([(iface, pool)], None),
+        ServerOptions::try_new([(iface, pool)], None),
         Err(ConfigError::Pool {
             source: PoolError::IncludesGateway(_),
             ..
@@ -524,7 +524,7 @@ fn ambiguous_or_invalid_pools_fail_before_startup() {
     assert!(server::parse_pool_spec(&format!("{spec},lease=60m")).is_err());
     let pool = server::parse_pool_spec(spec).unwrap();
     assert!(matches!(
-        ServerOptions::new([pool.clone(), pool], None),
+        ServerOptions::try_new([pool.clone(), pool], None),
         Err(ConfigError::Duplicate(_))
     ));
     for (extra, expected) in [
@@ -772,20 +772,20 @@ fn relayed_pools_share_a_server_but_never_a_client_subnet() {
         server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
     let first = remote("10.0.0.0/30", "10.0.0.1");
     let second = remote("10.0.1.0/24", "10.0.1.1");
-    let server = ServerOptions::new([lan, first.clone(), second.clone()], None).unwrap();
+    let server = ServerOptions::try_new([lan, first.clone(), second.clone()], None).unwrap();
     let pools: Vec<_> = server.pools().map(|(_, cfg)| cfg).collect();
     assert_eq!(pools[1].pool_start.get().octets(), [10, 0, 0, 2]);
     assert_eq!(pools[1].pool_end, pools[1].pool_start);
     assert_eq!(pools[2].pool_start.get().octets(), [10, 0, 1, 100]);
     let overlap = remote("10.0.0.0/23", "10.0.0.1");
     assert!(matches!(
-        ServerOptions::new([second, overlap], None),
+        ServerOptions::try_new([second, overlap], None),
         Err(ConfigError::Overlap(_))
     ));
     let (iface, mut cfg) = first;
     cfg.relays.clear();
     assert!(matches!(
-        ServerOptions::new([(iface, cfg)], None),
+        ServerOptions::try_new([(iface, cfg)], None),
         Err(ConfigError::Pool {
             source: PoolError::MissingRelay,
             ..
@@ -807,12 +807,12 @@ fn another_pools_server_address_cannot_be_leased_or_reserved() {
     ] {
         let first = server::parse_pool_spec(&format!("{local}{policy}")).unwrap();
         assert!(matches!(
-            ServerOptions::new([first, remote.clone()], None),
+            ServerOptions::try_new([first, remote.clone()], None),
             Err(ConfigError::ServerAddress(..))
         ));
     }
     let first = server::parse_pool_spec(&format!("{local},exclude=192.0.2.100")).unwrap();
-    assert!(ServerOptions::new([first, remote], None).is_ok());
+    assert!(ServerOptions::try_new([first, remote], None).is_ok());
 }
 
 #[test]
@@ -839,12 +839,12 @@ fn relay_sources_are_protected_across_pools_in_either_order() {
             [remote.clone(), local(policy)],
         ] {
             assert!(matches!(
-                ServerOptions::new(pools, None),
+                ServerOptions::try_new(pools, None),
                 Err(ConfigError::Pool { source: PoolError::IncludesRelaySource(ip), .. }) if ip == source
             ));
         }
     }
-    assert!(ServerOptions::new([local(",exclude=192.0.2.100"), remote.clone()], None).is_ok());
+    assert!(ServerOptions::try_new([local(",exclude=192.0.2.100"), remote.clone()], None).is_ok());
     let guest = ("guest".parse().unwrap(), remote.1);
-    assert!(ServerOptions::new([local(""), guest], None).is_ok());
+    assert!(ServerOptions::try_new([local(""), guest], None).is_ok());
 }

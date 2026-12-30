@@ -79,11 +79,11 @@ impl ConflictBackoff {
     }
 }
 
-struct ClientRunner<'a> {
-    iface: &'a IfaceName,
+struct ClientRunner<'config> {
+    iface: &'config IfaceName,
     ifindex: IfIndex,
     mac: [u8; 6],
-    id: ClientIdentity<'a>,
+    id: ClientIdentity<'config>,
     prl: &'static [u8],
     accept_overload: bool,
     lease_file: Option<DirFile>,
@@ -94,7 +94,7 @@ struct ClientRunner<'a> {
     renewals: Renewals,
     last_renewal: Option<Instant>,
     sockets: Sockets,
-    session: Session<'a>,
+    session: Session<'config>,
     epoch: Instant,
     pacer: PacerState,
     backoff: ConflictBackoff,
@@ -497,8 +497,8 @@ pub(in crate::client::runner) fn run_as(
 const RUN_DIR_MODE: u32 = 0o755;
 
 fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
-    let shutdown = Shutdown::new()?;
-    let renewals = Renewals::new()?;
+    let shutdown = Shutdown::try_new()?;
+    let renewals = Renewals::try_new()?;
     // Open each file's directory once; later access goes through it.
     let open = |path: &Path| {
         DirFile::open(path).map_err(|e| format!("opening the directory of {}: {e}", path.display()))

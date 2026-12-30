@@ -52,9 +52,9 @@ impl Client {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) enum ClientKey<'a> {
+pub(super) enum ClientKey<'identity> {
     Hardware([u8; 6]),
-    Identifier(&'a ClientId),
+    Identifier(&'identity ClientId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +119,12 @@ pub(super) enum Lease {
 /// An input to a slot's state machine ([`Slot::on`]), carrying what its
 /// transition needs: the client it comes from, and for a binding its lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LeaseEvent<'a> {
+pub(super) enum LeaseEvent<'request> {
     /// Offer the address to the client.
-    Offer(&'a Client),
+    Offer(&'request Client),
     /// Hold the free address for the client while probe `id` runs.
     Probe {
-        client: &'a Client,
+        client: &'request Client,
         id: ProbeId,
     },
     /// Probe `id` ended with `outcome`.
@@ -132,16 +132,16 @@ pub(super) enum LeaseEvent<'a> {
         id: ProbeId,
         outcome: ProbeOutcome,
     },
-    Bind(&'a Client, Lifetime),
+    Bind(&'request Client, Lifetime),
     Restore {
-        client: &'a Client,
+        client: &'request Client,
         lifetime: Lifetime,
         eligible: bool,
     },
-    Release(&'a Client),
-    Decline(&'a Client),
+    Release(&'request Client),
+    Decline(&'request Client),
     /// The client took another address.
-    Supersede(&'a Client),
+    Supersede(&'request Client),
 }
 
 /// How a client's DISCOVER is answered.

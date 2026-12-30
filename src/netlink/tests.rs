@@ -785,7 +785,7 @@ fn link_replies_describe_exactly_the_interface_asked_about() {
         })
     );
 
-    let mut trailing = reply.clone();
+    let mut trailing = reply;
     trailing.extend([0u8; 4]);
     let mut overrun = link_reply(5, 3, 0, &[(IFLA_MTU, &mtu)]);
     let last = overrun.len() - 8;

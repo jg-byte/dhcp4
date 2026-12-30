@@ -34,9 +34,9 @@ pub(crate) fn probe_jitter_ms(sample: u32) -> u64 {
 /// Preserve atomic cancellation for library callers. The daemon can
 /// wait on the stop descriptor together with its packet socket.
 #[derive(Clone, Copy)]
-pub(crate) enum Stop<'a> {
-    Flag(&'a AtomicBool),
-    Signal(&'a Shutdown),
+pub(crate) enum Stop<'signal> {
+    Flag(&'signal AtomicBool),
+    Signal(&'signal Shutdown),
 }
 
 impl Stop<'_> {

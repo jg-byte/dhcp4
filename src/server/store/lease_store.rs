@@ -66,19 +66,21 @@ pub enum LeaseChange {
 
 /// Two lazy views of the same commit. Consume the one the backend needs.
 /// No snapshot is materialized for stores that apply individual changes.
-pub struct LeaseBatch<'a> {
-    pub(in crate::server) changes: &'a mut dyn Iterator<Item = LeaseChange>,
-    pub(in crate::server) snapshot: &'a mut dyn Iterator<Item = LeaseRecord>,
+// Borrow the two iterators so LeaseStore stays dyn-compatible. Backends
+// choose one view without allocating a snapshot or exposing the allocator's types.
+pub struct LeaseBatch<'batch> {
+    pub(in crate::server) changes: &'batch mut dyn Iterator<Item = LeaseChange>,
+    pub(in crate::server) snapshot: &'batch mut dyn Iterator<Item = LeaseRecord>,
 }
 
-impl<'a> LeaseBatch<'a> {
+impl<'batch> LeaseBatch<'batch> {
     /// One operation per address changed since the last successful commit.
-    pub fn changes(self) -> impl Iterator<Item = LeaseChange> + 'a {
+    pub fn changes(self) -> impl Iterator<Item = LeaseChange> + 'batch {
         self.changes
     }
 
     /// All live claims for one interface, including retired and withdrawn grants.
-    pub fn snapshot(self) -> impl Iterator<Item = LeaseRecord> + 'a {
+    pub fn snapshot(self) -> impl Iterator<Item = LeaseRecord> + 'batch {
         self.snapshot
     }
 }

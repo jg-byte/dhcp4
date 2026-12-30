@@ -393,11 +393,11 @@ impl ServerOptions {
     /// Build up to one direct pool per interface, with optional additional relay
     /// subnets, each pacing requests in this process. Each configuration
     /// controls its own relay policy.
-    pub fn new(
+    pub fn try_new(
         pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
         lease_dir: Option<PathBuf>,
     ) -> Result<Self, ConfigError> {
-        Self::with_rate_limiters(pools, lease_dir, |_, _| LocalRateLimiter::default())
+        Self::try_with_rate_limiters(pools, lease_dir, |_, _| LocalRateLimiter::default())
     }
 
     /// Parse a JSON document and check all pools offline.
@@ -419,7 +419,7 @@ impl ServerOptions {
         {
             return Err(ConfigError::InventoryUid);
         }
-        let mut config = Self::new(pools, file.lease_dir)?
+        let mut config = Self::try_new(pools, file.lease_dir)?
             .with_arp_probe(file.arp_probe)
             .with_control(file.control)
             .with_reservation_reload(file.allow_reservation_reload)?;
@@ -432,9 +432,9 @@ impl ServerOptions {
 }
 
 impl<L: RateLimiter> ServerOptions<L> {
-    /// [`ServerOptions::new`] with each pool admitting requests through the
+    /// [`ServerOptions::try_new`] with each pool admitting requests through the
     /// limiter `limiter` returns for its interface and configuration.
-    pub fn with_rate_limiters(
+    pub fn try_with_rate_limiters(
         pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
         lease_dir: Option<PathBuf>,
         mut limiter: impl FnMut(&IfaceName, &PoolConfig) -> L,
