@@ -7,13 +7,13 @@ use std::collections::btree_map::Entry;
 
 use serde::Deserialize;
 
-use super::{IfaceName, Lane, MonoTime};
+use super::Lane;
 use crate::config::Object;
 use crate::control::reload::{MAX_LEN, Outcome, POOL_COUNT, PoolTarget, ReloadError};
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
-use crate::server::clock::whole_secs_rounded_up;
+use crate::netlink::IfaceName;
 use crate::server::spec::ReservationList;
-use crate::server::{PoolError, ReservationError};
+use crate::server::{MonoTime, PoolError, ReservationError, clock};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +43,7 @@ impl PoolTarget {
                 pool: self,
                 address: *address,
                 state: *state,
-                remaining_seconds: whole_secs_rounded_up(*remaining),
+                remaining_seconds: clock::whole_secs_rounded_up(*remaining),
             },
             ReservationError::Invalid(PoolError::DuplicateReservation(ip)) => {
                 ReloadError::DuplicateReservation {

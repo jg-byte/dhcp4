@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
@@ -51,7 +52,7 @@ fn pool_new_validates_config_invariants() {
         relays: vec![],
         relay_hops: crate::server::DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
-        exclusions: std::collections::BTreeSet::new(),
+        exclusions: BTreeSet::new(),
         reservations_only: false,
         reservations: vec![],
     };

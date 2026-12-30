@@ -8,7 +8,7 @@ use std::net::UdpSocket;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
 use super::management::{MAX_CONNECTIONS, Management};
@@ -114,7 +114,7 @@ impl Ready {
         has_helper: bool,
         has_listener: bool,
     ) -> io::Result<()> {
-        let polled: &[_] = match poll(fds, timeout) {
+        let polled: &[_] = match event::poll(fds, timeout) {
             Ok(_) => fds,
             Err(Errno::INTR) => &[],
             Err(e) => return Err(e.into()),

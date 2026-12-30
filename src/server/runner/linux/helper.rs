@@ -6,10 +6,11 @@ use std::io;
 use std::net::UdpSocket;
 use std::os::fd::{AsFd, BorrowedFd};
 
-use super::{MAX_BATCH, Server, ServerAction, send};
+use super::runner::{self, MAX_BATCH};
 use crate::arp::ipc::{self, RESPONSE_LEN, Request, Response};
 use crate::control::{Probing, Statistics};
 use crate::seqpacket::{Channel, Listener, Received};
+use crate::server::runner::{Server, ServerAction};
 use crate::server::{LeaseStore, MonoTime, ProbeOutcome, ProbeRequest};
 
 /// Losing the helper disables new allocations on direct links. Existing
@@ -168,7 +169,7 @@ impl Helper {
                                 .iter()
                                 .position(|lane| lane.iface == reply.interface())
                             {
-                                send(
+                                runner::send(
                                     &sockets[lane],
                                     &reply.interface(),
                                     reply.target(),

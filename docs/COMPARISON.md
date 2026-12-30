@@ -32,7 +32,7 @@ reliability.
 | DNS | Advertise DNS servers | DNS cache and forwarding, local names from leases | Advertise DNS servers |
 | DHCP options | Named and numeric options | Options selected by tags, host and vendor class | Typed pool settings including gateway, DNS, NTP, MTU and encrypted resolver discovery |
 | Network boot | Boot server and filename options | PXE, proxy DHCP and TFTP | No network boot options |
-| Lease storage | Periodic lease file, with an optional [write after each ACK][bb-ack] | [Lease file or external lease script][dns-man] | In memory by default. With `leaseDir`, [save changes before ACK](../src/server/store.rs) |
+| Lease storage | Periodic lease file, with an optional [write after each ACK][bb-ack] | [Lease file or external lease script][dns-man] | In memory by default. With `leaseDir`, [save changes before ACK](../src/server/store/lease_store.rs) |
 | Inspect leases | [`dumpleases`][bb-dump] reads the saved file | Lease file or lease event script | `dhcp4ctl` queries the running server over an optional control socket |
 | Configuration | Client flags and event program, server [text file][bb-config] | [Flags and configuration files][dns-man], `--test` for syntax checks | [JSON files](../examples/README.md) or flags, `--check-config` for offline validation |
 

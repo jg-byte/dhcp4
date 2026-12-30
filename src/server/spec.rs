@@ -2,11 +2,13 @@
 
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
 use serde::Deserialize;
 
+use super::{ClientSubnet, Reservation};
 use crate::config::Object;
 use crate::lease::{self, Ipv4Cidr, PrefixLen, UnicastIpv4};
 use crate::netlink::IfaceName;
@@ -35,7 +37,7 @@ pub fn default_pool_range(
     cidr: Ipv4Cidr,
     anchor: UnicastIpv4,
 ) -> Option<(UnicastIpv4, UnicastIpv4)> {
-    super::ClientSubnet::try_from(cidr).ok()?;
+    ClientSubnet::try_from(cidr).ok()?;
     if !cidr.contains_host(anchor.get()) {
         return None;
     }
@@ -110,7 +112,7 @@ struct ReservationSpec {
 pub(super) struct ReservationList(Vec<Object<ReservationSpec>>);
 
 impl ReservationList {
-    pub(super) fn resolve(&self) -> Result<Vec<super::Reservation>, InvalidUnicastMac> {
+    pub(super) fn resolve(&self) -> Result<Vec<Reservation>, InvalidUnicastMac> {
         self.0
             .iter()
             .map(|Object(entry)| Ok((entry.mac.parse::<UnicastMac>()?.get(), entry.ip)))
@@ -173,7 +175,7 @@ fn resolve_subnet(
     cidr: Option<Ipv4Cidr>,
     mask_prefix: Option<PrefixLen>,
     server_id: UnicastIpv4,
-) -> Result<super::ClientSubnet, String> {
+) -> Result<ClientSubnet, String> {
     let cidr = match (cidr, mask_prefix) {
         (Some(_), Some(_)) => return Err("pool cannot specify both cidr= and mask=".into()),
         (Some(cidr), None) => cidr,
@@ -190,7 +192,7 @@ fn resolve_subnet(
 /// [`default_pool_range`] derives a safe in-subnet range automatically).
 pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
     let mut pool = PoolSpec::default();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for item in spec.split(',') {
         let (k, v) = item
             .split_once('=')
@@ -264,7 +266,7 @@ impl PoolSpec {
         let subnet = resolve_subnet(self.cidr, mask_prefix, server_id)?;
         let effective_cidr = subnet.cidr();
         let lease_secs = self.lease.ok_or("pool missing lease")?;
-        let mut exclusions = std::collections::BTreeSet::new();
+        let mut exclusions = BTreeSet::new();
         for ip in self.exclusions {
             if !exclusions.insert(ip.get()) {
                 return Err(format!("duplicate exclusion {ip}"));

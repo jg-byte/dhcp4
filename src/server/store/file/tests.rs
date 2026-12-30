@@ -53,7 +53,7 @@ fn restart_without_a_commit_ages_claims_from_the_first_load_on_this_boot() {
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
 fn failed_rebase_preserves_the_snapshot_and_blocks_startup() {
     use crate::config::ServerOptions;
-    use crate::server::{Server, parse_pool_spec};
+    use crate::server::{self, Server};
 
     let dir = TempDirGuard::new("rebase");
     let path = dir.0.join("lan.leases");
@@ -63,7 +63,8 @@ fn failed_rebase_preserves_the_snapshot_and_blocks_startup() {
     std::fs::create_dir(&temp).unwrap();
     let original = "#boot old 500\ndeclined 192.0.2.10 60\n";
     std::fs::write(&path, original).unwrap();
-    let pool = parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
+    let pool =
+        server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
     let mut store = FileLeaseStore::open(&dir.0, "new", || Duration::from_secs(20)).unwrap();
     let options = || ServerOptions::new([pool.clone()], None).unwrap();
     assert!(Server::with_store(options(), &mut store).is_err());

@@ -7,12 +7,13 @@ use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use super::poll::Ready;
-use super::{Lane, MAX_BATCH};
+use super::runner::MAX_BATCH;
 use crate::config::Features;
 use crate::control::{self, Probing, Statistics, reload};
-use crate::seqpacket::{Channel, Listener, Received, adopt_listener};
+use crate::seqpacket::{self, Channel, Listener, Received};
 use crate::server::MonoTime;
-use crate::server::runner::control::{Access, Context, dispatch};
+use crate::server::runner::control::{Access, Context};
+use crate::server::runner::{Lane, control as runner_control};
 
 /// The most management connections at once. One more replaces the
 /// connection idle longest, so no peer can keep management to itself.
@@ -50,7 +51,7 @@ impl Management {
         }
         let fd = fd.ok_or("management needs its listener, inherited as control")?;
         let inventory_uid = features.inventory_uid;
-        let listener = adopt_listener(fd).map_err(|e| format!("control: {e}"))?;
+        let listener = seqpacket::adopt_listener(fd).map_err(|e| format!("control: {e}"))?;
         let uid = rustix::process::geteuid().as_raw();
         if inventory_uid == Some(uid) {
             return Err("inventoryUid must differ from the DHCP server UID".into());
@@ -168,7 +169,7 @@ impl Management {
                 statistics: ctx.statistics + self.stats,
                 ..*ctx
             };
-            let reply = dispatch(message, lanes, &context, now, self.allow_reload);
+            let reply = runner_control::dispatch(message, lanes, &context, now, self.allow_reload);
             message.fill(0);
             self.stats.control_refused += u64::from(reply.refused);
             // A peer that does not read its answers is not waited for.
