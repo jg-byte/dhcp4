@@ -4,6 +4,7 @@
 
 #[cfg(any(target_os = "linux", test))]
 mod control;
+mod detached_leases;
 mod engine;
 mod lane;
 mod names;

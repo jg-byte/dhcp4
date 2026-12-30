@@ -3,39 +3,25 @@
 //! One transaction per receiving interface, including any remote subnets.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::SocketAddrV4;
 use std::time::Duration;
 
+use super::detached_leases::DetachedLeases;
 use super::names;
 use crate::netlink::IfaceName;
 use crate::server::transaction::{Staged, Target};
 use crate::server::{
-    Action, Assign, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore, Lifetime,
-    LocalRateLimiter, MonoTime, Origin, Pool, RateLimiter, protocol,
+    Action, Assign, LeaseBatch, LeaseState, LeaseStore, Lifetime, LocalRateLimiter, MonoTime,
+    Origin, Pool, RateLimiter, protocol,
 };
 use crate::wire::{DecodeError, Packet};
-
-/// A claim outside every configured pool still protects its address if the
-/// subnet returns. Only expiry can change it while this configuration runs.
-#[derive(Debug)]
-pub(super) struct DetachedLease {
-    address: Ipv4Addr,
-    state: LeaseState,
-    lifetime: Lifetime,
-}
-
-impl DetachedLease {
-    fn record(&self, now: MonoTime) -> Option<LeaseRecord> {
-        LeaseRecord::live(self.address, &self.state, self.lifetime, now)
-    }
-}
 
 /// Restore the configured pools and return the rest of the interface's claims.
 pub(super) fn load_leases<L, S: LeaseStore + ?Sized>(
     store: &mut S,
     iface: &IfaceName,
     pools: &mut [Pool<L>],
-) -> io::Result<Vec<DetachedLease>> {
+) -> io::Result<DetachedLeases> {
     let mut records = store.load(iface)?;
     let mut detached = Vec::new();
     // Recheck the current policy, giving live grants precedence over earlier
@@ -44,11 +30,7 @@ pub(super) fn load_leases<L, S: LeaseStore + ?Sized>(
     let now = MonoTime::default();
     for record in records {
         let Some(pool) = pools.iter_mut().find(|p| p.can_restore(record.address)) else {
-            detached.push(DetachedLease {
-                address: record.address,
-                state: record.state,
-                lifetime: Lifetime::new(now, record.remaining),
-            });
+            detached.push(record);
             continue;
         };
         if pool.restore_record(&record, now)
@@ -60,7 +42,7 @@ pub(super) fn load_leases<L, S: LeaseStore + ?Sized>(
             pool.pending.insert(record.address);
         }
     }
-    Ok(detached)
+    Ok(DetachedLeases::new(detached))
 }
 
 /// How long to wait before retrying a failed lease commit.
@@ -103,7 +85,7 @@ pub(super) struct Lane<L = LocalRateLimiter> {
     pub(super) pools: Vec<Pool<L>>,
     pub(super) names: names::ClientNames,
     pub(super) staged: Staged,
-    detached: Vec<DetachedLease>,
+    detached: DetachedLeases,
     /// First saved lease or quarantine to expire, even on an idle network.
     pub(super) expiry: Option<Lifetime>,
     /// When the latest commit failed, if it did.
@@ -125,7 +107,7 @@ impl<L> Lane<L> {
             pools,
             names: names::ClientNames::default(),
             staged: Staged::default(),
-            detached: Vec::new(),
+            detached: DetachedLeases::default(),
             failed_at: None,
             save_error: None,
             expiry: None,
@@ -148,7 +130,7 @@ impl<L> Lane<L> {
             .pools
             .iter_mut()
             .filter_map(|pool| pool.prune_expired(now))
-            .chain(self.detached.iter().map(|lease| lease.lifetime))
+            .chain(self.detached.next_expiry())
             .min_by_key(|expiry| expiry.remaining(now));
     }
 
@@ -171,20 +153,16 @@ impl<L> Lane<L> {
 
     /// Let the store consume either view without materializing the other.
     fn write_leases<S: LeaseStore + ?Sized>(&self, now: MonoTime, store: &mut S) -> io::Result<()> {
-        let expired = self
-            .detached
-            .iter()
-            .filter(|lease| lease.lifetime.passed(now));
         let mut changes = self
             .pools
             .iter()
             .flat_map(|pool| pool.changes(now, &self.staged))
-            .chain(expired.map(|lease| LeaseChange::Delete(lease.address)));
+            .chain(self.detached.changes(now));
         let mut snapshot = self
             .pools
             .iter()
             .flat_map(|pool| pool.records_with(now, Some(&self.staged)))
-            .chain(self.detached.iter().filter_map(|lease| lease.record(now)));
+            .chain(self.detached.snapshot(now));
         store.commit(
             &self.iface,
             LeaseBatch {
@@ -217,7 +195,7 @@ impl<L> Lane<L> {
         }
         self.failed_at = None;
         self.staged.publish(&mut self.pools);
-        self.detached.retain(|lease| !lease.lifetime.passed(now));
+        self.detached.confirm(now);
         self.prune(now);
         self.saves += 1;
         for pool in &mut self.pools {
