@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -14,17 +14,16 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use super::{
     AddressDump, ConfigError, IfIndex, Ipv4Assignment, Kernel, LinkQuery, MAX_DUMP_ATTEMPTS,
-    NetlinkSocket, TransactionError, Transport, build_get_addr_msg, build_get_link_msg,
-    from_kernel, parse_ack, parse_addr_dump, request_id,
+    NetlinkSocket, TransactionError, Transport,
 };
 use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
-use crate::netlink::{
-    AF_INET, AF_UNSPEC, DEFAULT_ROUTE_METRIC, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP, IFF_LOWER_UP,
-    IFF_UP, IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfInfoMsg, NLM_F_CREATE,
+use crate::netlink::message::{
+    self, AF_INET, AF_UNSPEC, DEFAULT_ROUTE_METRIC, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP,
+    IFF_LOWER_UP, IFF_UP, IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfInfoMsg, NLM_F_CREATE,
     NLM_F_DUMP_INTR, NLM_F_REPLACE, NLMSG_DONE, NLMSG_ERROR, NLMSG_ERROR_MIN_LEN, NLMSG_HDR_LEN,
     RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTA_GATEWAY, RTA_OIF, RTA_PREFSRC, RTA_PRIORITY, RTA_TABLE,
     RTM_DELADDR, RTM_DELROUTE, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
-    RTM_NEWROUTE, RTN_UNICAST, RtMsg, attributes, finish_nlmsg, push_rta,
+    RTM_NEWROUTE, RTN_UNICAST, RtMsg,
 };
 use crate::wire::{Mtu, UnicastMac};
 
@@ -113,13 +112,13 @@ impl Default for FakeKernel {
 fn message(kind: u16, flags: u16, seq: u32, body: &[u8]) -> Vec<u8> {
     let mut msg = vec![0u8; NLMSG_HDR_LEN];
     msg.extend_from_slice(body);
-    finish_nlmsg(&mut msg, kind, flags, seq);
+    message::finish_nlmsg(&mut msg, kind, flags, seq);
     msg
 }
 
 /// The kernel's acknowledgement of `request`: its status, then its header.
 fn ack(request: &[u8], errno: i32) -> Vec<u8> {
-    let (_, seq) = request_id(request).unwrap();
+    let (_, seq) = message::request_id(request).unwrap();
     let mut body = (-errno).to_ne_bytes().to_vec();
     body.extend_from_slice(&request[..NLMSG_HDR_LEN]);
     message(NLMSG_ERROR, 0, seq, &body)
@@ -148,14 +147,14 @@ impl FakeKernel {
 
     /// Carry out `request` and return its answer, as datagrams.
     fn carry_out(&mut self, request: &[u8], interrupted: bool) -> Vec<Vec<u8>> {
-        let (kind, seq) = request_id(request).unwrap();
+        let (kind, seq) = message::request_id(request).unwrap();
         let body = &request[NLMSG_HDR_LEN..];
         let errno = |e: Errno| vec![ack(request, e.raw_os_error())];
         match kind {
             RTM_NEWADDR | RTM_DELADDR => {
                 let (msg, attrs) = IfAddrMsg::ref_from_prefix(body).unwrap();
                 let (mut local, mut proto) = (None, 0);
-                for (k, data) in attributes(attrs).map(Result::unwrap) {
+                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
                     match k {
                         IFA_LOCAL => local = Some(ip(data)),
                         IFA_PROTO => proto = data[0],
@@ -185,7 +184,7 @@ impl FakeKernel {
             RTM_NEWROUTE | RTM_DELROUTE => {
                 let (msg, attrs) = RtMsg::ref_from_prefix(body).unwrap();
                 let (mut gateway, mut priority, mut source) = (None, 0, None);
-                for (k, data) in attributes(attrs).map(Result::unwrap) {
+                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
                     match k {
                         RTA_GATEWAY => gateway = Some(ip(data)),
                         RTA_PREFSRC => source = Some(ip(data)),
@@ -216,7 +215,7 @@ impl FakeKernel {
                 if msg.change.get() & IFF_UP != 0 {
                     self.up = msg.flags.get() & IFF_UP != 0;
                 }
-                for (k, data) in attributes(attrs).map(Result::unwrap) {
+                for (k, data) in message::attributes(attrs).map(Result::unwrap) {
                     match k {
                         IFLA_MTU => self.mtu = word(data),
                         IFLA_ADDRESS => self.mac = data.try_into().unwrap(),
@@ -248,9 +247,9 @@ impl FakeKernel {
             change: U32::ZERO,
         };
         let mut body = ifinfo.as_bytes().to_vec();
-        push_rta(&mut body, IFLA_IFNAME, b"wan0\0");
-        push_rta(&mut body, IFLA_ADDRESS, &self.mac);
-        push_rta(&mut body, IFLA_MTU, &self.mtu.to_ne_bytes());
+        message::push_rta(&mut body, IFLA_IFNAME, b"wan0\0");
+        message::push_rta(&mut body, IFLA_ADDRESS, &self.mac);
+        message::push_rta(&mut body, IFLA_MTU, &self.mtu.to_ne_bytes());
         message(RTM_NEWLINK, 0, seq, &body)
     }
 
@@ -268,9 +267,9 @@ impl FakeKernel {
                     index: U32::new(IFINDEX),
                 };
                 let mut body = ifaddr.as_bytes().to_vec();
-                push_rta(&mut body, IFA_LOCAL, &local.octets());
+                message::push_rta(&mut body, IFA_LOCAL, &local.octets());
                 if proto != 0 {
-                    push_rta(&mut body, IFA_PROTO, &[proto]);
+                    message::push_rta(&mut body, IFA_PROTO, &[proto]);
                 }
                 datagram.extend(message(RTM_NEWADDR, flags, seq, &body));
             }
@@ -288,18 +287,18 @@ impl FakeKernel {
                     flags: U32::ZERO,
                 };
                 let mut body = rtmsg.as_bytes().to_vec();
-                push_rta(
+                message::push_rta(
                     &mut body,
                     RTA_TABLE,
                     &u32::from(RT_TABLE_MAIN).to_ne_bytes(),
                 );
-                push_rta(&mut body, RTA_OIF, &IFINDEX.to_ne_bytes());
+                message::push_rta(&mut body, RTA_OIF, &IFINDEX.to_ne_bytes());
                 if let Some(gw) = gateway {
-                    push_rta(&mut body, RTA_GATEWAY, &gw.octets());
+                    message::push_rta(&mut body, RTA_GATEWAY, &gw.octets());
                 }
-                push_rta(&mut body, RTA_PRIORITY, &priority.to_ne_bytes());
+                message::push_rta(&mut body, RTA_PRIORITY, &priority.to_ne_bytes());
                 if let Some(ip) = source {
-                    push_rta(&mut body, RTA_PREFSRC, &ip.octets());
+                    message::push_rta(&mut body, RTA_PREFSRC, &ip.octets());
                 }
                 datagram.extend(message(RTM_NEWROUTE, flags, seq, &body));
             }
@@ -311,7 +310,7 @@ impl FakeKernel {
 
 impl Transport for FakeKernel {
     fn send(&mut self, msg: &[u8]) -> io::Result<()> {
-        let (kind, seq) = request_id(msg).unwrap();
+        let (kind, seq) = message::request_id(msg).unwrap();
         let fault = self.take_fault(kind);
         if matches!(fault, Some(Fault::SendFails)) {
             return Err(io::Error::from(Errno::NOBUFS));
@@ -328,7 +327,7 @@ impl Transport for FakeKernel {
             Some(Fault::AnswerLate) => self.late = answer,
             Some(Fault::AnswerGarbled) => {
                 let mut cut = answer[0][..NLMSG_HDR_LEN].to_vec();
-                finish_nlmsg(&mut cut, NLMSG_ERROR, 0, seq);
+                message::finish_nlmsg(&mut cut, NLMSG_ERROR, 0, seq);
                 self.queue.push_back(cut);
             }
             Some(Fault::ReceiveFails) => self.receive_fails = true,
@@ -376,11 +375,11 @@ fn command_sequence_numbers_wrap_past_zero() {
 #[test]
 fn only_the_kernel_answers_commands() {
     let from = |pid, groups| Some(SocketAddrAny::from(SocketAddrNetlink::new(pid, groups)));
-    assert!(from_kernel(from(0, 0)));
-    assert!(!from_kernel(from(4242, 0)));
-    assert!(!from_kernel(None));
-    let inet = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    assert!(!from_kernel(Some(SocketAddrAny::from(inet))));
+    assert!(super::from_kernel(from(0, 0)));
+    assert!(!super::from_kernel(from(4242, 0)));
+    assert!(!super::from_kernel(None));
+    let inet = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    assert!(!super::from_kernel(Some(SocketAddrAny::from(inet))));
 }
 
 /// Where a failure arose decides its class, not whether it has an `errno`:
@@ -821,23 +820,23 @@ fn kernel_sockets_check_strictly_and_echo_only_headers() {
     let deadline = || Instant::now() + Duration::from_secs(2);
 
     let lo = IfIndex::new(1).unwrap();
-    let mut dump = build_get_addr_msg(lo, 1);
+    let mut dump = message::build_get_addr_msg(lo, 1);
     dump[NLMSG_HDR_LEN + 1] = 24;
     kernel.send(&dump).unwrap();
     let len = kernel.receive(&mut buf, deadline()).unwrap();
     assert_eq!(
-        parse_addr_dump(&buf[..len], 1, lo, &mut AddressDump::default()),
+        message::parse_addr_dump(&buf[..len], 1, lo, &mut AddressDump::default()),
         Err(Errno::INVAL.raw_os_error())
     );
 
     let missing = IfIndex::new(i32::MAX.unsigned_abs()).unwrap();
-    let request = build_get_link_msg(LinkQuery::Index(missing), 2);
+    let request = message::build_get_link_msg(LinkQuery::Index(missing), 2);
     assert!(request.len() > NLMSG_HDR_LEN);
     kernel.send(&request).unwrap();
     let len = kernel.receive(&mut buf, deadline()).unwrap();
     assert_eq!(len, NLMSG_ERROR_MIN_LEN + NLMSG_HDR_LEN);
     assert_eq!(
-        parse_ack(&buf[..len], RTM_GETLINK, 2),
+        message::parse_ack(&buf[..len], RTM_GETLINK, 2),
         Err(Errno::NODEV.raw_os_error())
     );
 }

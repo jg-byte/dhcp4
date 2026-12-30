@@ -2,8 +2,11 @@
 
 //! Validation of leases and MTUs, and retransmission delays (RFC 2131 Section 4.1).
 
+use core::fmt::{Display, Formatter};
 use std::net::Ipv4Addr;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::ops::RangeInclusive;
+use std::str::FromStr;
 use std::time::Duration;
 
 pub use crate::wire::{InvalidMtu, Mtu, WAN_MAX_MTU, WAN_MIN_MTU};
@@ -17,8 +20,7 @@ pub const MAX_LEASE_SECS: u32 = 7 * 86_400;
 
 /// Both textual and programmatic pool settings must be in range.
 /// An incoming DHCP lease can instead be capped at the maximum.
-pub(crate) const CONFIGURED_LEASE_SECS: std::ops::RangeInclusive<u32> =
-    MIN_LEASE_SECS..=MAX_LEASE_SECS;
+pub(crate) const CONFIGURED_LEASE_SECS: RangeInclusive<u32> = MIN_LEASE_SECS..=MAX_LEASE_SECS;
 
 /// Absolute expiry in the local `CLOCK_BOOTTIME` domain. Waiting for an ACK,
 /// probing for conflicts, and crossing the helper socket all cost lease time.
@@ -72,8 +74,8 @@ impl LeaseDeadline {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidUnicastIpv4;
 
-impl core::fmt::Display for InvalidUnicastIpv4 {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidUnicastIpv4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("address is not a usable unicast IPv4 address")
     }
 }
@@ -107,7 +109,7 @@ impl TryFrom<Ipv4Addr> for UnicastIpv4 {
     }
 }
 
-impl std::str::FromStr for UnicastIpv4 {
+impl FromStr for UnicastIpv4 {
     type Err = InvalidUnicastIpv4;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -122,8 +124,8 @@ impl From<UnicastIpv4> for Ipv4Addr {
     }
 }
 
-impl core::fmt::Display for UnicastIpv4 {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for UnicastIpv4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         self.0.fmt(f)
     }
 }
@@ -132,8 +134,8 @@ impl core::fmt::Display for UnicastIpv4 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidPrefixLen;
 
-impl core::fmt::Display for InvalidPrefixLen {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidPrefixLen {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("IPv4 prefix length must be in 8..=32")
     }
 }
@@ -187,7 +189,7 @@ impl TryFrom<u8> for PrefixLen {
     }
 }
 
-impl std::str::FromStr for PrefixLen {
+impl FromStr for PrefixLen {
     type Err = InvalidPrefixLen;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -245,8 +247,8 @@ impl LeaseTimers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidCidr;
 
-impl core::fmt::Display for InvalidCidr {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidCidr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid IPv4 CIDR (expected IP/PREFIX with 0..=32)")
     }
 }
@@ -266,8 +268,8 @@ impl serde::Serialize for Ipv4Cidr {
     }
 }
 
-impl core::fmt::Display for Ipv4Cidr {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for Ipv4Cidr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}/{}", self.network(), self.mask.count_ones())
     }
 }
@@ -352,8 +354,8 @@ impl Ipv4Cidr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidLeaseDuration;
 
-impl core::fmt::Display for InvalidLeaseDuration {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidLeaseDuration {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid lease duration (expected positive <int>[s|m|h|d])")
     }
 }
@@ -388,7 +390,7 @@ pub fn parse_lease_duration(s: &str) -> Result<NonZeroU32, InvalidLeaseDuration>
     NonZeroU32::new(secs).ok_or(InvalidLeaseDuration)
 }
 
-impl std::str::FromStr for Ipv4Cidr {
+impl FromStr for Ipv4Cidr {
     type Err = InvalidCidr;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -476,8 +478,8 @@ pub enum LeaseError {
     InvalidLeaseTime,
 }
 
-impl core::fmt::Display for LeaseError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for LeaseError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NotReply => f.write_str("packet is not a BOOTREPLY"),
             Self::XidMismatch => f.write_str("transaction ID mismatch"),

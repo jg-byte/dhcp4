@@ -6,26 +6,22 @@
 
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 use std::{fmt, io};
 
-use rustix::event::{Nsecs, PollFd, PollFlags, Secs, Timespec, poll};
+use rustix::event::{self, Nsecs, PollFd, PollFlags, Secs, Timespec};
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{
-    AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType, bind, connect,
-    recvfrom, send, socket_with,
+    self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType,
 };
 
-use super::super::{
-    AddressChange, AddressDump, AddressInfo, ConfigError, IfIndex, Ipv4Assignment, LinkInfo,
-    LinkQuery, LinkReplyError, RouteDump, RouteInfo, build_addr_msg, build_default_route_msg,
-    build_get_addr_msg, build_get_link_msg, build_get_route_msg, build_link_state_msg,
-    build_mac_msg, build_mtu_msg, first_seq, is_off_subnet, parse_ack, parse_addr_dump,
-    parse_link_reply, parse_route_dump, request_id,
-};
 use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
+use crate::netlink::{
+    self, AddressChange, AddressDump, AddressInfo, ConfigError, IfIndex, Ipv4Assignment, LinkInfo,
+    LinkQuery, LinkReplyError, RouteDump, RouteInfo, message,
+};
 use crate::sys;
 use crate::wire::{Mtu, UnicastMac};
 
@@ -169,17 +165,19 @@ impl Kernel {
     ///
     /// Why the socket could not be opened or set up.
     pub fn open() -> io::Result<Self> {
-        let fd = socket_with(
+        use std::os::fd::AsFd as _;
+
+        let fd = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::DGRAM,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             None,
         )?;
         sys::set_netlink_options(fd.as_fd())?;
-        bind(&fd, &SocketAddrNetlink::new(0, 0))?;
+        net::bind(&fd, &SocketAddrNetlink::new(0, 0))?;
         // Connected to the kernel, the socket receives no unicast from any
         // other socket; `receive` still checks each sender.
-        connect(&fd, &SocketAddrNetlink::new(0, 0))?;
+        net::connect(&fd, &SocketAddrNetlink::new(0, 0))?;
         Ok(Self { fd })
     }
 }
@@ -188,7 +186,7 @@ impl Transport for Kernel {
     /// The kernel carries a request out within the send itself, under its own
     /// locks: no deadline here can bound that.
     fn send(&mut self, msg: &[u8]) -> io::Result<()> {
-        let sent = send(&self.fd, msg, SendFlags::empty())?;
+        let sent = net::send(&self.fd, msg, SendFlags::empty())?;
         if sent == msg.len() {
             Ok(())
         } else {
@@ -214,11 +212,11 @@ impl Transport for Kernel {
                 tv_sec: Secs::try_from(remaining.as_secs()).unwrap_or(Secs::MAX),
                 tv_nsec: Nsecs::from(remaining.subsec_nanos()),
             };
-            match poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&ts)) {
+            match event::poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&ts)) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }
-            match recvfrom(&self.fd, &mut *buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
+            match net::recvfrom(&self.fd, &mut *buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
                 Ok((_, len, from)) => {
                     if from_kernel(from) {
                         return Ok(len);
@@ -305,7 +303,7 @@ impl<T: Transport> NetlinkSocket<T> {
         buf: &mut [u8],
         on_reply: impl FnMut(&[u8]) -> Result<Option<R>, i32>,
     ) -> Result<R, TransactionError> {
-        let (_, seq) = request_id(msg)
+        let (_, seq) = netlink::request_id(msg)
             .ok_or_else(|| TransactionError::NotSubmitted(invalid_data("not a netlink request")))?;
         if self.stale {
             self.transport
@@ -335,7 +333,7 @@ impl<T: Transport> NetlinkSocket<T> {
                 .receive(buf, deadline)
                 .map_err(TransactionError::Unknown)?;
             let datagram = &buf[..len.min(buf.len())];
-            if first_seq(datagram) != Some(seq) {
+            if netlink::first_seq(datagram) != Some(seq) {
                 // Not an answer to this request: a fresh connection carries
                 // none to an earlier one, so this is the kernel's own.
                 continue;
@@ -369,11 +367,11 @@ impl<T: Transport> NetlinkSocket<T> {
     ) -> Result<(), TransactionError> {
         let seq = self.next_seq();
         let msg = build(seq).map_err(TransactionError::NotSubmitted)?;
-        let (request_type, _) = request_id(&msg)
+        let (request_type, _) = netlink::request_id(&msg)
             .ok_or_else(|| TransactionError::NotSubmitted(invalid_data("not a netlink request")))?;
         let mut buf = [0u8; ACK_BUF_LEN];
         self.exchange(&msg, &mut buf, |reply| {
-            parse_ack(reply, request_type, seq).map(Some)
+            netlink::parse_ack(reply, request_type, seq).map(Some)
         })
     }
 
@@ -398,9 +396,9 @@ impl<T: Transport> NetlinkSocket<T> {
         let seq = self.next_seq();
         let mut buf = vec![0u8; LINK_REPLY_BUF_LEN];
         self.exchange(
-            &build_get_link_msg(query, seq),
+            &netlink::build_get_link_msg(query, seq),
             &mut buf,
-            |reply| match parse_link_reply(reply, seq, query) {
+            |reply| match netlink::parse_link_reply(reply, seq, query) {
                 Ok(info) => Ok(Some(info)),
                 Err(LinkReplyError::Kernel(code)) => Err(code),
                 Err(LinkReplyError::Unexpected) => Err(-1),
@@ -437,8 +435,9 @@ impl<T: Transport> NetlinkSocket<T> {
     }
 
     fn set_link_state(&mut self, ifindex: IfIndex, up: bool) -> Result<(), TransactionError> {
-        let result = self
-            .command(|seq| build_link_state_msg(ifindex.get(), up, seq).ok_or_else(invalid_index));
+        let result = self.command(|seq| {
+            message::build_link_state_msg(ifindex.get(), up, seq).ok_or_else(invalid_index)
+        });
         self.confirm(result, ifindex, |link| link.up == up)
     }
 
@@ -451,8 +450,9 @@ impl<T: Transport> NetlinkSocket<T> {
     /// outcome back.
     pub fn set_mac(&mut self, ifindex: IfIndex, mac: UnicastMac) -> Result<(), TransactionError> {
         let apply = |socket: &mut Self| {
-            let result = socket
-                .command(|seq| build_mac_msg(ifindex.get(), mac, seq).ok_or_else(invalid_index));
+            let result = socket.command(|seq| {
+                netlink::build_mac_msg(ifindex.get(), mac, seq).ok_or_else(invalid_index)
+            });
             socket.confirm(result, ifindex, |link| link.address == Some(mac.get()))
         };
         match apply(self) {
@@ -474,8 +474,9 @@ impl<T: Transport> NetlinkSocket<T> {
     /// As [`TransactionError`] classifies it, after reading an unknown
     /// outcome back.
     pub fn set_mtu(&mut self, ifindex: IfIndex, mtu: Mtu) -> Result<(), TransactionError> {
-        let result =
-            self.command(|seq| build_mtu_msg(ifindex.get(), mtu, seq).ok_or_else(invalid_index));
+        let result = self.command(|seq| {
+            netlink::build_mtu_msg(ifindex.get(), mtu, seq).ok_or_else(invalid_index)
+        });
         self.confirm(result, ifindex, |link| {
             link.mtu == Some(u32::from(mtu.get()))
         })
@@ -513,8 +514,10 @@ impl<T: Transport> NetlinkSocket<T> {
     /// As [`TransactionError`] classifies it.
     pub fn addresses(&mut self, ifindex: IfIndex) -> Result<Vec<AddressInfo>, TransactionError> {
         self.dump(
-            |seq| build_get_addr_msg(ifindex, seq),
-            |datagram, seq, dump: &mut AddressDump| parse_addr_dump(datagram, seq, ifindex, dump),
+            |seq| netlink::build_get_addr_msg(ifindex, seq),
+            |datagram, seq, dump: &mut AddressDump| {
+                netlink::parse_addr_dump(datagram, seq, ifindex, dump)
+            },
             |dump| dump.interrupted,
         )
         .map(|dump| dump.addresses)
@@ -528,8 +531,10 @@ impl<T: Transport> NetlinkSocket<T> {
     /// As [`TransactionError`] classifies it.
     pub fn routes(&mut self, ifindex: IfIndex) -> Result<Vec<RouteInfo>, TransactionError> {
         let dump = self.dump(
-            |seq| build_get_route_msg(ifindex, seq),
-            |datagram, seq, dump: &mut RouteDump| parse_route_dump(datagram, seq, ifindex, dump),
+            |seq| netlink::build_get_route_msg(ifindex, seq),
+            |datagram, seq, dump: &mut RouteDump| {
+                netlink::parse_route_dump(datagram, seq, ifindex, dump)
+            },
             |dump| dump.interrupted,
         );
         dump.map(|dump| dump.routes)
@@ -592,7 +597,7 @@ impl<T: Transport> NetlinkSocket<T> {
         }
         let remaining = self.lifetime(expires_at).map_err(ConfigError::Unchanged)?;
         let add = |seq| {
-            Ok(build_addr_msg(
+            Ok(netlink::build_addr_msg(
                 AddressChange::Add(remaining),
                 ifindex.get(),
                 ip.get(),
@@ -660,7 +665,7 @@ impl<T: Transport> NetlinkSocket<T> {
             .lifetime(expires_at)
             .map_err(TransactionError::NotSubmitted)?;
         self.command(|seq| {
-            Ok(build_addr_msg(
+            Ok(netlink::build_addr_msg(
                 AddressChange::Refresh(remaining),
                 ifindex.get(),
                 ip.get(),
@@ -688,7 +693,7 @@ impl<T: Transport> NetlinkSocket<T> {
             return Ok(false);
         }
         let add = |seq| {
-            Ok(build_default_route_msg(
+            Ok(netlink::build_default_route_msg(
                 Some(source),
                 ifindex.get(),
                 Some(gateway),
@@ -732,7 +737,14 @@ impl<T: Transport> NetlinkSocket<T> {
         metric: NonZeroU32,
     ) -> Result<(), TransactionError> {
         let result = self.delete(|seq| {
-            build_default_route_msg(None, ifindex.get(), Some(gateway), onlink, metric, seq)
+            netlink::build_default_route_msg(
+                None,
+                ifindex.get(),
+                Some(gateway),
+                onlink,
+                metric,
+                seq,
+            )
         });
         match result {
             Err(TransactionError::Unknown(e)) => {
@@ -755,7 +767,7 @@ impl<T: Transport> NetlinkSocket<T> {
         prefix_len: u8,
     ) -> Result<(), TransactionError> {
         let result = self.delete(|seq| {
-            build_addr_msg(AddressChange::Delete, ifindex.get(), ip, prefix_len, seq)
+            netlink::build_addr_msg(AddressChange::Delete, ifindex.get(), ip, prefix_len, seq)
         });
         match result {
             Err(TransactionError::Unknown(e)) => {
@@ -855,7 +867,7 @@ impl<T: Transport> NetlinkSocket<T> {
         let mut route = None;
         let failed = 'install: {
             if let Some(gw) = gateway {
-                let onlink = is_off_subnet(ip.get(), prefix.get(), gw.get());
+                let onlink = netlink::is_off_subnet(ip.get(), prefix.get(), gw.get());
                 match self.add_route(ifindex, ip.get(), gw.get(), onlink, metric) {
                     Ok(added) => route = added.then_some((gw.get(), onlink)),
                     Err(e) => break 'install e,
@@ -908,7 +920,7 @@ impl<T: Transport> NetlinkSocket<T> {
         metric: NonZeroU32,
     ) -> Result<(), ConfigError> {
         let route = gateway.map(|gw| {
-            let onlink = is_off_subnet(ip.get(), prefix.get(), gw.get());
+            let onlink = netlink::is_off_subnet(ip.get(), prefix.get(), gw.get());
             self.delete_route(ifindex, gw.get(), onlink, metric)
         });
         let address = match self.address_mark(ifindex, ip, prefix) {
@@ -956,7 +968,7 @@ impl<T: Transport> NetlinkSocket<T> {
         for _ in routes.iter().filter(|r| r.is_owned(metric)) {
             // Through any gateway, so the onlink flag cannot keep it.
             let removed = self.delete(|seq| {
-                build_default_route_msg(None, ifindex.get(), None, false, metric, seq)
+                netlink::build_default_route_msg(None, ifindex.get(), None, false, metric, seq)
             });
             match removed {
                 // Whether an unknown one went, the dump below tells.

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::fmt::Display;
 use std::process::Command;
+use std::str::FromStr;
 
 use dhcp4::config::{ClientOptions, ConfigError, LeaseBackend, ServerOptions};
-use dhcp4::server::{PoolError, parse_pool_spec};
+use dhcp4::server::{self, Pool, PoolError};
+use serde_json::Value;
 
 const CLIENT: &str = env!("CARGO_BIN_EXE_dhcp4c");
 const SERVER: &str = env!("CARGO_BIN_EXE_dhcp4d");
@@ -87,8 +90,8 @@ fn text_fields_report_their_parser_errors_and_reject_non_strings() {
 
     fn check<T>()
     where
-        T: serde::de::DeserializeOwned + std::str::FromStr + std::fmt::Debug,
-        T::Err: std::fmt::Display,
+        T: serde::de::DeserializeOwned + FromStr + std::fmt::Debug,
+        T::Err: Display,
     {
         let invalid = "\0";
         let expected = invalid.parse::<T>().unwrap_err();
@@ -171,8 +174,7 @@ fn persistence_requires_a_directory_and_defaults_to_sqlite() {
         "pools": [{"iface": "eth0", "server": "192.0.2.1", "cidr": "192.0.2.0/24", "lease": "12h"}],
         "leaseBackend": "file"
     });
-    let read =
-        |config: &serde_json::Value| ServerOptions::from_json(&serde_json::to_vec(config).unwrap());
+    let read = |config: &Value| ServerOptions::from_json(&serde_json::to_vec(config).unwrap());
     assert!(matches!(read(&config), Err(ConfigError::MissingLeaseDir)));
     config["leaseDir"] = "/unused".into();
     for (name, backend) in [
@@ -259,14 +261,13 @@ fn arp_probing_is_off_unless_asked_for_alike_in_files_and_flags() {
 
 #[test]
 fn inventory_access_requires_control_and_a_separate_service_account() {
-    let mut config: serde_json::Value =
+    let mut config: Value =
         serde_json::from_slice(include_bytes!("../examples/server.json")).unwrap();
     config["arpProbe"] = true.into();
     config["arpHelper"] = serde_json::json!({
         "socket": "/run/dhcp4arp/socket", "serverUid": 100, "helperUid": 101,
     });
-    let read =
-        |config: &serde_json::Value| ServerOptions::from_json(&serde_json::to_vec(config).unwrap());
+    let read = |config: &Value| ServerOptions::from_json(&serde_json::to_vec(config).unwrap());
     config["control"] = true.into();
     for uid in [0, 100, 101, u32::MAX] {
         config["inventoryUid"] = uid.into();
@@ -282,7 +283,7 @@ fn inventory_access_requires_control_and_a_separate_service_account() {
 fn named_helpers_require_matching_modes_and_separate_service_accounts() {
     let path = "/run/dhcp4arp/socket";
     let server = |enabled, socket: &str, user: u32, helper: u32| {
-        let mut config: serde_json::Value =
+        let mut config: Value =
             serde_json::from_slice(include_bytes!("../examples/server.json")).unwrap();
         config["arpProbe"] = serde_json::json!(enabled);
         config["arpHelper"] = serde_json::json!({
@@ -473,7 +474,7 @@ fn dhcp4ctl_turns_its_arguments_into_one_request() {
 #[test]
 fn reservation_conflicts_are_segment_scoped() {
     let segment = |iface: &str, net: &str, extra: &str| {
-        parse_pool_spec(&format!(
+        server::parse_pool_spec(&format!(
             "iface={iface},server={net}.1,cidr={net}.0/24,lease=1h,router={net}.2,\
              start={net}.100,end={net}.199,reserve=02:00:00:00:00:01={net}.5{extra}"
         ))
@@ -520,8 +521,8 @@ fn ambiguous_or_invalid_pools_fail_before_startup() {
         Err(ConfigError::Empty)
     ));
     let spec = "iface=eth0,server=192.0.2.1,cidr=192.0.2.0/24,lease=12h";
-    assert!(parse_pool_spec(&format!("{spec},lease=60m")).is_err());
-    let pool = parse_pool_spec(spec).unwrap();
+    assert!(server::parse_pool_spec(&format!("{spec},lease=60m")).is_err());
+    let pool = server::parse_pool_spec(spec).unwrap();
     assert!(matches!(
         ServerOptions::new([pool.clone(), pool], None),
         Err(ConfigError::Duplicate(_))
@@ -688,14 +689,19 @@ fn examples_readme_shows_every_file_as_shipped() {
 #[test]
 fn client_names_and_live_reservations_are_independent_opt_ins() {
     let spec = "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
-    assert!(!parse_pool_spec(spec).unwrap().1.preserve_client_name);
     assert!(
-        parse_pool_spec(&format!("{spec},preserveClientName=true"))
+        !server::parse_pool_spec(spec)
             .unwrap()
             .1
             .preserve_client_name
     );
-    assert!(parse_pool_spec(&format!("{spec},preserveClientName=maybe")).is_err());
+    assert!(
+        server::parse_pool_spec(&format!("{spec},preserveClientName=true"))
+            .unwrap()
+            .1
+            .preserve_client_name
+    );
+    assert!(server::parse_pool_spec(&format!("{spec},preserveClientName=maybe")).is_err());
     let json = br#"{"allowReservationReload":true,"pools":[{"iface":"eth0","server":"192.0.2.1","cidr":"192.0.2.0/24","lease":"1h"}]}"#;
     assert!(matches!(
         ServerOptions::from_json(json),
@@ -735,13 +741,13 @@ fn reservation_owners_must_be_unicast_in_every_configuration_path() {
             "reservations":[{"mac":mac,"ip":"192.0.2.40"}]
         }]});
         assert!(ServerOptions::from_json(json.to_string().as_bytes()).is_err());
-        assert!(parse_pool_spec(&format!("{spec},reserve={mac}=192.0.2.40")).is_err());
-        let (_, mut cfg) = parse_pool_spec(spec).unwrap();
+        assert!(server::parse_pool_spec(&format!("{spec},reserve={mac}=192.0.2.40")).is_err());
+        let (_, mut cfg) = server::parse_pool_spec(spec).unwrap();
         let entry = (
             dhcp4::wire::parse_mac(mac).unwrap(),
             "192.0.2.40".parse().unwrap(),
         );
-        let mut pool = dhcp4::server::Pool::try_new(cfg.clone()).unwrap();
+        let mut pool = Pool::try_new(cfg.clone()).unwrap();
         cfg.reservations.push(entry);
         assert!(matches!(
             dhcp4::server::Pool::try_new(cfg),
@@ -757,12 +763,13 @@ fn reservation_owners_must_be_unicast_in_every_configuration_path() {
 #[test]
 fn relayed_pools_share_a_server_but_never_a_client_subnet() {
     let remote = |cidr: &str, gateway: &str| {
-        parse_pool_spec(&format!(
+        server::parse_pool_spec(&format!(
             "iface=lan,server=192.0.2.1,cidr={cidr},lease=1h,relay=192.0.2.2={gateway}"
         ))
         .unwrap()
     };
-    let lan = parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
+    let lan =
+        server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
     let first = remote("10.0.0.0/30", "10.0.0.1");
     let second = remote("10.0.1.0/24", "10.0.1.1");
     let server = ServerOptions::new([lan, first.clone(), second.clone()], None).unwrap();
@@ -789,7 +796,7 @@ fn relayed_pools_share_a_server_but_never_a_client_subnet() {
 #[test]
 fn another_pools_server_address_cannot_be_leased_or_reserved() {
     let local = "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h";
-    let remote = parse_pool_spec(
+    let remote = server::parse_pool_spec(
         "iface=lan,server=192.0.2.100,cidr=10.0.0.0/24,lease=1h,relay=192.0.2.2=10.0.0.1",
     )
     .unwrap();
@@ -798,26 +805,26 @@ fn another_pools_server_address_cannot_be_leased_or_reserved() {
         ",reservationsOnly=true",
         ",start=192.0.2.10,end=192.0.2.20,reserve=02:00:00:00:00:01=192.0.2.100",
     ] {
-        let first = parse_pool_spec(&format!("{local}{policy}")).unwrap();
+        let first = server::parse_pool_spec(&format!("{local}{policy}")).unwrap();
         assert!(matches!(
             ServerOptions::new([first, remote.clone()], None),
             Err(ConfigError::ServerAddress(..))
         ));
     }
-    let first = parse_pool_spec(&format!("{local},exclude=192.0.2.100")).unwrap();
+    let first = server::parse_pool_spec(&format!("{local},exclude=192.0.2.100")).unwrap();
     assert!(ServerOptions::new([first, remote], None).is_ok());
 }
 
 #[test]
 fn relay_sources_are_protected_across_pools_in_either_order() {
     let local = |policy: &str| {
-        parse_pool_spec(&format!(
+        server::parse_pool_spec(&format!(
             "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,\
              relay=198.51.100.1=192.0.2.2{policy}"
         ))
         .unwrap()
     };
-    let remote = parse_pool_spec(
+    let remote = server::parse_pool_spec(
         "iface=lan,server=192.0.2.1,cidr=10.0.0.0/24,lease=1h,relay=192.0.2.100=10.0.0.1",
     )
     .unwrap();

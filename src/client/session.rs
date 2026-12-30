@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::reply::Response;
 use super::{
-    AcquireState, ClientConfig, ClientRequest, LeaseAge, LeasePhase, LeaseState, State, Tick,
-    TimerInput, TransactionId,
+    AcquireState, ClientConfig, ClientRequest, LeaseAge, LeasePhase, LeaseState, Offer, State,
+    Tick, TimerInput, TransactionId,
 };
 use crate::lease::{Lease, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
 use crate::wire::Packet;
@@ -343,7 +343,7 @@ impl<'cfg> Session<'cfg> {
 
     /// The selected offer, only while waiting for its confirmation.
     #[must_use]
-    pub fn offer(&self) -> Option<super::Offer> {
+    pub fn offer(&self) -> Option<Offer> {
         match self.phase {
             Ownership::Acquiring(AcquireState::Requesting { offer, .. }) => Some(offer),
             _ => None,

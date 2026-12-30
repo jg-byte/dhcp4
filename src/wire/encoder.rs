@@ -8,7 +8,7 @@ use zerocopy::byteorder::big_endian::{U16, U32};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::{
-    BootpHeader, CLIENT_MAX_MSG_SIZE, DnrOption, DomainName, FLAG_BROADCAST, HEADER_LEN,
+    BootpHeader, CLIENT_MAX_MSG_SIZE, ClientId, DnrOption, DomainName, FLAG_BROADCAST, HEADER_LEN,
     HLEN_ETHERNET, HTYPE_ETHERNET, Hostname, MAGIC_COOKIE, MAX_IP_LIST_ENTRIES, MAX_OPT82_LEN,
     MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID,
     OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_END, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MAX_MSG_SIZE,
@@ -25,7 +25,7 @@ pub struct ClientIdentity<'a> {
     /// Vendor class (Option 60).
     pub vendor_class: Option<&'a VendorClass>,
     /// Client identifier (Option 61).
-    pub client_id: Option<&'a super::ClientId>,
+    pub client_id: Option<&'a ClientId>,
 }
 
 /// Fixed-size buffer writer so encoding never allocates or panics.
@@ -323,7 +323,7 @@ pub fn encode_decline(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplyOptions<'a> {
     /// Client identifier to return to the client (Option 61).
-    pub client_id: Option<&'a super::ClientId>,
+    pub client_id: Option<&'a ClientId>,
     /// Message type (Option 53).
     pub msg_type: MessageType,
     /// The server's address (Option 54).

@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::num::NonZeroU32;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{COMMIT_RETRY, CommitMode, Lane, ServerAction, load_leases, route};
+use super::lane::{self, COMMIT_RETRY};
+use super::{CommitMode, Lane, ServerAction};
+use crate::config::ServerOptions;
 use crate::netlink::IfaceName;
 #[cfg(target_os = "linux")]
 use crate::server::FileLeaseStore;
-use crate::server::clock::{millis, secs};
 use crate::server::{
-    Action, Assign, LeaseBatch, LeaseRecord, LeaseStore, MonoTime, Origin, Pool, parse_pool_spec,
+    self, Action, Assign, LeaseBatch, LeaseRecord, LeaseStore, LocalRateLimiter, MonoTime, Origin,
+    Pool, PoolConfig, clock, protocol,
 };
 #[cfg(target_os = "linux")]
 use crate::test_support::TempDirGuard;
@@ -34,7 +38,7 @@ fn store(dir: &Path, boot_id: &str, boot: Duration) -> FileLeaseStore<impl Fn() 
 /// One snapshot per interface, aged on the test clock across restarts.
 #[derive(Default)]
 struct MemoryStore {
-    tables: std::collections::HashMap<IfaceName, (String, Duration)>,
+    tables: HashMap<IfaceName, (String, Duration)>,
     now: Duration,
     fail: bool,
 }
@@ -60,9 +64,7 @@ impl LeaseStore for MemoryStore {
     }
 }
 
-fn parse<const N: usize>(
-    args: [&str; N],
-) -> Result<crate::config::ServerOptions, Box<dyn std::error::Error>> {
+fn parse<const N: usize>(args: [&str; N]) -> Result<ServerOptions, Box<dyn std::error::Error>> {
     crate::cli::server(std::iter::once("dhcp4d").chain(args))?
         .ok_or_else(|| "expected service options".into())
 }
@@ -113,7 +115,7 @@ fn parses_server_args_and_rejects_invalid_inputs() {
 /// A lane whose pool serves `10.0.{subnet}.0/24` directly, and through the
 /// relay with gateway `10.0.{subnet}.2` that sends from `192.0.2.{subnet}`.
 fn lane(iface: &str, subnet: u8) -> Lane {
-    let (iface, cfg) = parse_pool_spec(&format!(
+    let (iface, cfg) = server::parse_pool_spec(&format!(
         "iface={iface},server=10.0.{subnet}.1,cidr=10.0.{subnet}.0/24,lease=600s,\
          relay=192.0.2.{subnet}=10.0.{subnet}.2"
     ))
@@ -123,7 +125,7 @@ fn lane(iface: &str, subnet: u8) -> Lane {
 
 impl Lane {
     fn select_pool(&mut self, pkt: &Packet, origin: Origin, now: MonoTime) -> Option<usize> {
-        route(&mut self.pools, pkt, origin, now).map(|(index, _)| index)
+        protocol::route(&mut self.pools, pkt, origin, now).map(|(index, _)| index)
     }
 }
 
@@ -164,26 +166,30 @@ fn relayed(subnet: u8) -> Origin {
 /// pool on the same lane that lists its relay, never to another lane's.
 #[test]
 fn relayed_requests_reach_only_a_pool_listing_their_relay() {
-    use crate::wire::{ClientIdentity, Packet, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity, Packet};
     let mut lanes = [lane("lan", 1), lane("remote", 2)];
     lanes[0].pools.extend(lane("lan", 3).pools);
-    let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
-    let pkt = decode(&raw[..n]).unwrap();
+    let (raw, n) =
+        wire::encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+    let pkt = wire::decode(&raw[..n]).unwrap();
     let through = |giaddr: &str| Packet {
         giaddr: giaddr.parse().unwrap(),
         ..pkt
     };
-    assert_eq!(lanes[0].select_pool(&pkt, direct(), secs(0)), Some(0));
     assert_eq!(
-        lanes[0].select_pool(&through("10.0.1.2"), relayed(1), secs(0)),
+        lanes[0].select_pool(&pkt, direct(), clock::secs(0)),
         Some(0)
     );
     assert_eq!(
-        lanes[0].select_pool(&through("10.0.3.2"), relayed(3), secs(0)),
+        lanes[0].select_pool(&through("10.0.1.2"), relayed(1), clock::secs(0)),
+        Some(0)
+    );
+    assert_eq!(
+        lanes[0].select_pool(&through("10.0.3.2"), relayed(3), clock::secs(0)),
         Some(1)
     );
     assert_eq!(
-        lanes[1].select_pool(&through("10.0.2.2"), relayed(2), secs(0)),
+        lanes[1].select_pool(&through("10.0.2.2"), relayed(2), clock::secs(0)),
         Some(0)
     );
     let port_68 = Origin {
@@ -202,7 +208,7 @@ fn relayed_requests_reach_only_a_pool_listing_their_relay() {
         ("10.0.3.2", far, "too many hops"),
     ] {
         assert_eq!(
-            lanes[0].select_pool(&through(giaddr), origin, secs(0)),
+            lanes[0].select_pool(&through(giaddr), origin, clock::secs(0)),
             None,
             "answered {why}"
         );
@@ -211,17 +217,18 @@ fn relayed_requests_reach_only_a_pool_listing_their_relay() {
 
 #[test]
 fn relayed_leases_renew_and_release_directly_on_the_same_interface() {
-    use crate::wire::{ClientIdentity, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity};
 
     for subnet in [1, 2] {
         let mut link = lane("lan", 1);
         link.pools.extend(lane("lan", 2).pools);
-        let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
-        let mut pkt = decode(&raw[..n]).unwrap();
+        let (raw, n) =
+            wire::encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+        let mut pkt = wire::decode(&raw[..n]).unwrap();
         let mut store = MemoryStore::default();
 
         let mut ask = |pkt: &Packet, origin, now| {
-            exchange(&mut link, pkt, origin, secs(now), Some(&mut store))
+            exchange(&mut link, pkt, origin, clock::secs(now), Some(&mut store))
         };
         let gateway = Ipv4Addr::new(10, 0, subnet, 2);
         pkt.giaddr = gateway;
@@ -255,7 +262,7 @@ fn relayed_leases_renew_and_release_directly_on_the_same_interface() {
         pkt.server_id = ack.server_id;
         assert!(ask(&pkt, sender, 527).is_none());
         let state = link.pools[usize::from(subnet - 1)]
-            .addresses(secs(528))
+            .addresses(clock::secs(528))
             .find(|view| view.addr == ack.yiaddr)
             .unwrap()
             .state;
@@ -276,33 +283,34 @@ fn relayed_leases_renew_and_release_directly_on_the_same_interface() {
 
 #[test]
 fn direct_unicast_cannot_create_or_steal_a_secondary_binding() {
-    use crate::wire::{ClientIdentity, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity};
 
     let mut link = lane("lan", 1);
-    let (_, cfg) = parse_pool_spec(
+    let (_, cfg) = server::parse_pool_spec(
         "iface=lan,server=10.0.2.1,cidr=10.0.2.0/24,lease=600s,\
          relay=192.0.2.2=10.0.2.2,reserve=02:00:00:00:00:01=10.0.2.50",
     )
     .unwrap();
     link.pools.push(Pool::new(cfg).unwrap());
-    let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
-    let mut pkt = decode(&raw[..n]).unwrap();
+    let (raw, n) =
+        wire::encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+    let mut pkt = wire::decode(&raw[..n]).unwrap();
     pkt.ciaddr = Ipv4Addr::new(10, 0, 2, 50);
     let sender = Origin {
         source: SocketAddrV4::new(pkt.ciaddr, 68),
         hops: 0,
     };
 
-    assert_eq!(link.select_pool(&pkt, sender, secs(0)), None);
+    assert_eq!(link.select_pool(&pkt, sender, clock::secs(0)), None);
     pkt.msg_type = MessageType::Inform;
-    let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, secs(0), None).unwrap();
+    let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, clock::secs(0), None).unwrap();
     assert_eq!(reply.server_id, Some(Ipv4Addr::new(10, 0, 2, 1)));
     assert_eq!(reply.lease_time, None);
     pkt.msg_type = MessageType::Request;
-    assert_eq!(link.select_pool(&pkt, sender, secs(0)), None);
-    link.pools[1].load_leases("02:00:00:00:00:01 10.0.2.50 60\n", secs(0));
-    assert_eq!(link.select_pool(&pkt, sender, secs(1)), Some(1));
-    assert_eq!(link.select_pool(&pkt, sender, secs(60)), None);
+    assert_eq!(link.select_pool(&pkt, sender, clock::secs(0)), None);
+    link.pools[1].load_leases("02:00:00:00:00:01 10.0.2.50 60\n", clock::secs(0));
+    assert_eq!(link.select_pool(&pkt, sender, clock::secs(1)), Some(1));
+    assert_eq!(link.select_pool(&pkt, sender, clock::secs(60)), None);
     for origin in [
         direct(),
         Origin { hops: 1, ..sender },
@@ -311,30 +319,33 @@ fn direct_unicast_cannot_create_or_steal_a_secondary_binding() {
             ..sender
         },
     ] {
-        assert_eq!(link.select_pool(&pkt, origin, secs(1)), None);
+        assert_eq!(link.select_pool(&pkt, origin, clock::secs(1)), None);
     }
     let other = Packet {
         mac: [2, 0, 0, 0, 0, 2],
         ..pkt
     };
-    assert_eq!(link.select_pool(&other, sender, secs(1)), None);
+    assert_eq!(link.select_pool(&other, sender, clock::secs(1)), None);
     for (client, server) in [(other, 2), (pkt, 1)] {
         let release = Packet {
             msg_type: MessageType::Release,
             server_id: Some(Ipv4Addr::new(10, 0, server, 1)),
             ..client
         };
-        assert!(exchange::<MemoryStore>(&mut link, &release, sender, secs(1), None).is_none());
-        assert_eq!(link.select_pool(&pkt, sender, secs(2)), Some(1));
+        assert!(
+            exchange::<MemoryStore>(&mut link, &release, sender, clock::secs(1), None).is_none()
+        );
+        assert_eq!(link.select_pool(&pkt, sender, clock::secs(2)), Some(1));
     }
 }
 
 #[test]
 fn relay_uses_the_matching_pool_and_its_snapshot() {
-    use crate::wire::{ClientIdentity, MessageType, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity, MessageType};
     let mut lanes = [lane("lan", 1), lane("remote", 2)];
-    let (raw, n) = encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
-    let mut pkt = decode(&raw[..n]).unwrap();
+    let (raw, n) =
+        wire::encode_discover(42, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+    let mut pkt = wire::decode(&raw[..n]).unwrap();
     let mut saved = MemoryStore::default();
     pkt.giaddr = "10.0.2.2".parse().unwrap();
 
@@ -342,7 +353,7 @@ fn relay_uses_the_matching_pool_and_its_snapshot() {
         &mut lanes[1],
         &pkt,
         relayed(2),
-        millis(0),
+        clock::millis(0),
         None::<&mut MemoryStore>,
     )
     .unwrap();
@@ -356,7 +367,7 @@ fn relay_uses_the_matching_pool_and_its_snapshot() {
             &mut lanes[1],
             &pkt,
             relayed(2),
-            millis(1000),
+            clock::millis(1000),
             Some(&mut saved),
         )
         .is_none()
@@ -367,7 +378,7 @@ fn relay_uses_the_matching_pool_and_its_snapshot() {
             &mut lanes[1],
             &pkt,
             relayed(2),
-            millis(2000),
+            clock::millis(2000),
             Some(&mut saved),
         )
         .is_none()
@@ -376,7 +387,7 @@ fn relay_uses_the_matching_pool_and_its_snapshot() {
         &mut lanes[1],
         &pkt,
         relayed(2),
-        millis(7000),
+        clock::millis(7000),
         Some(&mut saved),
     )
     .unwrap();
@@ -390,36 +401,38 @@ fn relay_uses_the_matching_pool_and_its_snapshot() {
             &mut lanes[1],
             &pkt,
             relayed(2),
-            millis(8000),
+            clock::millis(8000),
             Some(&mut saved),
         )
         .is_none()
     );
     let mut restarted = lane("remote", 2);
     saved.now = Duration::from_secs(10);
-    load_leases(&mut saved, &restarted.iface, &mut restarted.pools).unwrap();
+    lane::load_leases(&mut saved, &restarted.iface, &mut restarted.pools).unwrap();
     assert_eq!(
-        restarted.pools[0].dump_leases(secs(0)),
+        restarted.pools[0].dump_leases(clock::secs(0)),
         format!("declined {} 590\n", offer.yiaddr)
     );
-    assert_eq!(restarted.pools[0].dump_leases(secs(590)), "");
+    assert_eq!(restarted.pools[0].dump_leases(clock::secs(590)), "");
 }
 
 #[test]
 fn memory_only_server_holds_a_lease_without_serializing_it() {
-    use crate::wire::{ClientIdentity, MessageType, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity, MessageType};
 
-    let (iface, cfg) = parse_pool_spec(
+    let (iface, cfg) = server::parse_pool_spec(
         "iface=lan,server=10.0.1.1,cidr=10.0.1.0/24,lease=60s,start=10.0.1.10,end=10.0.1.10",
     )
     .unwrap();
     let mut lan = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
 
-    let mut ask =
-        |pkt: &Packet, now| exchange::<MemoryStore>(&mut lan, pkt, direct(), secs(now), None);
+    let mut ask = |pkt: &Packet, now| {
+        exchange::<MemoryStore>(&mut lan, pkt, direct(), clock::secs(now), None)
+    };
     let discover = |client| {
-        let (raw, n) = encode_discover(7, client_mac(client), 0, &ClientIdentity::default(), &[]);
-        decode(&raw[..n]).unwrap()
+        let (raw, n) =
+            wire::encode_discover(7, client_mac(client), 0, &ClientIdentity::default(), &[]);
+        wire::decode(&raw[..n]).unwrap()
     };
     let mut pkt = discover(0);
     let offer = ask(&pkt, 0).unwrap();
@@ -439,7 +452,7 @@ fn memory_only_server_holds_a_lease_without_serializing_it() {
 
 #[test]
 fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
-    use crate::wire::{ClientId, ClientIdentity, Hostname, decode_server, encode_request};
+    use crate::wire::{self, ClientId, ClientIdentity, Hostname};
 
     let mut lane = lane("lan", 1);
     let mut memory = MemoryStore::default();
@@ -447,7 +460,7 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
     let ip = reserved.get();
     let mac = client_mac(1);
     lane.pools[0]
-        .replace_reservations(vec![(mac, reserved)], secs(0))
+        .replace_reservations(vec![(mac, reserved)], clock::secs(0))
         .unwrap();
     let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
     let label = Hostname::parse("office-printer").unwrap();
@@ -456,14 +469,14 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
         client_id: Some(&id),
         ..ClientIdentity::default()
     };
-    let (raw, n) = encode_request(7, mac, 0, ip, None, None, &identity, &[]);
-    let (mut request, name) = decode_server(&raw[..n]).unwrap();
+    let (raw, n) = wire::encode_request(7, mac, 0, ip, None, None, &identity, &[]);
+    let (mut request, name) = wire::decode_server(&raw[..n]).unwrap();
     assert_eq!(name, Some(label.as_str()));
     let ask = |lane: &mut Lane, pkt: &Packet, name, t, store: &mut MemoryStore| {
         lane.handle(
             (pkt, name),
             direct(),
-            secs(t),
+            clock::secs(t),
             Assign::Directly,
             Some(store),
         )
@@ -472,7 +485,7 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
     else {
         panic!("expected ACK");
     };
-    assert_eq!(decode_server(&ack[..n]).unwrap().1, None);
+    assert_eq!(wire::decode_server(&ack[..n]).unwrap().1, None);
     assert!(lane.names.get(ip).is_none());
 
     lane.pools[0].cfg.preserve_client_name = true;
@@ -514,7 +527,7 @@ fn acks_wait_for_the_injected_lease_store() {
 #[test]
 fn a_blocked_offer_does_not_count_as_a_failed_probe() {
     use crate::server::{AddressState, ProbeOutcome, Server};
-    use crate::wire::{ClientIdentity, encode_discover};
+    use crate::wire::{self, ClientIdentity};
 
     let link = lane("lan", 1);
     let iface = link.iface;
@@ -525,16 +538,18 @@ fn a_blocked_offer_does_not_count_as_a_failed_probe() {
     let mut server = Server::start(vec![link], true, Some(&mut store)).unwrap();
     let source = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68);
     let [conflict, clear] = [0, 1].map(|client| {
-        let (raw, n) = encode_discover(7, client_mac(client), 0, &ClientIdentity::default(), &[]);
-        let Some(ServerAction::Probe(probe)) =
-            server.on_packet(iface, source, &raw[..n], secs(0)).unwrap()
+        let (raw, n) =
+            wire::encode_discover(7, client_mac(client), 0, &ClientIdentity::default(), &[]);
+        let Some(ServerAction::Probe(probe)) = server
+            .on_packet(iface, source, &raw[..n], clock::secs(0))
+            .unwrap()
         else {
             panic!("expected an ARP probe")
         };
         probe
     });
 
-    let now = secs(1);
+    let now = clock::secs(1);
     assert_eq!(
         server.finish_probe(conflict, ProbeOutcome::Conflict, now),
         None
@@ -559,27 +574,33 @@ fn probed_acks_wait_for_the_injected_lease_store() {
 
 fn check_ack_persistence(assign: Assign) {
     use crate::server::ProbeOutcome;
-    use crate::wire::{ClientIdentity, MessageType, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity, MessageType};
 
     let mut lan = lane("lan", 1);
     let mut memory = MemoryStore::default();
 
-    let (raw, n) = encode_discover(7, [2, 0, 0, 0, 0, 7], 0, &ClientIdentity::default(), &[]);
-    let mut pkt = decode(&raw[..n]).unwrap();
+    let (raw, n) = wire::encode_discover(7, [2, 0, 0, 0, 0, 7], 0, &ClientIdentity::default(), &[]);
+    let mut pkt = wire::decode(&raw[..n]).unwrap();
     let (pool, action) = lan
-        .handle((&pkt, None), direct(), millis(0), assign, Some(&mut memory))
+        .handle(
+            (&pkt, None),
+            direct(),
+            clock::millis(0),
+            assign,
+            Some(&mut memory),
+        )
         .unwrap();
     let offer = match (assign, action) {
         (Assign::Directly, reply @ Action::Reply(..)) => reply,
         (Assign::AfterProbe, Action::Probe(offer)) => lan.pools[pool]
-            .finish_probe(offer, ProbeOutcome::NoConflict, millis(0))
+            .finish_probe(offer, ProbeOutcome::NoConflict, clock::millis(0))
             .unwrap(),
         _ => panic!("unexpected response to DISCOVER"),
     };
     let Action::Reply(_, raw, n) = offer else {
         panic!("expected an offer");
     };
-    let offer = decode(&raw[..n]).unwrap();
+    let offer = wire::decode(&raw[..n]).unwrap();
     assert_eq!(offer.msg_type, MessageType::Offer);
     pkt.msg_type = MessageType::Request;
     pkt.server_id = offer.server_id;
@@ -588,21 +609,21 @@ fn check_ack_persistence(assign: Assign) {
         |now, store: &mut MemoryStore| lan.handle((&pkt, None), direct(), now, assign, Some(store));
 
     memory.fail = true;
-    assert!(request(millis(1), &mut memory).is_none());
+    assert!(request(clock::millis(1), &mut memory).is_none());
     assert!(memory.tables.is_empty());
 
     memory.fail = false;
-    assert!(request(millis(2), &mut memory).is_none());
+    assert!(request(clock::millis(2), &mut memory).is_none());
     let after_retry = MonoTime::new(Duration::from_millis(1) + COMMIT_RETRY);
     let Some((_, Action::Reply(_, raw, n))) = request(after_retry, &mut memory) else {
         panic!("expected an ACK after the store recovered");
     };
-    let ack = decode(&raw[..n]).unwrap();
+    let ack = wire::decode(&raw[..n]).unwrap();
     assert_eq!(ack.msg_type, MessageType::Ack);
     assert_eq!(ack.yiaddr, offer.yiaddr);
 
     let mut restarted = lane("lan", 1);
-    load_leases(&mut memory, &restarted.iface, &mut restarted.pools).unwrap();
+    lane::load_leases(&mut memory, &restarted.iface, &mut restarted.pools).unwrap();
     assert!(
         restarted.pools[0]
             .dump_leases(MonoTime::default())
@@ -616,24 +637,22 @@ fn check_ack_persistence(assign: Assign) {
 fn atomic_lease_persistence_roundtrip_and_same_boot_aging() {
     use std::net::Ipv4Addr;
 
-    use crate::wire::{
-        ClientIdentity, DEFAULT_CLIENT_PRL, decode, encode_discover, encode_request,
-    };
+    use crate::wire::{self, ClientIdentity, DEFAULT_CLIENT_PRL};
 
     let dir = TempDirGuard::new("persist");
     let (iface, cfg) =
-        parse_pool_spec("iface=vlan10,server=192.168.10.1,cidr=192.168.10.0/24,lease=600s")
+        server::parse_pool_spec("iface=vlan10,server=192.168.10.1,cidr=192.168.10.0/24,lease=600s")
             .unwrap();
     let mut pool = Pool::new(cfg.clone()).unwrap();
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01];
     let id = ClientIdentity::default();
 
-    let (disc, dlen) = encode_discover(0x1234, mac, 0, &id, DEFAULT_CLIENT_PRL);
+    let (disc, dlen) = wire::encode_discover(0x1234, mac, 0, &id, DEFAULT_CLIENT_PRL);
     let (_, off, olen) = pool
-        .handle(&decode(&disc[..dlen]).unwrap(), millis(1_000))
+        .handle(&wire::decode(&disc[..dlen]).unwrap(), clock::millis(1_000))
         .unwrap();
-    let offer_ip = decode(&off[..olen]).unwrap().yiaddr;
-    let (req, rlen) = encode_request(
+    let offer_ip = wire::decode(&off[..olen]).unwrap().yiaddr;
+    let (req, rlen) = wire::encode_request(
         0x1234,
         mac,
         0,
@@ -643,12 +662,12 @@ fn atomic_lease_persistence_roundtrip_and_same_boot_aging() {
         &id,
         DEFAULT_CLIENT_PRL,
     );
-    pool.handle(&decode(&req[..rlen]).unwrap(), millis(2_000))
+    pool.handle(&wire::decode(&req[..rlen]).unwrap(), clock::millis(2_000))
         .unwrap();
 
     let mut lane = Lane::new(iface, vec![pool]);
     assert!(lane.commit_leases(
-        secs(2),
+        clock::secs(2),
         &mut store(&dir.0, "boot-1", Duration::from_secs(500)),
         CommitMode::IfDue
     ));
@@ -657,48 +676,48 @@ fn atomic_lease_persistence_roundtrip_and_same_boot_aging() {
 
     // Same boot, 100s later: lease is restored and aged (500s remaining).
     let mut aged = Pool::new(cfg.clone()).unwrap();
-    load_leases(
+    lane::load_leases(
         &mut store(&dir.0, "boot-1", Duration::from_secs(600)),
         &iface,
         std::slice::from_mut(&mut aged),
     )
     .unwrap();
     assert_eq!(
-        aged.dump_leases(secs(0)).trim(),
+        aged.dump_leases(clock::secs(0)).trim(),
         format!("02:aa:bb:cc:dd:01 {offer_ip} 500")
     );
 
     // Same boot past full lease expiry: aged lease is dropped.
     let mut expired = Pool::new(cfg.clone()).unwrap();
-    load_leases(
+    lane::load_leases(
         &mut store(&dir.0, "boot-1", Duration::from_secs(1101)),
         &iface,
         std::slice::from_mut(&mut expired),
     )
     .unwrap();
-    assert_eq!(expired.dump_leases(secs(0)), "");
+    assert_eq!(expired.dump_leases(clock::secs(0)), "");
 
     // Different boot ID: full remaining TTL is conservatively preserved.
     let mut rebooted = Pool::new(cfg).unwrap();
-    load_leases(
+    lane::load_leases(
         &mut store(&dir.0, "boot-2", Duration::from_secs(9999)),
         &iface,
         std::slice::from_mut(&mut rebooted),
     )
     .unwrap();
     assert_eq!(
-        rebooted.dump_leases(secs(0)).trim(),
+        rebooted.dump_leases(clock::secs(0)).trim(),
         format!("02:aa:bb:cc:dd:01 {offer_ip} 600")
     );
 
     // A second client explicitly asks for the saved address before expiry.
-    let (raw, len) = encode_discover(9, [2, 0, 0, 0, 0, 2], 0, &id, DEFAULT_CLIENT_PRL);
-    let mut other = decode(&raw[..len]).unwrap();
+    let (raw, len) = wire::encode_discover(9, [2, 0, 0, 0, 0, 2], 0, &id, DEFAULT_CLIENT_PRL);
+    let mut other = wire::decode(&raw[..len]).unwrap();
     other.requested_ip = Some(offer_ip);
-    let (_, raw, len) = rebooted.handle(&other, secs(1)).unwrap();
-    assert_ne!(decode(&raw[..len]).unwrap().yiaddr, offer_ip);
-    let (_, raw, len) = rebooted.handle(&other, secs(600)).unwrap();
-    assert_eq!(decode(&raw[..len]).unwrap().yiaddr, offer_ip);
+    let (_, raw, len) = rebooted.handle(&other, clock::secs(1)).unwrap();
+    assert_ne!(wire::decode(&raw[..len]).unwrap().yiaddr, offer_ip);
+    let (_, raw, len) = rebooted.handle(&other, clock::secs(600)).unwrap();
+    assert_eq!(wire::decode(&raw[..len]).unwrap().yiaddr, offer_ip);
 }
 
 #[test]
@@ -706,19 +725,19 @@ fn atomic_lease_persistence_roundtrip_and_same_boot_aging() {
 #[cfg(target_os = "linux")]
 fn missing_corrupt_and_unwritable_lease_files_are_handled_safely() {
     let dir = TempDirGuard::new("corrupt");
-    let (iface, cfg) = parse_pool_spec(
+    let (iface, cfg) = server::parse_pool_spec(
         "iface=vlan20,server=192.168.20.1,cidr=192.168.20.0/24,lease=600s,start=192.168.20.10,end=192.168.20.20",
     )
     .unwrap();
 
     let mut pool = Pool::new(cfg).unwrap();
-    load_leases(
+    lane::load_leases(
         &mut store(&dir.0, "boot-1", Duration::from_secs(100)),
         &iface,
         std::slice::from_mut(&mut pool),
     )
     .unwrap();
-    assert_eq!(pool.dump_leases(secs(0)), "");
+    assert_eq!(pool.dump_leases(clock::secs(0)), "");
 
     let mixed = concat!(
         "#boot boot-1 100\n",
@@ -734,14 +753,14 @@ fn missing_corrupt_and_unwritable_lease_files_are_handled_safely() {
         b"#boot boot-1 100\n\xff\xfe bad utf8\n02:00:00:00:00:02 192.168.20.12 250\n",
     ] {
         std::fs::write(&path, bytes).unwrap();
-        let err = load_leases(
+        let err = lane::load_leases(
             &mut store(&dir.0, "boot-1", Duration::from_secs(150)),
             &iface,
             std::slice::from_mut(&mut pool),
         )
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(pool.dump_leases(secs(0)), "");
+        assert_eq!(pool.dump_leases(clock::secs(0)), "");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
@@ -804,17 +823,17 @@ fn lease_state_moves_between_threads_and_configuration_is_shareable() {
 
     assert_send::<crate::server::Server<'static>>();
     assert_send::<Lane>();
-    assert_send::<Pool<crate::server::LocalRateLimiter>>();
-    assert_send::<crate::config::ServerOptions>();
+    assert_send::<Pool<LocalRateLimiter>>();
+    assert_send::<ServerOptions>();
     #[cfg(target_os = "linux")]
     assert_send::<FileLeaseStore>();
-    assert_send::<std::net::UdpSocket>();
-    assert_send_sync::<crate::server::PoolConfig>();
+    assert_send::<UdpSocket>();
+    assert_send_sync::<PoolConfig>();
 }
 
 /// A server on one lane and its store, on the test's clock, restarted at will.
 struct Server {
-    cfg: crate::server::PoolConfig,
+    cfg: PoolConfig,
     lanes: [Lane; 1],
     store: MemoryStore,
 
@@ -823,7 +842,7 @@ struct Server {
 }
 
 impl Server {
-    fn new(cfg: crate::server::PoolConfig) -> Self {
+    fn new(cfg: PoolConfig) -> Self {
         let lane = Lane::new(
             IfaceName::parse("lan").unwrap(),
             vec![Pool::new(cfg.clone()).unwrap()],
@@ -843,7 +862,7 @@ impl Server {
     }
 
     /// Answer `pkt` as the event loop would, then save as it would after it.
-    fn ask(&mut self, pkt: &crate::wire::Packet) -> Option<crate::wire::Packet> {
+    fn ask(&mut self, pkt: &Packet) -> Option<Packet> {
         let now = self.now();
         let answer = exchange(
             &mut self.lanes[0],
@@ -873,7 +892,7 @@ impl Server {
     /// at least `left`.
     fn assert_durable(&mut self, (ip, mac, left): (Ipv4Addr, [u8; 6], Duration), context: &str) {
         let mut pool = Pool::new(self.cfg.clone()).unwrap();
-        load_leases(
+        lane::load_leases(
             &mut self.store,
             &self.lanes[0].iface,
             std::slice::from_mut(&mut pool),
@@ -909,9 +928,9 @@ fn client_mac(c: usize) -> [u8; 6] {
 /// overlapping times.
 #[test]
 fn acknowledged_leases_survive_failed_saves_and_restarts() {
-    use crate::wire::{ClientIdentity, MessageType, Packet, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity, MessageType, Packet};
 
-    let (_, cfg) = parse_pool_spec(
+    let (_, cfg) = server::parse_pool_spec(
         "iface=lan,server=10.0.1.1,cidr=10.0.1.0/24,lease=60s,start=10.0.1.10,end=10.0.1.11",
     )
     .unwrap();
@@ -942,8 +961,8 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
             let c = usize::try_from(random(3)).unwrap();
             let mac = client_mac(c);
             let xid = u32::try_from(step).unwrap();
-            let (raw, n) = encode_discover(xid, mac, 0, &ClientIdentity::default(), &[]);
-            let discover = decode(&raw[..n]).unwrap();
+            let (raw, n) = wire::encode_discover(xid, mac, 0, &ClientIdentity::default(), &[]);
+            let discover = wire::decode(&raw[..n]).unwrap();
             let request = match (random(5), held[c]) {
                 (0 | 1, None) => server.ask(&discover).map(|offer| Packet {
                     msg_type: MessageType::Request,
@@ -1007,15 +1026,15 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
 
 /// A client has already received a one-hour ACK for the first address.
 fn leased_server() -> (Server, Packet, Ipv4Addr) {
-    use crate::wire::{ClientIdentity, decode, encode_discover};
+    use crate::wire::{self, ClientIdentity};
 
-    let (_, cfg) = parse_pool_spec(
+    let (_, cfg) = server::parse_pool_spec(
         "iface=lan,server=10.0.1.1,cidr=10.0.1.0/24,lease=1h,start=10.0.1.10,end=10.0.1.11",
     )
     .unwrap();
     let mut server = Server::new(cfg);
-    let (raw, n) = encode_discover(1, client_mac(0), 0, &ClientIdentity::default(), &[]);
-    let discover = decode(&raw[..n]).unwrap();
+    let (raw, n) = wire::encode_discover(1, client_mac(0), 0, &ClientIdentity::default(), &[]);
+    let discover = wire::decode(&raw[..n]).unwrap();
     let offer = server.ask(&discover).unwrap();
     let ip = offer.yiaddr;
     assert_eq!(ip, server.cfg.pool_start.get());
@@ -1052,7 +1071,7 @@ fn changed_reservation_waits_for_the_previous_lease() {
     assert!(server.ask(&next).is_none());
     assert!(
         server.lanes[0].pools[0]
-            .handle_probed(&next, secs(0))
+            .handle_probed(&next, clock::secs(0))
             .is_none()
     );
     let request = Packet {
@@ -1061,7 +1080,10 @@ fn changed_reservation_waits_for_the_previous_lease() {
         ..next
     };
     assert_eq!(server.ask(&request).unwrap().msg_type, MessageType::Nak);
-    let view = server.lanes[0].pools[0].addresses(secs(0)).next().unwrap();
+    let view = server.lanes[0].pools[0]
+        .addresses(clock::secs(0))
+        .next()
+        .unwrap();
     assert_eq!(view.state, crate::server::AddressState::Quarantined);
     assert_eq!(view.holder, None);
     assert_eq!(view.remaining, Duration::from_secs(3590));
@@ -1124,7 +1146,7 @@ fn moved_reservation_keeps_the_old_ip_until_its_holder_releases_it() {
 #[test]
 fn shorter_leases_do_not_cut_short_an_earlier_ack() {
     let (mut server, original, ip) = leased_server();
-    server.cfg.lease_secs = std::num::NonZeroU32::new(60).unwrap();
+    server.cfg.lease_secs = NonZeroU32::new(60).unwrap();
     server.restart(true);
     server.assert_durable(
         (ip, original.mac, Duration::from_secs(3590)),
@@ -1182,26 +1204,29 @@ fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
     server.restart(true);
     let lane = &mut server.lanes[0];
     // The changed reservation must be recorded before any later grant.
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
-    assert!(lane.commit_leases(secs(0), &mut server.store, CommitMode::IfDue));
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
-    assert!(lane.commit_leases(secs(59), &mut server.store, CommitMode::IfDue));
+    assert_eq!(lane.maintenance_in(clock::secs(0)), Some(Duration::ZERO));
+    assert!(lane.commit_leases(clock::secs(0), &mut server.store, CommitMode::IfDue));
+    assert_eq!(
+        lane.maintenance_in(clock::secs(0)),
+        Some(Duration::from_secs(60))
+    );
+    assert!(lane.commit_leases(clock::secs(59), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.saves, 1);
     server.store.now = Duration::from_secs(70);
-    assert!(lane.commit_leases(secs(60), &mut server.store, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(60), &mut server.store, CommitMode::IfDue));
     assert_eq!(
         server.store.tables[&iface].0,
         format!("02:00:00:00:00:01 {ip} 3530\n")
     );
     assert_eq!(
-        lane.maintenance_in(secs(60)),
+        lane.maintenance_in(clock::secs(60)),
         Some(Duration::from_secs(3530))
     );
     server.store.now = Duration::from_secs(3600);
-    assert!(lane.commit_leases(secs(3590), &mut server.store, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(3590), &mut server.store, CommitMode::IfDue));
     assert_eq!(server.store.tables[&iface].0, "");
-    assert_eq!(lane.maintenance_in(secs(3590)), None);
-    assert!(lane.commit_leases(secs(6000), &mut server.store, CommitMode::IfDue));
+    assert_eq!(lane.maintenance_in(clock::secs(3590)), None);
+    assert!(lane.commit_leases(clock::secs(6000), &mut server.store, CommitMode::IfDue));
     assert_eq!(lane.saves, 3);
 }
 
@@ -1211,10 +1236,10 @@ fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
     server.store.now = Duration::from_secs(3601);
     server.restart(true);
     let lane = &mut server.lanes[0];
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
+    assert_eq!(lane.maintenance_in(clock::secs(0)), Some(Duration::ZERO));
     server.store.fail = true;
-    assert!(!lane.commit_leases(secs(0), &mut server.store, CommitMode::IfDue));
-    assert_eq!(lane.maintenance_in(secs(0)), Some(COMMIT_RETRY));
+    assert!(!lane.commit_leases(clock::secs(0), &mut server.store, CommitMode::IfDue));
+    assert_eq!(lane.maintenance_in(clock::secs(0)), Some(COMMIT_RETRY));
     server.store.fail = false;
     assert!(lane.commit_leases(
         MonoTime::new(COMMIT_RETRY),
@@ -1222,13 +1247,13 @@ fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
         CommitMode::IfDue
     ));
     assert_eq!(server.store.tables[&lane.iface].0, "");
-    assert_eq!(lane.maintenance_in(secs(10)), None);
+    assert_eq!(lane.maintenance_in(clock::secs(10)), None);
     assert_eq!((lane.saves, lane.saves_failed), (1, 1));
 }
 
 #[test]
 fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
-    let (iface, cfg) = parse_pool_spec(
+    let (iface, cfg) = server::parse_pool_spec(
         "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
     )
     .unwrap();
@@ -1238,24 +1263,27 @@ fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
     store.now = Duration::from_secs(30);
     let mut lane = Lane::new(iface, vec![Pool::new(cfg.clone()).unwrap()]);
     lane.restore(&mut store).unwrap();
-    assert!(lane.commit_leases(secs(0), &mut store, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(0), &mut store, CommitMode::IfDue));
     let before = store.tables[&iface].clone();
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(60)));
+    assert_eq!(
+        lane.maintenance_in(clock::secs(0)),
+        Some(Duration::from_secs(60))
+    );
 
     store.fail = true;
-    assert!(!lane.commit_leases(secs(60), &mut store, CommitMode::IfDue));
+    assert!(!lane.commit_leases(clock::secs(60), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface], before);
     store.now = Duration::from_secs(95);
     store.fail = false;
-    assert!(lane.commit_leases(secs(65), &mut store, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(65), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface].0, "declined 192.0.2.202 25\n");
     let mut restarted = Lane::new(iface, vec![Pool::new(cfg).unwrap()]);
     restarted.restore(&mut store).unwrap();
     assert_eq!(
-        restarted.maintenance_in(secs(24)),
+        restarted.maintenance_in(clock::secs(24)),
         Some(Duration::from_secs(1))
     );
-    assert!(restarted.commit_leases(secs(25), &mut store, CommitMode::IfDue));
+    assert!(restarted.commit_leases(clock::secs(25), &mut store, CommitMode::IfDue));
     assert_eq!(store.tables[&iface].0, "");
 }
 
@@ -1263,7 +1291,7 @@ fn withdrawn_claims_survive_failed_saves_then_expire_on_idle_links() {
 fn withdrawn_lease_accepts_only_the_original_client_key_for_release() {
     use crate::server::Client;
     use crate::wire::ClientId;
-    let (_, cfg) = parse_pool_spec(
+    let (_, cfg) = server::parse_pool_spec(
         "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s,start=192.0.2.10,end=192.0.2.20",
     )
     .unwrap();
@@ -1274,20 +1302,20 @@ fn withdrawn_lease_accepts_only_the_original_client_key_for_release() {
         "declined 192.0.3.201 12\n",
         "declined 192.0.2.255 12\n",
     );
-    assert_eq!(pool.load_leases(saved, secs(0)), 1);
+    assert_eq!(pool.load_leases(saved, clock::secs(0)), 1);
     let ip = Ipv4Addr::new(192, 0, 2, 201);
     let mac = [2, 0, 0, 0, 0, 1];
-    pool.release(&mac.into(), ip, secs(1));
+    pool.release(&mac.into(), ip, clock::secs(1));
     assert!(!pool.take_dirty());
     assert_eq!(
-        pool.dump_leases(secs(1)),
+        pool.dump_leases(clock::secs(1)),
         "02:00:00:00:00:01 192.0.2.201 89 010203\n"
     );
     let original = Client {
         mac,
         id: ClientId::from_bytes(&[1, 2, 3]),
     };
-    pool.release(&original, ip, secs(2));
+    pool.release(&original, ip, clock::secs(2));
     assert!(pool.take_dirty());
-    assert_eq!(pool.dump_leases(secs(2)), "");
+    assert_eq!(pool.dump_leases(clock::secs(2)), "");
 }

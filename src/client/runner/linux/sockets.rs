@@ -5,18 +5,16 @@
 use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::thread::CapabilitySet;
 
 use crate::client::State;
 use crate::config::ClientOptions;
-use crate::netlink::IfIndex;
-use crate::netlink::linux::{
-    ArpSocket, UDP_RX_BUF_LEN, adopt_client_arp, adopt_client_packet, adopt_iface_udp,
-    bind_filtered_arp, bind_ifindex_udp, recv_dhcp_udp,
-};
-use crate::privileges::keep_only;
+use crate::lockdown::ProvidedSockets;
+use crate::netlink::linux::{ArpSocket, UDP_RX_BUF_LEN};
+use crate::netlink::{IfIndex, linux as netlink_linux};
+use crate::privileges;
 use crate::raw::linux::PacketSocket;
 use crate::server::activation::SocketRole;
 use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, RX_BUF_LEN};
@@ -61,13 +59,13 @@ impl Sockets {
             *slot = Some(fd);
         }
         let missing = |role: SocketRole| format!("{role}: missing from the inherited sockets");
-        let udp = adopt_iface_udp(
+        let udp = netlink_linux::adopt_iface_udp(
             udp.ok_or_else(|| missing(SocketRole::Dhcp(iface)))?,
             &iface,
             DHCP_CLIENT_PORT,
         )
         .map_err(|e| format!("{}: {e}", SocketRole::Dhcp(iface)))?;
-        let packet = adopt_client_packet(
+        let packet = netlink_linux::adopt_client_packet(
             packet.ok_or_else(|| missing(SocketRole::Packet(iface)))?,
             ifindex,
         )
@@ -75,7 +73,7 @@ impl Sockets {
         .map_err(|e| format!("{}: {e}", SocketRole::Packet(iface)))?;
         let arp = match arp {
             Some(fd) => Some(
-                adopt_client_arp(fd, &iface, ifindex)
+                netlink_linux::adopt_client_arp(fd, &iface, ifindex)
                     .map_err(|e| format!("{}: {e}", SocketRole::Arp(iface)))?,
             ),
             None if args.acd => return Err(missing(SocketRole::Arp(iface)).into()),
@@ -103,15 +101,15 @@ impl Sockets {
         } else {
             let arp = args
                 .acd
-                .then(|| bind_filtered_arp(ifindex, &args.iface))
+                .then(|| netlink_linux::bind_filtered_arp(ifindex, &args.iface))
                 .transpose()?;
-            let udp = bind_ifindex_udp(ifindex, DHCP_CLIENT_PORT)?;
+            let udp = netlink_linux::bind_ifindex_udp(ifindex, DHCP_CLIENT_PORT)?;
             let packets = if args.net_helper.is_some() {
                 let packet = PacketSocket::bind(ifindex)?;
-                keep_only(CapabilitySet::empty())?;
+                privileges::keep_only(CapabilitySet::empty())?;
                 Packets::Persistent(packet)
             } else {
-                keep_only(CapabilitySet::NET_ADMIN | CapabilitySet::NET_RAW)?;
+                privileges::keep_only(CapabilitySet::NET_ADMIN | CapabilitySet::NET_RAW)?;
                 Packets::OnDemand {
                     ifindex,
                     active: None,
@@ -129,7 +127,9 @@ impl Sockets {
     }
 
     fn lock(&self, packet: &PacketSocket) -> io::Result<()> {
-        crate::lockdown::ProvidedSockets {
+        use std::os::fd::AsRawFd as _;
+
+        ProvidedSockets {
             udp: self.udp.as_raw_fd(),
             packet: packet.as_fd().as_raw_fd(),
             arp: self
@@ -198,9 +198,11 @@ impl Sockets {
     ) -> Option<&'a [u8]> {
         match state {
             State::Acquiring(_) => self.packet()?.recv_dhcp(&mut buf[..RX_BUF_LEN]).ok()?,
-            State::Leased(_) => recv_dhcp_udp(&self.udp, buf, Some(DHCP_SERVER_PORT))
-                .ok()?
-                .map(|(bytes, _)| bytes),
+            State::Leased(_) => {
+                netlink_linux::recv_dhcp_udp(&self.udp, buf, Some(DHCP_SERVER_PORT))
+                    .ok()?
+                    .map(|(bytes, _)| bytes)
+            }
         }
     }
 

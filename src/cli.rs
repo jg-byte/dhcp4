@@ -5,11 +5,13 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::config::{ClientOptions, ConfigError, NetHelper, ServerOptions};
+use crate::config::{ClientOptions, ConfigError, LeaseBackend, NetHelper, ServerOptions};
 use crate::control::{Filter, Query, Request, States};
 use crate::lease::Ipv4Cidr;
 use crate::netlink::IfaceName;
@@ -26,7 +28,7 @@ use crate::wire::{ClientId, Hostname, UnicastMac, VendorClass};
 pub(crate) struct Identity {
     /// When started as root, switch to the account with this user ID.
     #[arg(long, value_name = "UID")]
-    run_as: Option<std::num::NonZeroU32>,
+    run_as: Option<NonZeroU32>,
     /// Stay root if no account is set. Unneeded capabilities are still dropped.
     #[arg(long, conflicts_with = "run_as")]
     allow_root: bool,
@@ -40,7 +42,7 @@ impl Identity {
         self,
         configured: Option<u32>,
     ) -> Result<Option<crate::privileges::Account>, String> {
-        let asked = self.run_as.map(std::num::NonZeroU32::get);
+        let asked = self.run_as.map(NonZeroU32::get);
         if let (Some(asked), Some(configured)) = (asked, configured)
             && asked != configured
         {
@@ -199,7 +201,7 @@ struct ClientInline {
     deny_cidrs: Vec<Ipv4Cidr>,
     /// Metric of the default route (1 or more); a route with a lower one is preferred.
     #[arg(long, value_name = "N", default_value_t = crate::netlink::DEFAULT_ROUTE_METRIC)]
-    route_metric: std::num::NonZeroU32,
+    route_metric: NonZeroU32,
     /// Keep recovery state in a private file on this boot.
     #[arg(long, value_name = "PATH")]
     state_file: Option<PathBuf>,
@@ -293,7 +295,7 @@ struct ServerInline {
     lease_dir: Option<PathBuf>,
     /// Storage backend for the lease directory (default sqlite).
     #[arg(long, value_enum, requires = "lease_dir")]
-    lease_backend: Option<crate::config::LeaseBackend>,
+    lease_backend: Option<LeaseBackend>,
     /// Probe fresh addresses for conflicts through dhcp4arp before offering them.
     #[arg(long)]
     arp_probe: bool,
@@ -588,18 +590,18 @@ impl ServerSettings {
 }
 
 /// Report help, version, usage or runtime failures to the appropriate stream.
-pub fn report(name: &str, result: Result<(), Box<dyn Error>>) -> std::process::ExitCode {
+pub fn report(name: &str, result: Result<(), Box<dyn Error>>) -> ExitCode {
     if let Err(error) = result {
         if let Some(e) = error.downcast_ref::<clap::Error>() {
             let _ = e.print();
             return if e.use_stderr() {
                 2.into()
             } else {
-                std::process::ExitCode::SUCCESS
+                ExitCode::SUCCESS
             };
         }
         eprintln!("{name}: {error}");
-        return std::process::ExitCode::FAILURE;
+        return ExitCode::FAILURE;
     }
-    std::process::ExitCode::SUCCESS
+    ExitCode::SUCCESS
 }

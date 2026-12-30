@@ -2,8 +2,6 @@
 
 //! Responses as JSON, for people and scripts.
 
-use std::fmt::Write as _;
-
 use serde_json::{Value, json};
 
 use super::{Lease, Page, Pool, Probing, Refusal, Response, Saving, Statistics, Status};
@@ -14,6 +12,8 @@ fn mac(mac: [u8; 6]) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
     bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out

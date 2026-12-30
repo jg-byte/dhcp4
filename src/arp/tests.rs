@@ -2,10 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{
-    ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, Observation, build_arp_announce, build_arp_probe,
-    conflicts, is_arp_conflict,
-};
+use super::frame::{self, ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, Observation};
 
 #[test]
 fn detects_arp_reply_and_simultaneous_probe_conflicts() {
@@ -13,29 +10,49 @@ fn detects_arp_reply_and_simultaneous_probe_conflicts() {
     let peer_mac = [0x02, 0, 0, 0, 0, 2];
     let target = Ipv4Addr::new(198, 51, 100, 10);
 
-    let own = build_arp_probe(our_mac, target);
-    assert!(!is_arp_conflict(&own, our_mac, target));
+    let own = frame::build_arp_probe(our_mac, target);
+    assert!(!frame::is_arp_conflict(&own, our_mac, target));
 
-    let peer_probe = build_arp_probe(peer_mac, target);
-    assert!(is_arp_conflict(&peer_probe, our_mac, target));
-    assert!(!conflicts(&peer_probe, our_mac, target, Observation::Bound));
+    let peer_probe = frame::build_arp_probe(peer_mac, target);
+    assert!(frame::is_arp_conflict(&peer_probe, our_mac, target));
+    assert!(!frame::conflicts(
+        &peer_probe,
+        our_mac,
+        target,
+        Observation::Bound
+    ));
 
     // ARP reply from peer claiming target IP.
-    let mut reply = build_arp_probe(peer_mac, Ipv4Addr::UNSPECIFIED);
+    let mut reply = frame::build_arp_probe(peer_mac, Ipv4Addr::UNSPECIFIED);
     reply[6..8].copy_from_slice(&ARP_OP_REPLY.to_be_bytes());
     reply[14..18].copy_from_slice(&target.octets());
-    assert!(is_arp_conflict(&reply, our_mac, target));
-    assert!(conflicts(&reply, our_mac, target, Observation::Bound));
+    assert!(frame::is_arp_conflict(&reply, our_mac, target));
+    assert!(frame::conflicts(
+        &reply,
+        our_mac,
+        target,
+        Observation::Bound
+    ));
 
     // RFC 5227 Section 2.3 announcement sets spa = tpa = target, tha = 0.
-    let own_ann = build_arp_announce(our_mac, target);
-    assert!(!is_arp_conflict(&own_ann, our_mac, target));
+    let own_ann = frame::build_arp_announce(our_mac, target);
+    assert!(!frame::is_arp_conflict(&own_ann, our_mac, target));
     assert_eq!(&own_ann[14..18], &target.octets());
     assert_eq!(&own_ann[24..28], &target.octets());
-    let peer_ann = build_arp_announce(peer_mac, target);
-    assert!(is_arp_conflict(&peer_ann, our_mac, target));
-    assert!(conflicts(&peer_ann, our_mac, target, Observation::Bound));
-    assert!(!conflicts(&own_ann, our_mac, target, Observation::Bound));
+    let peer_ann = frame::build_arp_announce(peer_mac, target);
+    assert!(frame::is_arp_conflict(&peer_ann, our_mac, target));
+    assert!(frame::conflicts(
+        &peer_ann,
+        our_mac,
+        target,
+        Observation::Bound
+    ));
+    assert!(!frame::conflicts(
+        &own_ann,
+        our_mac,
+        target,
+        Observation::Bound
+    ));
 }
 
 /// Probes and announcements are exact RFC 5227 request payloads: Ethernet
@@ -48,8 +65,8 @@ fn probes_and_announcements_are_exact_rfc5227_requests() {
     let ip = Ipv4Addr::new(198, 51, 100, 10);
     let header = [0, 1, 8, 0, 6, 4, 0, 1];
     for (packet, sender) in [
-        (build_arp_probe(mac, ip), Ipv4Addr::UNSPECIFIED),
-        (build_arp_announce(mac, ip), ip),
+        (frame::build_arp_probe(mac, ip), Ipv4Addr::UNSPECIFIED),
+        (frame::build_arp_announce(mac, ip), ip),
     ] {
         let mut expected = header.to_vec();
         expected.extend_from_slice(&mac);
@@ -94,7 +111,7 @@ fn conflicts_match_rfc5227_for_every_field_class() {
                             && (claims || probes);
                         for len in [0, ARP_PACKET_LEN - 1, ARP_PACKET_LEN, packet.len()] {
                             assert_eq!(
-                                is_arp_conflict(&packet[..len], ours, target),
+                                frame::is_arp_conflict(&packet[..len], ours, target),
                                 rule && len >= ARP_PACKET_LEN,
                                 "{header:?} {op} {sender:?} {spa} {tpa} {len}"
                             );

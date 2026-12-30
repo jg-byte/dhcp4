@@ -5,30 +5,33 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use rustix::net::{
-    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, connect, listen, socket,
-    socketpair,
-};
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use super::super::probes::PROBE_TIMEOUT;
-use super::{Helper, Management, Poller, Server, ServerAction, poll};
+use super::helper::Helper;
+use super::management::Management;
+use super::poll::{self, Poller};
 use crate::arp::ipc::{self, Outcome};
 use crate::config::{Features, ServerOptions};
 use crate::control;
 use crate::control::{Probing, Statistics};
-use crate::seqpacket::{Channel, Received, adopt_channel};
-use crate::server::{AddressState, MonoTime, parse_pool_spec};
-use crate::wire::{ClientIdentity, DHCP_CLIENT_PORT, encode_discover};
+use crate::seqpacket::{self, Channel, Received};
+use crate::server::runner::{Server, ServerAction};
+use crate::server::{self, AddressState, LocalRateLimiter, MonoTime};
+use crate::wire::{self, ClientIdentity, DHCP_CLIENT_PORT};
 
 fn channels() -> (Channel, Channel) {
-    let (a, b) = socketpair(
+    let (a, b) = net::socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC,
         None,
     )
     .unwrap();
-    (adopt_channel(a).unwrap(), adopt_channel(b).unwrap())
+    (
+        seqpacket::adopt_channel(a).unwrap(),
+        seqpacket::adopt_channel(b).unwrap(),
+    )
 }
 
 fn message(channel: &Channel, buf: &mut [u8]) -> usize {
@@ -42,8 +45,8 @@ fn message(channel: &Channel, buf: &mut [u8]) -> usize {
 #[cfg_attr(miri, ignore = "Miri does not support SOCK_SEQPACKET")]
 fn queued_probe_result_at_timeout_frees_the_hold_without_offering() {
     let (iface, cfg) =
-        parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
-    let (raw, n) = encode_discover(7, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
+        server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
+    let (raw, n) = wire::encode_discover(7, [2, 0, 0, 0, 0, 1], 0, &ClientIdentity::default(), &[]);
     let source = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DHCP_CLIENT_PORT);
     let sockets = [UdpSocket::bind("127.0.0.1:0").unwrap()];
     let tick = Duration::from_nanos(1);
@@ -135,23 +138,23 @@ fn readiness_tracks_clients_across_disconnects_and_helper_loss() {
     let addr =
         SocketAddrUnix::new_abstract_name(format!("dhcp4d-test-{}", std::process::id()).as_bytes())
             .unwrap();
-    let fd = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
-    bind(&fd, &addr).unwrap();
-    listen(&fd, 4).unwrap();
+    let fd = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    net::bind(&fd, &addr).unwrap();
+    net::listen(&fd, 4).unwrap();
     let features = Features {
         control: true,
         ..Features::default()
     };
     let mut management = Management::open(features, Some(fd)).unwrap().unwrap();
     let client = || {
-        let fd = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
-        connect(&fd, &addr).unwrap();
-        adopt_channel(fd).unwrap()
+        let fd = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+        net::connect(&fd, &addr).unwrap();
+        seqpacket::adopt_channel(fd).unwrap()
     };
     let first = client();
     let second = client();
     let service = |management: &mut Management, ready: &poll::Ready| {
-        management.service::<crate::server::LocalRateLimiter>(
+        management.service::<LocalRateLimiter>(
             &mut [],
             ready,
             Duration::ZERO,

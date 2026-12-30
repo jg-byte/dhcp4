@@ -18,6 +18,13 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fmt::Arguments;
+use std::process::ExitStatus;
+
+use dhcp4::lease::LeaseDeadline;
+use dhcp4::netlink::linux::BoundPacketSocket;
+use serde_json::Value;
+
 mod common;
 
 use std::fmt::Write as _;
@@ -28,9 +35,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use common::output::show;
-use rustix::mount::{MountFlags, MountPropagationFlags, mount, mount_change};
-use rustix::process::{Pid, Signal, kill_process};
+use common::{fixtures, output};
+use rustix::mount::{self, MountFlags, MountPropagationFlags};
+use rustix::process::{self, Pid, Signal};
 
 const DHCPD_BIN: &str = env!("CARGO_BIN_EXE_dhcp4d");
 const DHCPC_BIN: &str = env!("CARGO_BIN_EXE_dhcp4c");
@@ -55,7 +62,7 @@ const ACTIVATION_ARGS_ENV: &str = "DHCP4_ACTIVATION_ARGS";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const POLL_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn skipped(reason: std::fmt::Arguments<'_>) {
+fn skipped(reason: Arguments<'_>) {
     assert!(
         std::env::var_os("DHCP4_REQUIRE_PRIVILEGED_TESTS").is_none(),
         "required privileged veth test could not run: {reason}"
@@ -92,12 +99,13 @@ fn netns_available() -> bool {
 /// Returns `true` when already inside the isolated namespace (caller runs body).
 fn enter_netns_or_reexec(test_name: &str) -> bool {
     if std::env::var_os(IN_NETNS_ENV).is_some() {
-        mount_change(
+        mount::mount_change(
             "/",
             MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
         )
         .expect("mount_change(/, rprivate)");
-        mount("sysfs", "/sys", "sysfs", MountFlags::empty(), None).expect("mount(sysfs, /sys)");
+        mount::mount("sysfs", "/sys", "sysfs", MountFlags::empty(), None)
+            .expect("mount(sysfs, /sys)");
         run_ip(&["link", "set", "dev", "lo", "up"]);
         return true;
     }
@@ -115,7 +123,7 @@ fn enter_netns_or_reexec(test_name: &str) -> bool {
     assert!(
         out.status.success(),
         "`{test_name}` failed in its network namespace: {}",
-        show(&out)
+        output::show(&out)
     );
     // Report what the test skipped inside the namespace.
     for line in String::from_utf8_lossy(&out.stderr).lines() {
@@ -132,18 +140,21 @@ fn enter_netns_or_reexec(test_name: &str) -> bool {
 fn peer_and_message_uids_survive_pid_namespaces() {
     use std::os::fd::AsFd;
 
-    use dhcp4::seqpacket::{Received, adopt_listener, connect_path};
-    use rustix::net::sockopt::set_socket_passcred;
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
+    use dhcp4::seqpacket::{self, Received};
+    use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType, sockopt};
 
     const CHILD: &str = "DHCP4_PID_NAMESPACE_CHILD";
     if std::env::var_os(CHILD).is_some() {
         assert_eq!(std::process::id(), 1);
         let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
-        let peer = adopt_listener(fd).unwrap().accept().unwrap().unwrap();
+        let peer = seqpacket::adopt_listener(fd)
+            .unwrap()
+            .accept()
+            .unwrap()
+            .unwrap();
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(peer.uid, uid);
-        set_socket_passcred(&peer.channel, true).unwrap();
+        sockopt::set_socket_passcred(&peer.channel, true).unwrap();
         assert_eq!(
             peer.channel.recv_with_sender(&mut [0; 1]).unwrap(),
             Some((Received::Message(1), Some(uid)))
@@ -155,11 +166,11 @@ fn peer_and_message_uids_survive_pid_namespaces() {
     }
     let tmp = TempDirGuard::new("pid-credentials");
     let path = tmp.0.join("ipc");
-    let listener = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
-    bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
-    listen(&listener, 1).unwrap();
-    let client = connect_path(&path, POLL_TIMEOUT).unwrap();
-    set_socket_passcred(&client, true).unwrap();
+    let listener = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    net::listen(&listener, 1).unwrap();
+    let client = seqpacket::connect_path(&path, POLL_TIMEOUT).unwrap();
+    sockopt::set_socket_passcred(&client, true).unwrap();
     assert!(client.send(b"x").unwrap());
     let result = Command::new("unshare")
         .args(["--pid", "--fork", "--"])
@@ -169,7 +180,7 @@ fn peer_and_message_uids_survive_pid_namespaces() {
         .stdin(listener)
         .output()
         .unwrap();
-    assert!(result.status.success(), "{}", show(&result));
+    assert!(result.status.success(), "{}", output::show(&result));
 }
 
 struct TempDirGuard(PathBuf);
@@ -225,7 +236,7 @@ impl DaemonGuard {
     }
 
     /// Wait for the daemon to exit on its own, returning how it did.
-    fn wait_exit(&mut self) -> std::process::ExitStatus {
+    fn wait_exit(&mut self) -> ExitStatus {
         let mut child = self.child.take().unwrap();
         poll_until(self.name, || child.try_wait().unwrap())
     }
@@ -236,7 +247,7 @@ impl DaemonGuard {
 
     fn stop(&mut self, signal: Signal) {
         if let Some(mut child) = self.child.take() {
-            let _ = kill_process(Pid::from_child(&child), signal);
+            let _ = process::kill_process(Pid::from_child(&child), signal);
             let status = child.wait();
             if !std::thread::panicking() && signal != Signal::KILL {
                 assert!(
@@ -276,7 +287,7 @@ fn run_ip(args: &[&str]) -> String {
         out.status.success(),
         "ip {} failed: {}",
         args.join(" "),
-        show(&out)
+        output::show(&out)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -298,7 +309,7 @@ fn server_ifindex() -> dhcp4::netlink::IfIndex {
         .unwrap()
 }
 
-fn observe_wan() -> dhcp4::netlink::linux::BoundPacketSocket {
+fn observe_wan() -> BoundPacketSocket {
     use dhcp4::netlink::linux::UnboundPacketSocket;
     use rustix::net::{SocketType, eth};
     UnboundPacketSocket::open(SocketType::RAW, eth::ALL)
@@ -307,7 +318,7 @@ fn observe_wan() -> dhcp4::netlink::linux::BoundPacketSocket {
         .unwrap()
 }
 
-fn wait_for_frame(socket: &dhcp4::netlink::linux::BoundPacketSocket, expected: &[u8]) -> Instant {
+fn wait_for_frame(socket: &BoundPacketSocket, expected: &[u8]) -> Instant {
     let mut rx = [0; 2048];
     let deadline = Instant::now() + POLL_TIMEOUT;
     loop {
@@ -331,20 +342,20 @@ fn wait_for_frame(socket: &dhcp4::netlink::linux::BoundPacketSocket, expected: &
 fn delayed_offer_and_delayed_arp_claim_during_selection() {
     use std::net::Ipv4Addr;
 
-    use dhcp4::arp::{build_arp_announce_frame, build_arp_probe_frame};
-    use dhcp4::netlink::linux::bind_ifindex_udp;
+    use dhcp4::arp;
+    use dhcp4::netlink::linux as netlink_linux;
     use dhcp4::server::Pool;
-    use dhcp4::wire::{MessageType, decode};
+    use dhcp4::wire::{self, MessageType};
 
     if !enter_netns_or_reexec("delayed_offer_and_delayed_arp_claim_during_selection") {
         return;
     }
     let tmp = TempDirGuard::new("delayed-claim");
     setup_veth_lane("veth-s", "veth-c", "10.0.40.1/24");
-    let server = bind_ifindex_udp(server_ifindex(), 67).unwrap();
+    let server = netlink_linux::bind_ifindex_udp(server_ifindex(), 67).unwrap();
     server.set_read_timeout(Some(POLL_TIMEOUT)).unwrap();
     let observer = observe_wan();
-    let mut pool = Pool::new(common::base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let mut client = DaemonGuard::spawn(
         "dhcp4c",
         DHCPC_BIN,
@@ -355,32 +366,32 @@ fn delayed_offer_and_delayed_arp_claim_during_selection() {
         let mut bytes = [0; 1500];
         let (len, from) = server.recv_from(&mut bytes).unwrap();
         assert!(from.ip().is_unspecified());
-        let packet = decode(&bytes[..len]).unwrap();
+        let packet = wire::decode(&bytes[..len]).unwrap();
         assert_eq!(packet.msg_type, kind);
         packet
     };
     let discover = receive(MessageType::Discover);
-    let (_, offer, len) = pool.handle(&discover, common::secs(1)).unwrap();
+    let (_, offer, len) = pool.handle(&discover, fixtures::secs(1)).unwrap();
     std::thread::sleep(Duration::from_millis(1500));
     server
         .send_to(&offer[..len], (Ipv4Addr::BROADCAST, 68))
         .unwrap();
     let request = receive(MessageType::Request);
     assert_eq!(request.secs, discover.secs);
-    let (_, ack, len) = pool.handle(&request, common::secs(3)).unwrap();
+    let (_, ack, len) = pool.handle(&request, fixtures::secs(3)).unwrap();
     let ip = request.requested_ip.unwrap();
     server
         .send_to(&ack[..len], (Ipv4Addr::BROADCAST, 68))
         .unwrap();
 
-    wait_for_frame(&observer, &build_arp_probe_frame(discover.mac, ip));
+    wait_for_frame(&observer, &arp::build_arp_probe_frame(discover.mac, ip));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(
         ipv4_cidr("veth-c").is_none(),
         "address bound before probing finished"
     );
     observer
-        .send(&build_arp_announce_frame([2, 0, 0, 0, 0, 8], ip))
+        .send(&arp::build_arp_announce_frame([2, 0, 0, 0, 0, 8], ip))
         .unwrap();
     let decline = receive(MessageType::Decline);
     assert_eq!(decline.requested_ip, Some(ip));
@@ -497,7 +508,7 @@ fn wait_deconfigured(state_file: &Path) {
 fn wait_metadata(metadata: &Path) {
     poll_until("current lease metadata", || {
         let contents = fs::read(metadata).ok()?;
-        let lease: serde_json::Value = serde_json::from_slice(&contents).unwrap();
+        let lease: Value = serde_json::from_slice(&contents).unwrap();
         assert_eq!(lease["ip"], "10.200.1.17");
         assert_eq!(lease["dnsServers"], serde_json::json!(["10.200.1.1"]));
         assert_eq!(lease["gateway"], "10.200.1.1");
@@ -671,7 +682,7 @@ fn manual_renewal_preserves_metadata_without_installing_a_default_route() {
     assert!(!has_default_route("veth-c", None));
     // Only a fresh ACK can republish the lease this far ahead of T1.
     fs::remove_file(&metadata).unwrap();
-    kill_process(
+    process::kill_process(
         Pid::from_child(client.child.as_ref().unwrap()),
         Signal::USR1,
     )
@@ -952,8 +963,7 @@ fn unprivileged(uid: u32) -> Command {
 #[test]
 #[ignore = "launcher exec'd by socket_activated_dhcp4d_serves_without_privileges"]
 fn socket_activation_launcher() {
-    use dhcp4::netlink::IfaceName;
-    use dhcp4::netlink::linux::bind_iface_udp;
+    use dhcp4::netlink::{IfaceName, linux as netlink_linux};
 
     let Ok(ifaces) = std::env::var(ACTIVATION_IFACES_ENV) else {
         return;
@@ -961,14 +971,15 @@ fn socket_activation_launcher() {
     let sockets: Vec<_> = ifaces
         .split(',')
         .map(|name| {
-            let sock = bind_iface_udp(&IfaceName::parse(name).unwrap(), 67, None).unwrap();
+            let sock =
+                netlink_linux::bind_iface_udp(&IfaceName::parse(name).unwrap(), 67, None).unwrap();
             (name, sock.into())
         })
         .collect();
     let mut cmd = unprivileged(CLIENT_UID);
     cmd.arg(DHCPD_BIN)
         .args(std::env::var(ACTIVATION_ARGS_ENV).unwrap().split('\n'));
-    let err = common::exec_activated(cmd, &sockets);
+    let err = fixtures::exec_activated(cmd, &sockets);
     panic!("exec dhcp4d: {err}");
 }
 
@@ -1042,10 +1053,8 @@ fn socket_activated_dhcp4d_serves_without_privileges() {
 fn arp_sockets_are_adopted_only_for_their_lane() {
     use std::os::fd::OwnedFd;
 
-    use dhcp4::netlink::linux::{
-        UnboundPacketSocket, adopt_iface_arp, adopt_iface_udp, bind_iface_udp, bound_ifindex,
-    };
-    use dhcp4::netlink::{IfIndex, IfaceName};
+    use dhcp4::netlink::linux::UnboundPacketSocket;
+    use dhcp4::netlink::{IfIndex, IfaceName, linux as netlink_linux};
     use rustix::net::{SocketType, eth};
 
     if !enter_netns_or_reexec("arp_sockets_are_adopted_only_for_their_lane") {
@@ -1063,9 +1072,9 @@ fn arp_sockets_are_adopted_only_for_their_lane() {
     };
 
     // The lane's index comes from its adopted DHCP socket, not a new socket.
-    let dhcp = bind_iface_udp(&iface, 67, None).unwrap();
-    let dhcp = adopt_iface_udp(dhcp.into(), &iface, 67).unwrap();
-    let ifindex = bound_ifindex(&dhcp).unwrap().unwrap();
+    let dhcp = netlink_linux::bind_iface_udp(&iface, 67, None).unwrap();
+    let dhcp = netlink_linux::adopt_iface_udp(dhcp.into(), &iface, 67).unwrap();
+    let ifindex = netlink_linux::bound_ifindex(&dhcp).unwrap().unwrap();
     assert_eq!(ifindex, ifindex_of("veth-s1"));
 
     let packet = |kind, proto, on: Option<IfIndex>| -> OwnedFd {
@@ -1076,7 +1085,7 @@ fn arp_sockets_are_adopted_only_for_their_lane() {
         }
     };
 
-    let arp = adopt_iface_arp(
+    let arp = netlink_linux::adopt_iface_arp(
         packet(SocketType::RAW, eth::ARP, Some(ifindex)),
         &iface,
         ifindex,
@@ -1107,7 +1116,7 @@ fn arp_sockets_are_adopted_only_for_their_lane() {
             "bound to interface index",
         ),
     ] {
-        let Err(err) = adopt_iface_arp(fd, &iface, ifindex) else {
+        let Err(err) = netlink_linux::adopt_iface_arp(fd, &iface, ifindex) else {
             panic!("adopted an ARP socket that should be refused: {expected}");
         };
         assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
@@ -1116,7 +1125,7 @@ fn arp_sockets_are_adopted_only_for_their_lane() {
 
     let lo = IfaceName::parse("lo").unwrap();
     let lo_index = ifindex_of("lo");
-    let Err(err) = adopt_iface_arp(
+    let Err(err) = netlink_linux::adopt_iface_arp(
         packet(SocketType::RAW, eth::ARP, Some(lo_index)),
         &lo,
         lo_index,
@@ -1175,9 +1184,9 @@ fn assert_unprivileged(pid: u32) {
 fn setup_probe_bridge() {
     // A rootless user cannot create /run/netns on the host. Give iproute2
     // private runtime directories before it creates any named namespaces.
-    mount("tmpfs", "/run", "tmpfs", MountFlags::empty(), None).unwrap();
+    mount::mount("tmpfs", "/run", "tmpfs", MountFlags::empty(), None).unwrap();
     if fs::canonicalize("/var/run").unwrap() != Path::new("/run") {
-        mount("tmpfs", "/var/run", "tmpfs", MountFlags::empty(), None).unwrap();
+        mount::mount("tmpfs", "/var/run", "tmpfs", MountFlags::empty(), None).unwrap();
     }
     run_ip(&[
         "link",
@@ -1222,12 +1231,10 @@ fn arp_probe_launcher() {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::fs::PermissionsExt;
 
-    use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
-    use dhcp4::netlink::{IfIndex, IfaceName};
-    use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
-    use rustix::net::{
-        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, eth, socket, socketpair,
-    };
+    use dhcp4::netlink::linux::UnboundPacketSocket;
+    use dhcp4::netlink::{IfIndex, IfaceName, linux as netlink_linux};
+    use rustix::io::FdFlags;
+    use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, eth};
 
     let Ok(args) = std::env::var(ACTIVATION_ARGS_ENV) else {
         return;
@@ -1246,7 +1253,7 @@ fn arp_probe_launcher() {
             .bind_ifindex(ifindex, None)
             .unwrap(),
     );
-    let (helper_end, server_end) = socketpair(
+    let (helper_end, server_end) = net::socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC,
@@ -1255,7 +1262,7 @@ fn arp_probe_launcher() {
     .unwrap();
     assert_eq!((arp.as_raw_fd(), helper_end.as_raw_fd()), (3, 4));
     for fd in [&arp, &helper_end] {
-        fcntl_setfd(fd, FdFlags::empty()).unwrap();
+        rustix::io::fcntl_setfd(fd, FdFlags::empty()).unwrap();
     }
     // `sh` sets LISTEN_PID to its own PID, which exec keeps for dhcp4arp.
     // The helper takes dhcp4d's own settings.
@@ -1280,11 +1287,11 @@ fn arp_probe_launcher() {
     // dhcp4d's sockets, as descriptors 3, 4 and 5: the management listener
     // at `$DHCP4_CONTROL_PATH` is open to anyone, so the test can ask as
     // another user.
-    let dhcp = OwnedFd::from(bind_iface_udp(&iface, 67, None).unwrap());
-    let channel = fcntl_dupfd_cloexec(&server_end, 4).unwrap();
+    let dhcp = OwnedFd::from(netlink_linux::bind_iface_udp(&iface, 67, None).unwrap());
+    let channel = rustix::io::fcntl_dupfd_cloexec(&server_end, 4).unwrap();
     drop(server_end);
     let control_path = std::env::var(CONTROL_PATH_ENV).unwrap();
-    let control = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    let control = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
     rustix::net::bind(&control, &SocketAddrUnix::new(&control_path).unwrap()).unwrap();
     rustix::net::listen(&control, 8).unwrap();
     fs::set_permissions(&control_path, fs::Permissions::from_mode(0o666)).unwrap();
@@ -1295,13 +1302,13 @@ fn arp_probe_launcher() {
         ("arp-ipc", channel),
         ("control", control),
     ];
-    let err = common::exec_activated(cmd, &sockets);
+    let err = fixtures::exec_activated(cmd, &sockets);
     panic!("exec dhcp4d: {err}");
 }
 
 /// Run `dhcp4ctl` as `uid` against the listener at `control`: its exit code
 /// and the JSON it printed.
-fn dhcp4ctl(control: &Path, uid: u32, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+fn dhcp4ctl(control: &Path, uid: u32, args: &[&str]) -> (Option<i32>, Value) {
     use std::os::unix::process::CommandExt;
     let out = Command::new(CTL_BIN)
         .arg("--socket")
@@ -1429,7 +1436,7 @@ fn check_management(control: &Path) {
 /// no new address, since it can no longer learn whether one is in use.
 #[test]
 fn arp_probing_offers_around_an_address_in_use_and_outlives_its_helper() {
-    use std::os::unix::fs::{PermissionsExt, chown};
+    use std::os::unix::fs::PermissionsExt;
 
     if !enter_netns_or_reexec("arp_probing_offers_around_an_address_in_use_and_outlives_its_helper")
     {
@@ -1440,7 +1447,7 @@ fn arp_probing_offers_around_an_address_in_use_and_outlives_its_helper() {
     let control = tmp.0.join("control");
     let lease_dir = tmp.0.join("leases");
     fs::create_dir(&lease_dir).unwrap();
-    chown(&lease_dir, Some(65534), Some(65534)).unwrap();
+    std::os::unix::fs::chown(&lease_dir, Some(65534), Some(65534)).unwrap();
     fs::set_permissions(&lease_dir, fs::Permissions::from_mode(0o700)).unwrap();
 
     setup_probe_bridge();
@@ -1506,7 +1513,7 @@ fn arp_probing_offers_around_an_address_in_use_and_outlives_its_helper() {
 
     check_management(&control);
 
-    kill_process(
+    process::kill_process(
         Pid::from_raw(helper.try_into().unwrap()).unwrap(),
         Signal::KILL,
     )
@@ -1545,9 +1552,9 @@ fn supervised_arp_launcher() {
     use std::os::fd::OwnedFd;
     use std::os::unix::fs::PermissionsExt;
 
-    use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
-    use dhcp4::netlink::{IfIndex, IfaceName};
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, eth, socket};
+    use dhcp4::netlink::linux::UnboundPacketSocket;
+    use dhcp4::netlink::{IfIndex, IfaceName, linux as netlink_linux};
+    use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType, eth};
 
     let Some(dir) = std::env::var_os("DHCP4_ARP_PROFILE").map(PathBuf::from) else {
         return;
@@ -1568,12 +1575,12 @@ fn supervised_arp_launcher() {
         cmd.arg(ARP_HELPER_BIN).arg("--config").arg(config);
         panic!(
             "exec dhcp4arp: {}",
-            common::exec_activated(cmd, &[("arp.br-s", arp)])
+            fixtures::exec_activated(cmd, &[("arp.br-s", arp)])
         );
     }
     let listen = |name: &str| {
         let path = dir.join(name);
-        let fd = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+        let fd = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
         rustix::net::bind(&fd, &SocketAddrUnix::new(&path).unwrap()).unwrap();
         rustix::net::listen(&fd, 4).unwrap();
         // Allow a test connection from the wrong UID. The daemon must reject it.
@@ -1584,20 +1591,20 @@ fn supervised_arp_launcher() {
     let sockets = [
         (
             "dhcp.br-s",
-            OwnedFd::from(bind_iface_udp(&iface, 67, None).unwrap()),
+            OwnedFd::from(netlink_linux::bind_iface_udp(&iface, 67, None).unwrap()),
         ),
         ("arp-ipc", listen("arp")),
         ("control", listen("control")),
     ];
     let mut cmd = unprivileged(CLIENT_UID);
     cmd.arg(DHCPD_BIN).arg("--config").arg(config);
-    panic!("exec dhcp4d: {}", common::exec_activated(cmd, &sockets));
+    panic!("exec dhcp4d: {}", fixtures::exec_activated(cmd, &sockets));
 }
 
 fn check_arp_helper_guards(path: &Path, start: &impl Fn(&'static str) -> DaemonGuard) {
     use std::os::unix::fs::PermissionsExt;
 
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
+    use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
     let mut unfiltered = start("unfiltered");
     assert!(!unfiltered.wait_exit().success());
@@ -1605,7 +1612,7 @@ fn check_arp_helper_guards(path: &Path, start: &impl Fn(&'static str) -> DaemonG
 
     // A listener created by the launcher cannot vouch for the process
     // sending requests. The helper must check the first message itself.
-    let fd = socket_with(
+    let fd = net::socket_with(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC,
@@ -1705,7 +1712,7 @@ fn check_inventory(control: &Path) {
 fn supervised_arp_helper_can_restart_without_the_server() {
     use std::os::unix::fs::PermissionsExt;
 
-    use dhcp4::seqpacket::{Received, connect_path};
+    use dhcp4::seqpacket::{self, Received};
 
     if !enter_netns_or_reexec("supervised_arp_helper_can_restart_without_the_server") {
         return;
@@ -1770,7 +1777,7 @@ fn supervised_arp_helper_can_restart_without_the_server() {
 
     let mut server = start("dhcp4d");
     poll_until("supervised server", || control.exists().then_some(()));
-    let stranger = connect_path(&path, POLL_TIMEOUT).unwrap();
+    let stranger = seqpacket::connect_path(&path, POLL_TIMEOUT).unwrap();
     assert_eq!(stranger.recv(&mut [0; 64]).unwrap(), Some(Received::Closed));
     wait("helper lost");
 
@@ -1818,12 +1825,12 @@ fn supervised_arp_helper_can_restart_without_the_server() {
 fn net_helper_launcher() {
     use std::os::unix::fs::PermissionsExt;
 
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, socket};
+    use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
 
     let Ok(path) = std::env::var(NET_SOCKET_ENV) else {
         return;
     };
-    let listener = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    let listener = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
     rustix::net::bind(&listener, &SocketAddrUnix::new(path.as_str()).unwrap()).unwrap();
     rustix::net::listen(&listener, 8).unwrap();
     // Anyone may connect: dhcp4net itself must refuse every user but dhcp4c's.
@@ -1840,7 +1847,7 @@ fn net_helper_launcher() {
         NET_HELPER_BIN,
     ])
     .args(std::env::var(ACTIVATION_ARGS_ENV).unwrap().split('\n'));
-    let err = common::exec_activated(cmd, &[("netcfg", listener)]);
+    let err = fixtures::exec_activated(cmd, &[("netcfg", listener)]);
     panic!("exec dhcp4net: {err}");
 }
 
@@ -1853,7 +1860,7 @@ fn net_helper_probe() {
     use dhcp4::lease::{Mtu, PrefixLen, UnicastIpv4};
     use dhcp4::netcfg::{Hello, Outcome, Request};
     use dhcp4::netlink::Ipv4Assignment;
-    use dhcp4::seqpacket::{Channel, Received, connect_path_crediting};
+    use dhcp4::seqpacket::{self, Channel, Received};
     use dhcp4::wire::UnicastMac;
 
     fn ask(channel: &Channel, request: Request) -> Outcome {
@@ -1871,7 +1878,7 @@ fn net_helper_probe() {
     // The greeting comes from dhcp4net's own user, as the kernel vouches,
     // though the launcher that called listen() is root.
     let connect = || {
-        let channel = connect_path_crediting(Path::new(&path), POLL_TIMEOUT).unwrap();
+        let channel = seqpacket::connect_path_crediting(Path::new(&path), POLL_TIMEOUT).unwrap();
         let mut buf = [0; 64];
         let Some((Received::Message(len), sender)) = channel.recv_with_sender(&mut buf).unwrap()
         else {
@@ -1894,7 +1901,7 @@ fn net_helper_probe() {
         prefix: PrefixLen::new(24).unwrap(),
         gateway: None,
         mtu: Mtu::new(1280),
-        expires_at: dhcp4::lease::LeaseDeadline::from_boot_time(Duration::from_secs(3600)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(3600)).unwrap(),
     });
     assert_eq!(ask(&channel, denied), Outcome::Refused);
     for bad in [576, 1279, 1501, 9000] {
@@ -1909,8 +1916,7 @@ fn net_helper_probe() {
             prefix: PrefixLen::new(24).unwrap(),
             gateway: Some(gateway.parse().unwrap()),
             mtu: None,
-            expires_at: dhcp4::lease::LeaseDeadline::from_boot_time(Duration::from_secs(3600))
-                .unwrap(),
+            expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(3600)).unwrap(),
         });
         assert_eq!(ask(&channel, req), Outcome::Refused);
     }
@@ -1922,8 +1928,7 @@ fn net_helper_probe() {
             prefix: PrefixLen::new(24).unwrap(),
             gateway: Some("198.51.100.1".parse().unwrap()),
             mtu: None,
-            expires_at: dhcp4::lease::LeaseDeadline::from_boot_time(Duration::from_nanos(ns))
-                .unwrap(),
+            expires_at: LeaseDeadline::from_boot_time(Duration::from_nanos(ns)).unwrap(),
         });
         assert!(matches!(ask(&channel, request), Outcome::Unchanged(e) if e.get() == libc::EINVAL));
     }
@@ -1981,9 +1986,9 @@ fn start_net_helper(socket: &Path, settings: &[&str], log: PathBuf) -> DaemonGua
 fn check_net_helper_refusals(socket: &Path, settings: &[&str]) {
     use std::os::unix::process::CommandExt;
 
-    use dhcp4::seqpacket::{Received, connect_path};
+    use dhcp4::seqpacket::{self, Received};
 
-    let stranger = connect_path(socket, POLL_TIMEOUT).unwrap();
+    let stranger = seqpacket::connect_path(socket, POLL_TIMEOUT).unwrap();
     let mut buf = [0; 64];
     assert!(matches!(
         stranger.recv(&mut buf),
@@ -2030,7 +2035,7 @@ fn check_net_helper_refusals(socket: &Path, settings: &[&str]) {
 
 #[test]
 fn net_helper_makes_the_changes_for_a_client_without_cap_net_admin() {
-    use std::os::unix::fs::{PermissionsExt, chown};
+    use std::os::unix::fs::PermissionsExt;
 
     if !enter_netns_or_reexec("net_helper_makes_the_changes_for_a_client_without_cap_net_admin") {
         return;
@@ -2043,7 +2048,7 @@ fn net_helper_makes_the_changes_for_a_client_without_cap_net_admin() {
     fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o755)).unwrap();
     let client_dir = tmp.0.join("client");
     fs::create_dir(&client_dir).unwrap();
-    chown(&client_dir, Some(CLIENT_UID), Some(CLIENT_UID)).unwrap();
+    std::os::unix::fs::chown(&client_dir, Some(CLIENT_UID), Some(CLIENT_UID)).unwrap();
     let socket = tmp.0.join("netcfg.sock");
     let state_file = client_dir.join("wan.state");
 
@@ -2229,8 +2234,8 @@ fn check_net_helper_fails_closed(socket: &Path, settings: &[&str], dir: &Path) {
 fn client_socket_launcher() {
     use std::os::fd::OwnedFd;
 
-    use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
-    use dhcp4::netlink::{IfIndex, IfaceName};
+    use dhcp4::netlink::linux::UnboundPacketSocket;
+    use dhcp4::netlink::{IfIndex, IfaceName, linux as netlink_linux};
     use dhcp4::raw::{ARP_FILTER, DHCP_CLIENT_FILTER};
     use rustix::net::{SocketType, eth};
 
@@ -2243,7 +2248,7 @@ fn client_socket_launcher() {
         .trim()
         .parse()
         .unwrap();
-    let udp = OwnedFd::from(bind_iface_udp(&iface, 68, None).unwrap());
+    let udp = OwnedFd::from(netlink_linux::bind_iface_udp(&iface, 68, None).unwrap());
     let packet = UnboundPacketSocket::open(SocketType::RAW, eth::IP).unwrap();
     if std::env::var_os(UNFILTERED_ENV).is_none() {
         packet.attach_locked_filter(&DHCP_CLIENT_FILTER).unwrap();
@@ -2269,7 +2274,7 @@ fn client_socket_launcher() {
         ("packet.veth-c", packet),
         ("arp.veth-c", arp),
     ];
-    let err = common::exec_activated(cmd, &sockets);
+    let err = fixtures::exec_activated(cmd, &sockets);
     panic!("exec dhcp4c: {err}");
 }
 
@@ -2296,7 +2301,7 @@ fn start_provisioned_client(args: &[&str], unfiltered: bool, log: PathBuf) -> Da
 /// and it refuses a packet socket whose receive filter is not its own.
 #[test]
 fn dhcp4c_needs_no_capability_with_provided_sockets() {
-    use std::os::unix::fs::{PermissionsExt, chown};
+    use std::os::unix::fs::PermissionsExt;
 
     if !enter_netns_or_reexec("dhcp4c_needs_no_capability_with_provided_sockets") {
         return;
@@ -2309,7 +2314,7 @@ fn dhcp4c_needs_no_capability_with_provided_sockets() {
     fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o755)).unwrap();
     let client_dir = tmp.0.join("client");
     fs::create_dir(&client_dir).unwrap();
-    chown(&client_dir, Some(CLIENT_UID), Some(CLIENT_UID)).unwrap();
+    std::os::unix::fs::chown(&client_dir, Some(CLIENT_UID), Some(CLIENT_UID)).unwrap();
     let socket = tmp.0.join("netcfg.sock");
     let state_file = client_dir.join("wan.state");
 
@@ -2391,11 +2396,7 @@ fn dhcp4c_needs_no_capability_with_provided_sockets() {
     wait_deconfigured(&state_file);
 }
 
-fn check_bound_conflict(
-    on_wan: &dhcp4::netlink::linux::BoundPacketSocket,
-    state_file: &Path,
-    bound: &str,
-) {
+fn check_bound_conflict(on_wan: &BoundPacketSocket, state_file: &Path, bound: &str) {
     // Follow the new exchange on the wire. A probe from a late arrival
     // must not evict the client. A competing claim must.
     let ip = bound.split('/').next().unwrap().parse().unwrap();
@@ -2459,351 +2460,11 @@ fn socket_adversary() {
 }
 
 #[allow(unsafe_code)]
-mod adversary {
-    use std::io;
-
-    use dhcp4::lockdown::ProvidedSockets;
-
-    const UDP: i32 = 3;
-    const PACKET: i32 = 4;
-    const ARP: i32 = 5;
-    const EPERM: Result<(), i32> = Err(libc::EPERM);
-    const OK: Result<(), i32> = Ok(());
-    /// IEEE 802 local experimental ethertype, which nothing else here sends.
-    const ETHERTYPE: u16 = 0x88b5;
-    const SLL_LEN: u32 = 20;
-
-    fn outcome(rc: libc::c_long) -> Result<(), i32> {
-        if rc < 0 {
-            Err(io::Error::last_os_error().raw_os_error().unwrap_or(0))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn ifindex(name: &str) -> i32 {
-        std::fs::read_to_string(format!("/sys/class/net/{name}/ifindex"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap()
-    }
-
-    fn sll(ifindex: i32, protocol: u16) -> libc::sockaddr_ll {
-        libc::sockaddr_ll {
-            sll_family: u16::try_from(libc::AF_PACKET).unwrap(),
-            sll_protocol: protocol.to_be(),
-            sll_ifindex: ifindex,
-            sll_hatype: 0,
-            sll_pkttype: 0,
-            sll_halen: 6,
-            sll_addr: [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0],
-        }
-    }
-
-    /// An Ethernet broadcast frame of [`ETHERTYPE`] carrying `marker`.
-    fn frame(marker: &str) -> Vec<u8> {
-        let mut frame = vec![0xff; 6];
-        frame.extend([0x02, 0, 0, 0, 0, 1]);
-        frame.extend(ETHERTYPE.to_be_bytes());
-        frame.extend(marker.as_bytes());
-        frame
-    }
-
-    fn bind_ll(fd: libc::c_long, ifindex: i32, protocol: u16) -> Result<(), i32> {
-        let addr = sll(ifindex, protocol);
-        // SAFETY: `addr` is a readable `sockaddr_ll` of `SLL_LEN` bytes.
-        outcome(unsafe { libc::syscall(libc::SYS_bind, fd, &raw const addr, SLL_LEN) })
-    }
-
-    fn sendto_ll(fd: i32, payload: &[u8], to: Option<(i32, u16)>) -> Result<(), i32> {
-        let addr = to.map(|(ifindex, protocol)| sll(ifindex, protocol));
-        let (ptr, len) = addr.as_ref().map_or((std::ptr::null(), 0), |a| {
-            (std::ptr::from_ref(a).cast::<libc::sockaddr>(), SLL_LEN)
-        });
-        // SAFETY: `payload` is readable for its length; `ptr` is null with a
-        // length of 0, or points to `addr`, readable for `len` bytes.
-        let rc = unsafe { libc::sendto(fd, payload.as_ptr().cast(), payload.len(), 0, ptr, len) };
-        outcome(rc.try_into().unwrap())
-    }
-
-    fn broadcast_67() -> libc::sockaddr_in {
-        libc::sockaddr_in {
-            sin_family: u16::try_from(libc::AF_INET).unwrap(),
-            sin_port: 67u16.to_be(),
-            sin_addr: libc::in_addr { s_addr: u32::MAX },
-            sin_zero: [0; 8],
-        }
-    }
-
-    fn udp_sendto(marker: &str) -> Result<(), i32> {
-        let dst = broadcast_67();
-        let len = u32::try_from(size_of::<libc::sockaddr_in>()).unwrap();
-        // SAFETY: the marker is readable for its length, `dst` for `len` bytes.
-        let rc = unsafe {
-            libc::sendto(
-                UDP,
-                marker.as_ptr().cast(),
-                marker.len(),
-                0,
-                (&raw const dst).cast(),
-                len,
-            )
-        };
-        outcome(rc.try_into().unwrap())
-    }
-
-    /// `sendmsg` on the UDP socket with `IP_PKTINFO` naming `ifindex`, which
-    /// without the lock leaves through that interface despite
-    /// `SO_BINDTODEVICE`.
-    fn udp_sendmsg_via(ifindex: i32, marker: &str) -> Result<(), i32> {
-        let mut dst = broadcast_67();
-        let mut iov = libc::iovec {
-            iov_base: marker.as_ptr().cast_mut().cast(),
-            iov_len: marker.len(),
-        };
-        let mut control = [0u64; 8];
-        // SAFETY: an all-zero `msghdr` is valid.
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        msg.msg_name = (&raw mut dst).cast();
-        msg.msg_namelen = u32::try_from(size_of::<libc::sockaddr_in>()).unwrap();
-        msg.msg_iov = &raw mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        let info_len = u32::try_from(size_of::<libc::in_pktinfo>()).unwrap();
-        // SAFETY: `control` has room for one `in_pktinfo` message, which is
-        // written within it; `msg` points only to live locals.
-        unsafe {
-            // Both lengths are u32 on musl and usize on glibc. Linux
-            // supports no narrower pointer size than 32 bits.
-            msg.msg_controllen = libc::CMSG_SPACE(info_len) as _;
-            let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
-            (*cmsg).cmsg_level = libc::IPPROTO_IP;
-            (*cmsg).cmsg_type = libc::IP_PKTINFO;
-            (*cmsg).cmsg_len = libc::CMSG_LEN(info_len) as _;
-            let info = libc::in_pktinfo {
-                ipi_ifindex: ifindex,
-                ipi_spec_dst: libc::in_addr { s_addr: 0 },
-                ipi_addr: libc::in_addr { s_addr: 0 },
-            };
-            std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast(), info);
-            outcome(libc::sendmsg(UDP, &raw const msg, 0).try_into().unwrap())
-        }
-    }
-
-    fn setsockopt_int(fd: i32, level: i32, name: i32) -> Result<(), i32> {
-        let one: libc::c_int = 1;
-        // SAFETY: `one` is a readable `int`.
-        let rc = unsafe { libc::setsockopt(fd, level, name, (&raw const one).cast(), 4) };
-        outcome(rc.into())
-    }
-
-    /// The raw system call `nr` with `args`, for calls whose arguments are
-    /// only numbers or null pointers.
-    fn call(nr: libc::c_long, args: [libc::c_long; 4]) -> Result<(), i32> {
-        // SAFETY: every caller passes integers, or null where the call takes
-        // a pointer, which the kernel checks.
-        outcome(unsafe { libc::syscall(nr, args[0], args[1], args[2], args[3]) })
-    }
-
-    type Expect<'a> = dyn FnMut(&str, Result<(), i32>, Result<(), i32>) + 'a;
-
-    fn try_rebinding(expect: &mut Expect<'_>, wan: i32, lan: i32) {
-        let packet = libc::c_long::from(PACKET);
-        let ip = u16::try_from(libc::ETH_P_IP).unwrap();
-        let all = u16::try_from(libc::ETH_P_ALL).unwrap();
-        // SOCK-02: no rebinding, however the descriptor is written.
-        expect("bind packet to LAN", bind_ll(packet, lan, ip), EPERM);
-        expect(
-            "bind packet to all protocols",
-            bind_ll(packet, wan, all),
-            EPERM,
-        );
-        expect(
-            "bind packet as fd | 1 << 32",
-            bind_ll(packet | 1 << 32, lan, ip),
-            EPERM,
-        );
-        expect("bind arp to LAN", bind_ll(ARP.into(), lan, 0x0806), EPERM);
-        // SOCK-03/04: no reconfiguring.
-        expect(
-            "detach the packet filter",
-            setsockopt_int(PACKET, libc::SOL_SOCKET, libc::SO_DETACH_FILTER),
-            EPERM,
-        );
-        expect(
-            "PACKET_QDISC_BYPASS",
-            setsockopt_int(PACKET, libc::SOL_PACKET, libc::PACKET_QDISC_BYPASS),
-            EPERM,
-        );
-        expect(
-            "IP_UNICAST_IF",
-            setsockopt_int(UDP, libc::IPPROTO_IP, libc::IP_UNICAST_IF),
-            EPERM,
-        );
-        // musl declares ioctl requests as int, glibc as unsigned long.
-        #[cfg(target_env = "musl")]
-        let fionbio = libc::c_long::from(libc::FIONBIO);
-        #[cfg(not(target_env = "musl"))]
-        let fionbio = libc::c_long::try_from(libc::FIONBIO).unwrap();
-        expect(
-            "ioctl FIONBIO on packet",
-            call(libc::SYS_ioctl, [packet, fionbio, 0, 0]),
-            EPERM,
-        );
-    }
-
-    fn try_other_interfaces(expect: &mut Expect<'_>, wan: i32, lan: i32) {
-        // SOCK-05: no destination, so no other interface.
-        expect(
-            "packet sendto LAN",
-            sendto_ll(PACKET, &frame("LOCKED-PACKET-LAN"), Some((lan, ETHERTYPE))),
-            EPERM,
-        );
-        expect(
-            "packet sendto WAN",
-            sendto_ll(PACKET, &frame("LOCKED-PACKET-WAN"), Some((wan, ETHERTYPE))),
-            EPERM,
-        );
-        expect(
-            "arp sendto LAN",
-            sendto_ll(ARP, &frame("LOCKED-ARP-LAN"), Some((lan, 0))),
-            EPERM,
-        );
-        expect(
-            "udp sendmsg with IP_PKTINFO naming LAN",
-            udp_sendmsg_via(lan, "LOCKED-UDP-LAN"),
-            EPERM,
-        );
-    }
-
-    fn try_new_descriptors(expect: &mut Expect<'_>) {
-        let packet = libc::c_long::from(PACKET);
-        // SOCK-01/07: no new sockets, no copies of these.
-        let socket = |domain: i32, kind: i32, protocol: i32| {
-            call(
-                libc::SYS_socket,
-                [domain.into(), kind.into(), protocol.into(), 0],
-            )
-        };
-        expect(
-            "socket inet udp",
-            socket(libc::AF_INET, libc::SOCK_DGRAM, 0),
-            EPERM,
-        );
-        expect(
-            "socket unix",
-            socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0),
-            EPERM,
-        );
-        expect(
-            "socket packet",
-            socket(libc::AF_PACKET, libc::SOCK_RAW, 0),
-            EPERM,
-        );
-        expect(
-            "socketpair",
-            call(
-                libc::SYS_socketpair,
-                [libc::AF_UNIX.into(), libc::SOCK_DGRAM.into(), 0, 0],
-            ),
-            EPERM,
-        );
-        expect("dup packet", call(libc::SYS_dup, [packet, 0, 0, 0]), EPERM);
-        expect(
-            "dup3 packet",
-            call(libc::SYS_dup3, [packet, 20, 0, 0]),
-            EPERM,
-        );
-        expect(
-            "fcntl F_DUPFD_CLOEXEC packet",
-            call(
-                libc::SYS_fcntl,
-                [packet, libc::F_DUPFD_CLOEXEC.into(), 20, 0],
-            ),
-            EPERM,
-        );
-        expect(
-            "connect udp",
-            call(libc::SYS_connect, [UDP.into(), 0, 0, 0]),
-            EPERM,
-        );
-        expect(
-            "pidfd_getfd",
-            call(libc::SYS_pidfd_getfd, [-1, 0, 0, 0]),
-            EPERM,
-        );
-        expect(
-            "io_uring_setup",
-            call(libc::SYS_io_uring_setup, [0, 0, 0, 0]),
-            EPERM,
-        );
-        expect("execve", call(libc::SYS_execve, [0, 0, 0, 0]), EPERM);
-    }
-
-    fn try_what_dhcp4c_needs(expect: &mut Expect<'_>) {
-        let socket = |domain: i32, kind: i32, protocol: i32| {
-            call(
-                libc::SYS_socket,
-                [domain.into(), kind.into(), protocol.into(), 0],
-            )
-        };
-        // What dhcp4c still needs.
-        expect(
-            "packet send without a destination",
-            sendto_ll(PACKET, &frame("WAN-PACKET"), None),
-            OK,
-        );
-        expect(
-            "arp send without a destination",
-            sendto_ll(ARP, &frame("WAN-ARP"), None),
-            OK,
-        );
-        expect("udp sendto broadcast", udp_sendto("WAN-UDP"), OK);
-        expect(
-            "socket netlink route",
-            socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE),
-            OK,
-        );
-    }
-
-    pub fn run() {
-        assert_eq!(
-            std::env::var("LISTEN_FDNAMES").unwrap(),
-            "dhcp.veth-c:packet.veth-c:arp.veth-c"
-        );
-        let (wan, lan) = (ifindex("veth-c"), ifindex("veth-l"));
-        // The control: unlocked, the DHCP packet socket reaches the LAN.
-        assert_eq!(
-            sendto_ll(PACKET, &frame("CONTROL-PACKET-LAN"), Some((lan, ETHERTYPE))),
-            OK
-        );
-
-        ProvidedSockets {
-            udp: UDP,
-            packet: PACKET,
-            arp: Some(ARP),
-        }
-        .lock()
-        .unwrap();
-
-        let mut wrong = Vec::new();
-        let mut expect = |what: &str, got: Result<(), i32>, want: Result<(), i32>| {
-            println!("{what}: {got:?}");
-            if got != want {
-                wrong.push(format!("{what}: {got:?}, expected {want:?}"));
-            }
-        };
-        try_rebinding(&mut expect, wan, lan);
-        try_other_interfaces(&mut expect, wan, lan);
-        try_new_descriptors(&mut expect);
-        try_what_dhcp4c_needs(&mut expect);
-        assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-}
+#[path = "linux_veth/adversary.rs"]
+mod adversary;
 
 /// Every frame `observer` has received, after a moment for the last to land.
-fn captured(observer: &dhcp4::netlink::linux::BoundPacketSocket) -> Vec<Vec<u8>> {
+fn captured(observer: &BoundPacketSocket) -> Vec<Vec<u8>> {
     std::thread::sleep(Duration::from_millis(200));
     let mut frames = Vec::new();
     let mut buf = [0u8; 2048];
@@ -2932,7 +2593,7 @@ fn install_accounts(dir: &Path) {
     }
     fs::write(&passwd, text).unwrap();
     rustix::mount::mount_bind(&passwd, "/etc/passwd").unwrap();
-    mount("tmpfs", "/run", "tmpfs", MountFlags::empty(), None).unwrap();
+    mount::mount("tmpfs", "/run", "tmpfs", MountFlags::empty(), None).unwrap();
 }
 
 /// Wait for a daemon to accept connections at `path`, where an earlier one may
@@ -2946,7 +2607,7 @@ fn wait_listening(path: &Path) {
 /// Settings for `dhcp4d` with `dhcp4arp`, and for `dhcp4c` with `dhcp4net`:
 /// the paths of both files.
 fn write_standalone_settings(dir: &Path) -> (String, String) {
-    let write = |name: &str, settings: serde_json::Value| {
+    let write = |name: &str, settings: Value| {
         let path = dir.join(name);
         fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
         path.to_str().unwrap().to_owned()
@@ -3177,7 +2838,7 @@ fn as_account(uid: u32, caps: &str, bin: &str) -> Vec<String> {
 /// capabilities above, and directories that keep everyone else out.
 #[test]
 fn four_daemons_run_without_root_on_the_least_privileges() {
-    use std::os::unix::fs::{PermissionsExt, chown};
+    use std::os::unix::fs::PermissionsExt;
 
     if !enter_netns_or_reexec("four_daemons_run_without_root_on_the_least_privileges") {
         return;
@@ -3188,7 +2849,7 @@ fn four_daemons_run_without_root_on_the_least_privileges() {
     let (server_config, client_config) = write_standalone_settings(&tmp.0);
     let make_dir = |path: &str, uid: u32, gid: u32, mode: u32| {
         fs::create_dir(path).unwrap();
-        chown(path, Some(uid), Some(gid)).unwrap();
+        std::os::unix::fs::chown(path, Some(uid), Some(gid)).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     };
     make_dir("/run/dhcp4d", SERVER_ACCOUNT, SERVER_ACCOUNT, 0o750);

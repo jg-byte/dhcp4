@@ -7,7 +7,7 @@ use super::{
     AcquireState, ClientConfig, ClientRequest, LeasePhase, LeaseState, Offer, ServerReply, State,
     TransactionId,
 };
-use crate::lease::{Lease, UnicastIpv4, lease_conflicts_with_cidrs, validate_lease};
+use crate::lease::{self, Lease, UnicastIpv4};
 use crate::wire::{MessageType, OP_BOOTREPLY, Packet};
 
 struct Waiting {
@@ -92,7 +92,7 @@ impl State {
             if pkt.mtu.is_none() {
                 lease.mtu = old.lease.mtu;
             }
-            if lease_conflicts_with_cidrs(lease, cfg.deny_cidrs) {
+            if lease::lease_conflicts_with_cidrs(lease, cfg.deny_cidrs) {
                 return Response::Ignore;
             }
         }
@@ -167,18 +167,18 @@ impl ServerReply {
         }
         match pkt.msg_type {
             MessageType::Offer => {
-                let offered = validate_lease(pkt, expected_xid, cfg.mac, None)
+                let offered = lease::validate_lease(pkt, expected_xid, cfg.mac, None)
                     .ok()
-                    .filter(|l| !lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
+                    .filter(|l| !lease::lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
                 Some(Self::Offer(Offer {
                     ip: offered.ip,
                     server_id: offered.server_id,
                 }))
             }
             MessageType::Ack => {
-                let lease = validate_lease(pkt, expected_xid, cfg.mac, None)
+                let lease = lease::validate_lease(pkt, expected_xid, cfg.mac, None)
                     .ok()
-                    .filter(|l| !lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
+                    .filter(|l| !lease::lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
                 Some(Self::Ack(lease))
             }
             MessageType::Nak => {

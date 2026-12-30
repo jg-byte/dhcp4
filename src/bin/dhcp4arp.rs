@@ -2,7 +2,9 @@
 
 //! ARP conflict-probing helper for `dhcp4d`.
 
-fn main() -> std::process::ExitCode {
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     let result = dhcp4::arp::helper::run();
     #[cfg(not(target_os = "linux"))]

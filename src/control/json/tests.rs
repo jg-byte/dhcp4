@@ -5,11 +5,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::to_json;
 use crate::control::{Lease, Page, Refusal, Response};
 use crate::netlink::IfaceName;
 use crate::server::AddressState;
-use crate::wire::ClientId;
+use crate::wire::{ClientId, Hostname};
 
 fn lease(state: AddressState) -> Lease {
     Lease {
@@ -35,7 +34,7 @@ fn leases_carry_their_leasequery_status_and_identities_when_shown() {
         })
     };
     assert_eq!(
-        to_json(&page(vec![lease(AddressState::Bound)], false)),
+        super::to_json(&page(vec![lease(AddressState::Bound)], false)),
         json!({
             "items": [{
                 "iface": "br-lan",
@@ -51,7 +50,7 @@ fn leases_carry_their_leasequery_status_and_identities_when_shown() {
             "identitiesWithheld": false,
         })
     );
-    let withheld = to_json(&page(vec![lease(AddressState::Offered).withheld()], true));
+    let withheld = super::to_json(&page(vec![lease(AddressState::Offered).withheld()], true));
     let item = &withheld["items"][0];
     assert_eq!(
         (
@@ -73,11 +72,11 @@ fn leases_carry_their_leasequery_status_and_identities_when_shown() {
 #[test]
 fn an_unmanaged_address_is_unknown_to_leasequery() {
     assert_eq!(
-        to_json(&Response::Refused(Refusal::Unmanaged))["leasequery"],
+        super::to_json(&Response::Refused(Refusal::Unmanaged))["leasequery"],
         json!("unknown")
     );
     assert_eq!(
-        to_json(&Response::Refused(Refusal::Forbidden))["leasequery"],
+        super::to_json(&Response::Refused(Refusal::Forbidden))["leasequery"],
         json!(null)
     );
 }
@@ -85,7 +84,7 @@ fn an_unmanaged_address_is_unknown_to_leasequery() {
 #[test]
 fn inventory_exposes_only_bound_address_fields() {
     let row = Lease {
-        hostname: crate::wire::Hostname::parse("printer"),
+        hostname: Hostname::parse("printer"),
         ..lease(AddressState::Bound)
     };
     let data = super::inventory(

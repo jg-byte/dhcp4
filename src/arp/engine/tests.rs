@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use super::{
     Allowed, ETH_ARP_FRAME_LEN, Engine, Limits, Link, Outcome, PROBE_INTERVAL, PROBE_NUM, Probe,
-    Request, Response, Token, build_arp_probe_frame,
+    Request, Response, Token,
 };
-use crate::arp::build_arp_announce_frame;
+use crate::arp;
 use crate::netlink::IfaceName;
 use crate::server::MonoTime;
 
@@ -95,7 +95,7 @@ fn a_probe_sends_its_probes_on_schedule_then_ends_clear() {
     let mut engine = engine(Limits::default());
     assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
     assert_eq!(engine.wait(at(0)), Some(Duration::ZERO));
-    let frame = build_arp_probe_frame(OWN, ADDRESS);
+    let frame = arp::build_arp_probe_frame(OWN, ADDRESS);
     for n in 0..u64::from(PROBE_NUM) {
         let sent_at = n * 400;
         assert_eq!(
@@ -131,7 +131,7 @@ fn queued_frames_delay_only_the_busy_links_clear_result() {
     );
     assert_eq!(done, [response(2, Outcome::NoConflict)]);
     assert_eq!(engine.wait(now), Some(Duration::ZERO));
-    let claim = build_arp_announce_frame(OTHER, ADDRESS);
+    let claim = arp::build_arp_announce_frame(OTHER, ADDRESS);
     assert_eq!(
         receive(&mut engine, 0, &claim),
         [response(1, Outcome::Conflict)]
@@ -143,8 +143,8 @@ fn queued_frames_delay_only_the_busy_links_clear_result() {
 fn another_hosts_arp_for_the_address_is_a_conflict() {
     // Announcing (or answering for) the address, or probing it at the same time.
     for frame in [
-        build_arp_announce_frame(OTHER, ADDRESS),
-        build_arp_probe_frame(OTHER, ADDRESS),
+        arp::build_arp_announce_frame(OTHER, ADDRESS),
+        arp::build_arp_probe_frame(OTHER, ADDRESS),
     ] {
         let mut engine = engine(Limits::default());
         engine.request(probe(1, "lan", ADDRESS), at(0));
@@ -162,16 +162,16 @@ fn another_hosts_arp_for_the_address_is_a_conflict() {
 fn the_helpers_own_and_the_clients_arp_and_other_frames_are_not_conflicts() {
     let mut engine = engine(Limits::default());
     engine.request(probe(1, "lan", ADDRESS), at(0));
-    let mut not_arp = build_arp_announce_frame(OTHER, ADDRESS);
+    let mut not_arp = arp::build_arp_announce_frame(OTHER, ADDRESS);
     not_arp[12..14].copy_from_slice(&[0x08, 0x00]);
-    let other_address = build_arp_announce_frame(OTHER, Ipv4Addr::new(192, 0, 2, 11));
+    let other_address = arp::build_arp_announce_frame(OTHER, Ipv4Addr::new(192, 0, 2, 11));
     for frame in [
-        &build_arp_probe_frame(OWN, ADDRESS)[..],
-        &build_arp_announce_frame(CLIENT, ADDRESS),
-        &build_arp_probe_frame(CLIENT, ADDRESS),
+        &arp::build_arp_probe_frame(OWN, ADDRESS)[..],
+        &arp::build_arp_announce_frame(CLIENT, ADDRESS),
+        &arp::build_arp_probe_frame(CLIENT, ADDRESS),
         &not_arp,
         &other_address,
-        &build_arp_announce_frame(OTHER, ADDRESS)[..20],
+        &arp::build_arp_announce_frame(OTHER, ADDRESS)[..20],
         &[],
     ] {
         assert_eq!(receive(&mut engine, 0, frame), []);

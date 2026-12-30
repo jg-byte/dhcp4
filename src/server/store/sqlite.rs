@@ -14,7 +14,7 @@ use rusqlite::{Connection, OpenFlags, Row, TransactionBehavior, params};
 use super::{
     BootClock, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState, LeaseStore,
 };
-use crate::server::clock::whole_secs_rounded_up;
+use crate::server::clock;
 use crate::wire::ClientId;
 
 pub(super) const DATABASE: &str = "leases.sqlite3";
@@ -210,7 +210,7 @@ impl<C: BootClock> LeaseStore for SqliteLeaseStore<C> {
         if changes.peek().is_none() {
             return Ok(());
         }
-        let saved_at = whole_secs_rounded_up(self.clock.now()?);
+        let saved_at = clock::whole_secs_rounded_up(self.clock.now()?);
         Ok(self.write_rows(iface, saved_at, changes)?)
     }
 }
@@ -239,7 +239,11 @@ impl<C> SqliteLeaseStore<C> {
             tx.execute(
                 "UPDATE leases SET boot_id = ?2, saved_at = ?3
                  WHERE interface = ?1 AND boot_id <> ?2",
-                params![iface.as_str(), self.boot_id, whole_secs_rounded_up(now)],
+                params![
+                    iface.as_str(),
+                    self.boot_id,
+                    clock::whole_secs_rounded_up(now)
+                ],
             )?;
         }
         tx.commit()?;
@@ -274,7 +278,7 @@ impl<C> SqliteLeaseStore<C> {
                             kind,
                             owner.map(|o| o.mac),
                             owner.and_then(|o| o.id.as_ref()).map(ClientId::as_bytes),
-                            whole_secs_rounded_up(record.remaining),
+                            clock::whole_secs_rounded_up(record.remaining),
                             self.boot_id,
                             saved_at,
                         ])?;

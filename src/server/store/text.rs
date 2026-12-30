@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use super::{LeaseOwner, LeaseRecord, LeaseState};
-use crate::server::clock::whole_secs_rounded_up;
-use crate::wire::{ClientId, parse_mac};
+use crate::server::clock;
+use crate::wire::{self, ClientId};
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug)]
@@ -72,7 +72,7 @@ impl LeaseRecord {
         let client = if owner == "declined" {
             None
         } else {
-            let mac = parse_mac(owner).ok()?;
+            let mac = wire::parse_mac(owner).ok()?;
             let id = match fields.next() {
                 Some(hex) => Some(ClientId::from_hex(hex)?),
                 None => None,
@@ -93,7 +93,7 @@ impl LeaseRecord {
     pub(in crate::server) fn append(&self, out: &mut String) {
         use std::fmt::Write as _;
         let ip = self.address;
-        let remaining = whole_secs_rounded_up(self.remaining);
+        let remaining = clock::whole_secs_rounded_up(self.remaining);
         if remaining == 0 {
             return;
         }

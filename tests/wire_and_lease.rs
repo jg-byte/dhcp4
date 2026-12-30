@@ -7,8 +7,8 @@ mod common;
 
 use std::net::Ipv4Addr;
 
-use common::{LOOPBACKS, base_pool_cfg};
-use dhcp4::lease::{LeaseTimers, PrefixLen, UnicastIpv4, is_usable_unicast_ipv4, validate_lease};
+use common::fixtures::{self, LOOPBACKS};
+use dhcp4::lease::{self, LeaseTimers, PrefixLen, UnicastIpv4};
 use dhcp4::netlink::IfaceName;
 use dhcp4::server::Pool;
 use dhcp4::wire::{
@@ -21,7 +21,7 @@ use dhcp4::wire::{
 fn loopback_slash8_rejected_in_unicast_type_and_lease_validation() {
     let mac = [0x02, 1, 2, 3, 4, 5];
     for lb in LOOPBACKS {
-        assert!(!is_usable_unicast_ipv4(lb), "accepted loopback {lb}");
+        assert!(!lease::is_usable_unicast_ipv4(lb), "accepted loopback {lb}");
         assert!(
             UnicastIpv4::try_from(lb).is_err(),
             "UnicastIpv4 accepted {lb}"
@@ -51,21 +51,21 @@ fn loopback_slash8_rejected_in_unicast_type_and_lease_validation() {
             relay_agent_info: None,
         };
         assert!(
-            validate_lease(&pkt, 0x1234, mac, None).is_err(),
+            lease::validate_lease(&pkt, 0x1234, mac, None).is_err(),
             "yiaddr={lb}"
         );
 
         pkt.yiaddr = Ipv4Addr::new(198, 51, 100, 10);
         pkt.server_id = Some(lb);
         assert!(
-            validate_lease(&pkt, 0x1234, mac, None).is_err(),
+            lease::validate_lease(&pkt, 0x1234, mac, None).is_err(),
             "server_id={lb}"
         );
 
         pkt.server_id = Some(Ipv4Addr::new(198, 51, 100, 1));
         pkt.router = Some(lb);
         assert!(
-            validate_lease(&pkt, 0x1234, mac, None).is_err(),
+            lease::validate_lease(&pkt, 0x1234, mac, None).is_err(),
             "router={lb}"
         );
     }
@@ -164,7 +164,7 @@ fn newtypes_reject_non_ascii_utf8_controls_and_invalid_bounds() {
     let timers = LeaseTimers::new(3600, None, None).unwrap();
     assert!(timers.t1_secs() < timers.t2_secs() && timers.t2_secs() < timers.lease_secs());
 
-    let cfg = base_pool_cfg();
+    let cfg = fixtures::base_pool_cfg();
     let pool = Pool::new(cfg.clone()).unwrap();
     assert_eq!(pool.config(), &cfg);
 }

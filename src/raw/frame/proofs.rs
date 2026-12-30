@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 
 use super::{
     IP_PROTO_UDP, IPV4_FRAG_MASK, IPV4_HEADER_LEN, IPV4_IHL_MASK, IPV4_IHL_WORD_BYTES,
-    IPV4_VERSION, UDP_HEADER_LEN, ipv4_udp_headers, unwrap_ipv4_udp, wrap_ipv4_udp,
+    IPV4_VERSION, UDP_HEADER_LEN,
 };
 
 /// A 4-byte payload keeps symbolic frames small (32 bytes total) while still
@@ -22,7 +22,7 @@ fn symbolic_frame() -> (Vec<u8>, u16, [u8; PROOF_PAYLOAD_LEN]) {
     let dst_port: u16 = kani::any();
     let payload: [u8; PROOF_PAYLOAD_LEN] = kani::any();
     // A 32-byte frame always fits the u16 length fields, so wrap never fails.
-    let frame = wrap_ipv4_udp(src_ip, dst_ip, src_port, dst_port, &payload).unwrap();
+    let frame = super::wrap_ipv4_udp(src_ip, dst_ip, src_port, dst_port, &payload).unwrap();
     (frame, dst_port, payload)
 }
 
@@ -33,8 +33,14 @@ fn symbolic_frame() -> (Vec<u8>, u16, [u8; PROOF_PAYLOAD_LEN]) {
 #[kani::unwind(24)]
 fn wrap_then_unwrap_recovers_the_payload() {
     let (frame, dst_port, payload) = symbolic_frame();
-    assert_eq!(unwrap_ipv4_udp(&frame, dst_port), Some(payload.as_slice()));
-    assert_eq!(unwrap_ipv4_udp(&frame, dst_port.wrapping_add(1)), None);
+    assert_eq!(
+        super::unwrap_ipv4_udp(&frame, dst_port),
+        Some(payload.as_slice())
+    );
+    assert_eq!(
+        super::unwrap_ipv4_udp(&frame, dst_port.wrapping_add(1)),
+        None
+    );
 }
 
 /// For any packet of up to 36 bytes and any destination port, an accepted packet
@@ -46,7 +52,7 @@ fn acceptance_implies_a_well_formed_frame() {
     let buf: [u8; 36] = kani::any();
     let len = kani::any_where(|n: &usize| *n <= buf.len());
     let port: u16 = kani::any();
-    if let Some((header, udp)) = ipv4_udp_headers(&buf[..len], None, port) {
+    if let Some((header, udp)) = super::ipv4_udp_headers(&buf[..len], None, port) {
         assert_eq!(buf[0] >> 4, IPV4_VERSION);
         assert_eq!(buf[9], IP_PROTO_UDP);
         assert_eq!(u16::from_be_bytes([buf[6], buf[7]]) & IPV4_FRAG_MASK, 0);

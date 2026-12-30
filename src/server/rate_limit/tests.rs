@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::{Gcra, LocalRateLimiter, MonoTime, PerMacGcra, RateLimiter};
-use crate::server::clock::secs;
+use crate::server::clock;
 
 /// From any start time, including the end of the clock, the limiter admits
 /// its burst at once and then one packet per emission interval, and refuses a
@@ -41,7 +41,7 @@ fn gcra_enforces_smooth_pacing() {
 fn gcra_charges_late_stamped_arrivals_at_the_latest_time() {
     const EMISSION: Duration = Duration::from_millis(15);
     const BURST: NonZeroU32 = NonZeroU32::new(2).unwrap();
-    let latest = secs(1);
+    let latest = clock::secs(1);
     let mut g = Gcra::new(EMISSION, BURST).unwrap();
     assert!(g.allow(latest));
     assert!(g.allow(MonoTime::default()));
@@ -63,7 +63,7 @@ fn local_limiter_paces_each_client_and_the_whole_pool() {
     let mut others = (2u8..=u8::MAX)
         .map(|b| [0x02, 0, 0, 0, b, 1])
         .filter(|&m| PerMacGcra::bucket(m) != PerMacGcra::bucket(busy));
-    let now = secs(1);
+    let now = clock::secs(1);
     for _ in 0..PER_MAC.get() {
         assert!(limiter.admit(busy, now));
     }
@@ -78,12 +78,12 @@ fn local_limiter_paces_each_client_and_the_whole_pool() {
 #[test]
 fn a_used_template_still_starts_each_bucket_full() {
     let mut template = Gcra::new(Duration::from_secs(1), NonZeroU32::MIN).unwrap();
-    assert!(template.allow(secs(2)));
+    assert!(template.allow(clock::secs(2)));
     let mut buckets = PerMacGcra::new(template);
     let mac = [2; 6];
-    assert!(buckets.allow(mac, secs(0)));
-    assert!(!buckets.allow(mac, secs(0)));
-    assert!(buckets.allow(mac, secs(1)));
+    assert!(buckets.allow(mac, clock::secs(0)));
+    assert!(!buckets.allow(mac, clock::secs(0)));
+    assert!(buckets.allow(mac, clock::secs(1)));
 }
 
 /// MACs in different buckets never share a budget, and MACs in one bucket

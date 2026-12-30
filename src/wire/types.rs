@@ -2,9 +2,12 @@
 
 //! Validated RFC 2131/2132/3046 DHCPv4 wire newtypes and MAC parser.
 
+use core::fmt::{Display, Formatter};
+use std::str::FromStr;
+
 use super::{
     MAX_CLIENT_OPT_LEN, MAX_DOMAIN_NAME_LEN, MAX_HOSTNAME_LEN, MAX_MTU, MAX_OPT82_LEN, MIN_MTU,
-    WAN_MAX_MTU, WAN_MIN_MTU,
+    RawTlvIter, WAN_MAX_MTU, WAN_MIN_MTU,
 };
 
 /// Validated RFC 3046 Option 82 (Relay Agent Information) payload, stored inline.
@@ -15,7 +18,7 @@ pub struct Option82 {
 }
 
 impl core::fmt::Debug for Option82 {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("Option82")
     }
 }
@@ -27,7 +30,7 @@ impl Option82 {
     pub fn from_bytes(raw: &[u8]) -> Option<Self> {
         if raw.is_empty()
             || raw.len() > MAX_OPT82_LEN
-            || super::RawTlvIter::new(raw).any(|item| item.is_err())
+            || RawTlvIter::new(raw).any(|item| item.is_err())
         {
             return None;
         }
@@ -54,8 +57,8 @@ impl PartialEq for Option82 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidClientId;
 
-impl core::fmt::Display for InvalidClientId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidClientId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "client ID requires {} to {} hex-encoded bytes",
@@ -121,7 +124,7 @@ impl PartialEq for ClientId {
     }
 }
 
-impl std::str::FromStr for ClientId {
+impl FromStr for ClientId {
     type Err = InvalidClientId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -133,8 +136,8 @@ impl std::str::FromStr for ClientId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidMtu;
 
-impl core::fmt::Display for InvalidMtu {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidMtu {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("MTU must be an integer in 576..=9000")
     }
 }
@@ -178,7 +181,7 @@ impl TryFrom<u16> for Mtu {
     }
 }
 
-impl std::str::FromStr for Mtu {
+impl FromStr for Mtu {
     type Err = InvalidMtu;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -228,8 +231,8 @@ fn is_valid_ascii_domain_bytes(b: &[u8], max_len: usize, allow_underscore: bool)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidDomainName;
 
-impl core::fmt::Display for InvalidDomainName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidDomainName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid ASCII domain name")
     }
 }
@@ -264,7 +267,7 @@ impl DomainName {
     }
 }
 
-impl std::str::FromStr for DomainName {
+impl FromStr for DomainName {
     type Err = InvalidDomainName;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -304,8 +307,8 @@ impl AsRef<[u8]> for DomainName {
     }
 }
 
-impl core::fmt::Display for DomainName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for DomainName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -314,8 +317,8 @@ impl core::fmt::Display for DomainName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidHostname;
 
-impl core::fmt::Display for InvalidHostname {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidHostname {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid RFC 1123 ASCII hostname")
     }
 }
@@ -327,7 +330,7 @@ impl std::error::Error for InvalidHostname {}
 pub struct Hostname(String);
 
 impl core::fmt::Debug for Hostname {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("Hostname(<redacted>)")
     }
 }
@@ -356,7 +359,7 @@ impl Hostname {
     }
 }
 
-impl std::str::FromStr for Hostname {
+impl FromStr for Hostname {
     type Err = InvalidHostname;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -396,8 +399,8 @@ impl AsRef<[u8]> for Hostname {
     }
 }
 
-impl core::fmt::Display for Hostname {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for Hostname {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -406,8 +409,8 @@ impl core::fmt::Display for Hostname {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidVendorClass;
 
-impl core::fmt::Display for InvalidVendorClass {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidVendorClass {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid printable ASCII vendor class")
     }
 }
@@ -443,7 +446,7 @@ impl VendorClass {
     }
 }
 
-impl std::str::FromStr for VendorClass {
+impl FromStr for VendorClass {
     type Err = InvalidVendorClass;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -483,8 +486,8 @@ impl AsRef<[u8]> for VendorClass {
     }
 }
 
-impl core::fmt::Display for VendorClass {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for VendorClass {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
     }
 }
@@ -500,8 +503,8 @@ pub enum InvalidMac {
     HexDigit,
 }
 
-impl core::fmt::Display for InvalidMac {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidMac {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Length => f.write_str("invalid MAC address length"),
             Self::Separator => f.write_str("expected ':' separator in MAC address"),
@@ -555,8 +558,8 @@ pub enum InvalidUnicastMac {
     Multicast,
 }
 
-impl core::fmt::Display for InvalidUnicastMac {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidUnicastMac {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Format(e) => e.fmt(f),
             Self::Zero => f.write_str("all-zero MAC address is not valid"),
@@ -612,7 +615,7 @@ impl TryFrom<[u8; 6]> for UnicastMac {
     }
 }
 
-impl std::str::FromStr for UnicastMac {
+impl FromStr for UnicastMac {
     type Err = InvalidUnicastMac;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -627,8 +630,8 @@ impl From<UnicastMac> for [u8; 6] {
     }
 }
 
-impl core::fmt::Display for UnicastMac {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for UnicastMac {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         let [o0, o1, o2, o3, o4, o5] = self.0;
         write!(f, "{o0:02x}:{o1:02x}:{o2:02x}:{o3:02x}:{o4:02x}:{o5:02x}")
     }

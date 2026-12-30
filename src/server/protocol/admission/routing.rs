@@ -3,10 +3,12 @@
 //! Select a pool on the receiving interface. The transport supplies the
 //! actual sender separately from the fields the packet claims.
 
-use super::{Access, Admitted, Client, Operation, Remote, RequestState};
+use super::admitted::{Access, Admitted, Operation, Remote, RequestState};
 use crate::lease::UnicastIpv4;
 use crate::server::transaction::Target;
-use crate::server::{Decision, Lease, MonoTime, Origin, Pool, Reply, ReplyDecision, ReplyTarget};
+use crate::server::{
+    Client, Decision, Lease, MonoTime, Origin, Pool, Reply, ReplyDecision, ReplyTarget,
+};
 use crate::wire::{DHCP_CLIENT_PORT, Packet};
 
 /// Can only be created for this client's live lease. The enclosing

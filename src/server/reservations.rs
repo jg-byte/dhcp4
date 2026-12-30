@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use super::{AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError, UnicastIpv4};
+use super::{AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError};
+use crate::lease::UnicastIpv4;
 use crate::wire::UnicastMac;
 
 /// A hardware address and the IPv4 address reserved for it.

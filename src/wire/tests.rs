@@ -11,9 +11,7 @@ use super::{
     OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_OVERLOAD,
     OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
     OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS,
-    ParamReqList, ReplyOptions, UnicastMac, VendorClass, client_prl, decode, decode_client,
-    encode_decline, encode_discover, encode_release, encode_reply, encode_request, has_option,
-    parse_mac, parse_mac_bytes, wan_prl,
+    ParamReqList, ReplyOptions, UnicastMac, VendorClass,
 };
 
 #[test]
@@ -27,13 +25,13 @@ fn rejects_truncated_overlong_duplicate_and_overload() {
     buf[HEADER_LEN] = OPT_SERVER_ID;
     buf[HEADER_LEN + 1] = 10;
     assert_eq!(
-        decode(&buf[..HEADER_LEN + 4]),
+        super::decode(&buf[..HEADER_LEN + 4]),
         Err(DecodeError::TruncatedOption)
     );
 
     buf[HEADER_LEN..HEADER_LEN + 5].copy_from_slice(&[OPT_MESSAGE_TYPE, 2, 5, 0, OPT_END]);
     assert_eq!(
-        decode(&buf),
+        super::decode(&buf),
         Err(DecodeError::BadOptionLength {
             code: OPT_MESSAGE_TYPE,
             len: 2
@@ -50,13 +48,13 @@ fn rejects_truncated_overlong_duplicate_and_overload() {
         OPT_END,
     ]);
     assert_eq!(
-        decode(&buf),
+        super::decode(&buf),
         Err(DecodeError::DuplicateOption(OPT_MESSAGE_TYPE))
     );
 
     buf[HEADER_LEN..HEADER_LEN + 4].copy_from_slice(&[OPT_CLIENT_ID, 1, 1, OPT_END]);
     assert_eq!(
-        decode(&buf),
+        super::decode(&buf),
         Err(DecodeError::BadOptionLength {
             code: OPT_CLIENT_ID,
             len: 1
@@ -74,12 +72,12 @@ fn rejects_truncated_overlong_duplicate_and_overload() {
         OPT_END,
     ]);
     assert_eq!(
-        decode(&buf),
+        super::decode(&buf),
         Err(DecodeError::DuplicateOption(OPT_CLIENT_ID))
     );
 
     buf[HEADER_LEN..HEADER_LEN + 4].copy_from_slice(&[OPT_OVERLOAD, 1, 3, OPT_END]);
-    assert_eq!(decode(&buf), Err(DecodeError::OverloadForbidden));
+    assert_eq!(super::decode(&buf), Err(DecodeError::OverloadForbidden));
 }
 
 #[test]
@@ -89,14 +87,14 @@ fn release_and_decline_roundtrip() {
     let srv = Ipv4Addr::new(198, 51, 100, 1);
     let id = ClientIdentity::default();
 
-    let (rel, rlen) = encode_release(7, mac, ip, srv, &id);
-    let p = decode(&rel[..rlen]).unwrap();
+    let (rel, rlen) = super::encode_release(7, mac, ip, srv, &id);
+    let p = super::decode(&rel[..rlen]).unwrap();
     assert_eq!(p.msg_type, MessageType::Release);
     assert_eq!(p.ciaddr, ip);
     assert_eq!(p.server_id, Some(srv));
 
-    let (dec, dlen) = encode_decline(8, mac, ip, srv, &id);
-    let p = decode(&dec[..dlen]).unwrap();
+    let (dec, dlen) = super::encode_decline(8, mac, ip, srv, &id);
+    let p = super::decode(&dec[..dlen]).unwrap();
     assert_eq!(p.msg_type, MessageType::Decline);
     assert_eq!(p.requested_ip, Some(ip));
     assert_eq!(p.server_id, Some(srv));
@@ -127,8 +125,8 @@ fn encode_reply_roundtrips_all_options() {
         relay_agent_info: Some(&rai),
         giaddr,
     };
-    let (raw, len) = encode_reply(0xdead_beef, FLAG_BROADCAST, mac, yiaddr, &opts);
-    let p = decode(&raw[..len]).unwrap();
+    let (raw, len) = super::encode_reply(0xdead_beef, FLAG_BROADCAST, mac, yiaddr, &opts);
+    let p = super::decode(&raw[..len]).unwrap();
     assert_eq!(p.op, OP_BOOTREPLY);
     assert_eq!(p.xid, 0xdead_beef);
     assert_eq!(p.flags, FLAG_BROADCAST);
@@ -167,7 +165,7 @@ fn famous_pathological_wire_cases_fail_closed() {
         0,
         OPT_END,
     ]);
-    let pkt = decode(&buf).unwrap();
+    let pkt = super::decode(&buf).unwrap();
     assert_eq!(pkt.msg_type, MessageType::Ack);
     assert!(pkt.router.is_none());
 
@@ -191,7 +189,7 @@ fn famous_pathological_wire_cases_fail_closed() {
         OPT_END,
     ]);
     assert_eq!(
-        decode(&bad82),
+        super::decode(&bad82),
         Err(DecodeError::BadOptionLength {
             code: OPT_RELAY_AGENT_INFO,
             len: 4
@@ -200,13 +198,13 @@ fn famous_pathological_wire_cases_fail_closed() {
 
     // parse_mac pathological inputs.
     assert_eq!(
-        parse_mac("02:aa:BB:cc:dd:ee"),
+        super::parse_mac("02:aa:BB:cc:dd:ee"),
         Ok([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee])
     );
-    assert!(parse_mac("zz:00:00:00:00:00").is_err());
-    assert!(parse_mac("02-00-00-00-00-01").is_err());
-    assert!(parse_mac("02:00:00:00:00").is_err());
-    assert!(parse_mac("").is_err());
+    assert!(super::parse_mac("zz:00:00:00:00:00").is_err());
+    assert!(super::parse_mac("02-00-00-00-00-01").is_err());
+    assert!(super::parse_mac("02:00:00:00:00").is_err());
+    assert!(super::parse_mac("").is_err());
 }
 
 #[test]
@@ -231,7 +229,7 @@ fn decodes_oversized_packets_above_576_bytes() {
     buf.push(OPT_END);
     assert!(buf.len() > MAX_PACKET_LEN);
 
-    let pkt = decode(&buf).unwrap();
+    let pkt = super::decode(&buf).unwrap();
     assert_eq!(pkt.msg_type, MessageType::Ack);
     assert_eq!(pkt.yiaddr, Ipv4Addr::new(100, 64, 0, 42));
     assert_eq!(pkt.server_id, Some(Ipv4Addr::new(100, 64, 0, 1)));
@@ -267,7 +265,7 @@ fn large_client_id_never_crowds_out_server_options_or_option82() {
         relay_agent_info: Some(&rai),
         giaddr: Ipv4Addr::new(10, 0, 20, 1),
     };
-    let (raw, len) = encode_reply(0x1122_3344, 0, mac, yiaddr, &opts);
+    let (raw, len) = super::encode_reply(0x1122_3344, 0, mac, yiaddr, &opts);
     let slice = &raw[..len];
     for opt in [
         OPT_LEASE_TIME,
@@ -280,9 +278,12 @@ fn large_client_id_never_crowds_out_server_options_or_option82() {
         OPT_V4_DNR,
         OPT_RELAY_AGENT_INFO,
     ] {
-        assert!(has_option(slice, opt), "missing critical option {opt}");
+        assert!(
+            super::has_option(slice, opt),
+            "missing critical option {opt}"
+        );
     }
-    let decoded = decode(slice).unwrap();
+    let decoded = super::decode(slice).unwrap();
     assert_eq!(decoded.relay_agent_info.unwrap().as_bytes(), &rai);
 
     // Smaller ClientId alongside Option 82 fits and keeps Option 82 last before OPT_END.
@@ -291,8 +292,8 @@ fn large_client_id_never_crowds_out_server_options_or_option82() {
         client_id: Some(&small_cid),
         ..opts
     };
-    let (sraw, slen) = encode_reply(0x1122_3344, 0, mac, yiaddr, &small_opts);
-    let sdecoded = decode(&sraw[..slen]).unwrap();
+    let (sraw, slen) = super::encode_reply(0x1122_3344, 0, mac, yiaddr, &small_opts);
+    let sdecoded = super::decode(&sraw[..slen]).unwrap();
     assert_eq!(sdecoded.client_id, Some(small_cid));
     assert_eq!(sdecoded.relay_agent_info.unwrap().as_bytes(), &rai);
 
@@ -309,9 +310,9 @@ fn large_client_id_never_crowds_out_server_options_or_option82() {
 fn client_requests_emit_max_msg_size_and_unicast_mac_rejects_multicast_or_zero() {
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
     let id = ClientIdentity::default();
-    let (disc, dlen) = encode_discover(1, mac, 0, &id, DEFAULT_CLIENT_PRL);
-    assert!(has_option(&disc[..dlen], OPT_MAX_MSG_SIZE));
-    let (req, rlen) = encode_request(
+    let (disc, dlen) = super::encode_discover(1, mac, 0, &id, DEFAULT_CLIENT_PRL);
+    assert!(super::has_option(&disc[..dlen], OPT_MAX_MSG_SIZE));
+    let (req, rlen) = super::encode_request(
         1,
         mac,
         0,
@@ -321,7 +322,7 @@ fn client_requests_emit_max_msg_size_and_unicast_mac_rejects_multicast_or_zero()
         &id,
         DEFAULT_CLIENT_PRL,
     );
-    assert!(has_option(&req[..rlen], OPT_MAX_MSG_SIZE));
+    assert!(super::has_option(&req[..rlen], OPT_MAX_MSG_SIZE));
 
     assert_eq!(
         "02:aa:bb:cc:dd:ee".parse::<UnicastMac>().unwrap().get(),
@@ -357,12 +358,18 @@ fn param_req_list_decoding_and_client_prl_selection() {
 
     let with_mtu = ParamReqList::from_bytes(CLIENT_PRL_WITH_MTU).unwrap();
     assert!(with_mtu.contains(OPT_MTU));
-    assert_eq!(client_prl(false), DEFAULT_CLIENT_PRL);
-    assert_eq!(client_prl(true), CLIENT_PRL_WITH_MTU);
+    assert_eq!(super::client_prl(false), DEFAULT_CLIENT_PRL);
+    assert_eq!(super::client_prl(true), CLIENT_PRL_WITH_MTU);
 
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
-    let (disc, dlen) = encode_discover(7, mac, 0, &ClientIdentity::default(), client_prl(true));
-    let decoded = decode(&disc[..dlen]).unwrap();
+    let (disc, dlen) = super::encode_discover(
+        7,
+        mac,
+        0,
+        &ClientIdentity::default(),
+        super::client_prl(true),
+    );
+    let decoded = super::decode(&disc[..dlen]).unwrap();
     assert_eq!(decoded.param_req_list, Some(with_mtu));
 
     // Duplicate Option 55 must be rejected.
@@ -384,7 +391,7 @@ fn param_req_list_decoding_and_client_prl_selection() {
         OPT_END,
     ]);
     assert_eq!(
-        decode(&dup),
+        super::decode(&dup),
         Err(DecodeError::DuplicateOption(OPT_PARAM_REQ_LIST))
     );
 }
@@ -397,8 +404,8 @@ fn client_overload_is_opt_in_and_checks_all_fields_together() {
     raw[240..].copy_from_slice(&[53, 1, 5, 52, 1, 3, 255]);
     raw[108..115].copy_from_slice(&[6, 4, 192, 0, 2, 53, 255]);
     raw[44..50].copy_from_slice(&[15, 3, b'l', b'a', b'n', 255]);
-    assert_eq!(decode(&raw), Err(DecodeError::OverloadForbidden));
-    let (_, options) = decode_client(&raw, true).unwrap();
+    assert_eq!(super::decode(&raw), Err(DecodeError::OverloadForbidden));
+    let (_, options) = super::decode_client(&raw, true).unwrap();
     assert_eq!(options.domain, Some("lan"));
     assert_eq!(
         options.dns_servers().collect::<Vec<_>>(),
@@ -406,26 +413,26 @@ fn client_overload_is_opt_in_and_checks_all_fields_together() {
     );
     raw[44..51].copy_from_slice(&[6, 4, 192, 0, 2, 54, 255]);
     assert!(matches!(
-        decode_client(&raw, true),
+        super::decode_client(&raw, true),
         Err(DecodeError::DuplicateOption(6))
     ));
     raw[44..51].copy_from_slice(&[52, 1, 1, 255, 0, 0, 0]);
-    assert!(decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, true).is_err());
     raw[44..51].copy_from_slice(&[15, 3, b'l', 0, b'n', 255, 0]);
     assert!(matches!(
-        decode_client(&raw, true),
+        super::decode_client(&raw, true),
         Err(DecodeError::InvalidText(15))
     ));
     raw[44..51].copy_from_slice(&[6, 64, 0, 0, 0, 0, 0]);
     assert!(matches!(
-        decode_client(&raw, true),
+        super::decode_client(&raw, true),
         Err(DecodeError::TruncatedOption)
     ));
     raw[44..51].fill(0);
-    assert!(decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, true).is_err());
     raw[44] = 255;
     raw[0] = OP_BOOTREQUEST;
-    assert!(decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, true).is_err());
 }
 
 #[test]
@@ -437,12 +444,12 @@ fn no_static_route_option_can_supply_or_override_a_gateway() {
         53, 1, 5, 121, 5, 0, 192, 0, 2, 66, 33, 8, 0, 0, 0, 0, 192, 0, 2, 67,
     ]);
     for mtu in [false, true] {
-        assert!(!client_prl(mtu).iter().any(|&n| n == 121 || n == 33));
-        assert!(decode_client(&raw, mtu).unwrap().0.router.is_none());
+        assert!(!super::client_prl(mtu).iter().any(|&n| n == 121 || n == 33));
+        assert!(super::decode_client(&raw, mtu).unwrap().0.router.is_none());
     }
     raw.extend([3, 4, 192, 0, 2, 1, 255]);
     assert_eq!(
-        decode(&raw).unwrap().router,
+        super::decode(&raw).unwrap().router,
         Some(Ipv4Addr::new(192, 0, 2, 1))
     );
 }
@@ -457,11 +464,11 @@ fn option_strings_reject_controls_and_duplicates() {
         for byte in [0, b'\r', b'\n', 127] {
             let mut bad = raw.clone();
             bad.extend([code, 1, byte, 255]);
-            assert_eq!(decode(&bad), Err(DecodeError::InvalidText(code)));
+            assert_eq!(super::decode(&bad), Err(DecodeError::InvalidText(code)));
         }
         let mut dup = raw.clone();
         dup.extend([code, 1, b'a', code, 1, b'b', 255]);
-        assert_eq!(decode(&dup), Err(DecodeError::DuplicateOption(code)));
+        assert_eq!(super::decode(&dup), Err(DecodeError::DuplicateOption(code)));
     }
 }
 
@@ -537,7 +544,7 @@ proptest::proptest! {
         mac in proptest::array::uniform6(proptest::num::u8::ANY),
     ) {
         let text = mac.map(|b| format!("{b:02X}")).join(":");
-        assert_eq!(parse_mac(&text), Ok(mac));
+        assert_eq!(super::parse_mac(&text), Ok(mac));
         let expected = (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac);
         assert_eq!(UnicastMac::new(mac).map(UnicastMac::get), expected);
         assert_eq!(text.parse::<UnicastMac>().ok().map(UnicastMac::get), expected);
@@ -579,11 +586,11 @@ fn default_identity_requests_carry_exactly_the_expected_options() {
         out
     };
     for request_mtu in [false, true] {
-        let prl = client_prl(request_mtu);
-        let (disc, dlen) = encode_discover(7, mac, 3, &id, prl);
+        let prl = super::client_prl(request_mtu);
+        let (disc, dlen) = super::encode_discover(7, mac, 3, &id, prl);
         let mut expected = vec![OPT_MESSAGE_TYPE, 1, MessageType::Discover as u8];
         expected.extend(tail(prl));
-        let (req, rlen) = encode_request(
+        let (req, rlen) = super::encode_request(
             7,
             mac,
             3,
@@ -610,7 +617,7 @@ fn default_identity_requests_carry_exactly_the_expected_options() {
             assert_eq!(&options[..expected.len()], expected.as_slice());
             assert!(options[expected.len()..].iter().all(|&b| b == 0));
             for code in [OPT_HOSTNAME, OPT_VENDOR_CLASS, OPT_CLIENT_ID] {
-                assert!(!has_option(&packet[..len], code));
+                assert!(!super::has_option(&packet[..len], code));
             }
         }
     }
@@ -623,7 +630,7 @@ fn default_identity_requests_carry_exactly_the_expected_options() {
 fn mac_parser_accepts_exactly_colon_separated_hex() {
     let valid = *b"0A:1b:2C:3d:4E:5f";
     let decoded = [0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f];
-    assert_eq!(parse_mac_bytes(&valid), Ok(decoded));
+    assert_eq!(super::parse_mac_bytes(&valid), Ok(decoded));
     for position in 0..valid.len() {
         let separator = position % 3 == 2;
         for byte in 0..=u8::MAX {
@@ -634,7 +641,7 @@ fn mac_parser_accepts_exactly_colon_separated_hex() {
             } else {
                 byte.is_ascii_hexdigit()
             };
-            let parsed = parse_mac_bytes(&text);
+            let parsed = super::parse_mac_bytes(&text);
             assert_eq!(parsed.is_ok(), accepted, "{position} {byte:#04x}");
             if let Ok(mac) = parsed {
                 let digit = char::from(byte).to_digit(16);
@@ -654,7 +661,7 @@ fn mac_parser_accepts_exactly_colon_separated_hex() {
     }
     for len in 0..=valid.len() + 1 {
         let text: Vec<u8> = valid.iter().copied().cycle().take(len).collect();
-        assert_eq!(parse_mac_bytes(&text).is_ok(), len == valid.len());
+        assert_eq!(super::parse_mac_bytes(&text).is_ok(), len == valid.len());
     }
 }
 
@@ -681,7 +688,7 @@ fn request_lists_hold_exactly_their_codes() {
 fn wan_requests_only_address_route_timers_and_explicit_options() {
     for mtu in [false, true] {
         for telemetry in [false, true] {
-            let opts = wan_prl(mtu, telemetry);
+            let opts = super::wan_prl(mtu, telemetry);
             assert_eq!(opts.contains(&OPT_MTU), mtu);
             assert_eq!(opts.contains(&OPT_DNS_SERVER), telemetry);
             assert_eq!(opts.contains(&OPT_DOMAIN_NAME), telemetry);

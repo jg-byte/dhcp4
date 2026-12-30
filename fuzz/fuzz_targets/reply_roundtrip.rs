@@ -18,18 +18,17 @@
 
 #![no_main]
 
-#[path = "common.rs"]
 mod common;
 
 use std::net::Ipv4Addr;
 
 use arbitrary::Arbitrary;
 use dhcp4::wire::{
-    ClientId, DnrOption, DomainName, HEADER_LEN, MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu,
-    OP_BOOTREPLY, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE,
-    OPT_MTU, OPT_NTP_SERVER, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
-    OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, Option82, ReplyOptions, decode,
-    encode_reply,
+    self, ClientId, DnrOption, DomainName, HEADER_LEN, MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType,
+    Mtu, OP_BOOTREPLY, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_LEASE_TIME,
+    OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO,
+    OPT_RENEWAL_TIME, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, Option82,
+    ReplyOptions,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -117,7 +116,7 @@ fuzz_target!(|input: ReplyInput| {
         giaddr,
     };
 
-    let (raw, len) = encode_reply(input.xid, input.flags, input.mac, yiaddr, &opts);
+    let (raw, len) = wire::encode_reply(input.xid, input.flags, input.mac, yiaddr, &opts);
     assert!((MIN_PACKET_LEN..=MAX_PACKET_LEN).contains(&len));
     let wire = &raw[..len];
 
@@ -172,7 +171,8 @@ fuzz_target!(|input: ReplyInput| {
     let mut rest = it.peekable();
     for (code, data) in best_effort {
         let Some(data) = data else { continue };
-        let fits = cursor + 2 + data.len() + tail + 1 <= MAX_PACKET_LEN;
+        // Leave one byte for the End option.
+        let fits = cursor + 2 + data.len() + tail < MAX_PACKET_LEN;
         if fits {
             let o = rest
                 .next()
@@ -204,7 +204,7 @@ fuzz_target!(|input: ReplyInput| {
     assert_eq!(end, cursor);
 
     // --- Round trip through the real decoder --------------------------------
-    let pkt = decode(wire).expect("a well-formed encoded reply must decode");
+    let pkt = wire::decode(wire).expect("a well-formed encoded reply must decode");
     assert_eq!(pkt.op, OP_BOOTREPLY);
     assert_eq!(pkt.secs, 0);
     assert_eq!(pkt.ciaddr, Ipv4Addr::UNSPECIFIED);

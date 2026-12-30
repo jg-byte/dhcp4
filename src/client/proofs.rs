@@ -6,16 +6,16 @@ use super::{
     Action, ClientRequest, LeasePhase, LeaseState, MAX_REBOOT_RETRIES, MAX_REQUEST_RETRIES, Offer,
     PacerState, RenewTarget, State,
 };
-use crate::lease::{Lease, renew_backoff_secs};
+use crate::lease::{self, Lease, LeaseTimers, Mtu, PrefixLen, UnicastIpv4};
 
 fn dummy_lease() -> Lease {
     Lease {
-        ip: crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 10)).unwrap(),
-        prefix_len: crate::lease::PrefixLen::new(24).unwrap(),
-        gateway: Some(crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap()),
-        mtu: crate::lease::Mtu::new(1500),
-        server_id: crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap(),
-        timers: crate::lease::LeaseTimers::new(3600, None, None).unwrap(),
+        ip: UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 10)).unwrap(),
+        prefix_len: PrefixLen::new(24).unwrap(),
+        gateway: Some(UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap()),
+        mtu: Mtu::new(1500),
+        server_id: UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap(),
+        timers: LeaseTimers::new(3600, None, None).unwrap(),
     }
 }
 
@@ -26,7 +26,7 @@ fn dummy_lease() -> Lease {
 #[kani::proof]
 fn on_tick_enforces_rfc2131_lease_expiry_and_retry_bounds() {
     let mut lease = dummy_lease();
-    let Some(timers) = crate::lease::LeaseTimers::new(
+    let Some(timers) = LeaseTimers::new(
         kani::any(),
         if kani::any() { Some(kani::any()) } else { None },
         if kani::any() { Some(kani::any()) } else { None },
@@ -122,7 +122,7 @@ fn on_tick_enforces_rfc2131_lease_expiry_and_retry_bounds() {
 #[kani::proof]
 fn leased_timeout_respects_phase_deadline_and_pacing() {
     let mut lease = dummy_lease();
-    let Some(timers) = crate::lease::LeaseTimers::new(
+    let Some(timers) = LeaseTimers::new(
         kani::any(),
         if kani::any() { Some(kani::any()) } else { None },
         if kani::any() { Some(kani::any()) } else { None },
@@ -190,7 +190,7 @@ fn pacer_enforces_backoff_and_never_overflows() {
 
     let remaining: u64 = kani::any();
     p.record_renew_tx(t0, remaining);
-    let renew = renew_backoff_secs(remaining);
+    let renew = lease::renew_backoff_secs(remaining);
     assert!(!p.due(t0));
     if t0 <= u64::MAX - renew {
         assert!(!p.due(t0 + renew - 1));

@@ -2,13 +2,13 @@
 
 //! Per-interface text snapshots, atomically replaced after each change.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{BootClock, IfaceName, LeaseBatch, LeaseRecord, LeaseStore, sqlite};
 use crate::dir::Dir;
-use crate::server::clock::whole_secs_rounded_up;
+use crate::server::clock;
 
 /// One `<iface>.leases` file per interface in an exclusively locked directory.
 ///
@@ -89,12 +89,18 @@ impl<C: BootClock> FileLeaseStore<C> {
         now: Duration,
         records: impl Iterator<Item = LeaseRecord>,
     ) -> io::Result<()> {
+        use std::io::Write as _;
+
         self.buffer.clear();
         for record in records {
             record.append(&mut self.buffer);
         }
         let (name, temp) = (format!("{iface}.leases"), format!(".{iface}.leases.tmp"));
-        let header = format!("#boot {} {}\n", self.boot_id, whole_secs_rounded_up(now));
+        let header = format!(
+            "#boot {} {}\n",
+            self.boot_id,
+            clock::whole_secs_rounded_up(now)
+        );
         // A temporary file left by a crash would block the next save.
         self.dir
             .remove(temp.as_ref())
