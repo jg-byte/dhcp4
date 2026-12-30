@@ -19,6 +19,11 @@ impl MonoTime {
         Self(since_origin)
     }
 
+    #[must_use]
+    pub(super) const fn since_origin(self) -> Duration {
+        self.0
+    }
+
     /// Time from `earlier` to `self`, or zero if `earlier` is later.
     #[must_use]
     pub fn saturating_duration_since(self, earlier: Self) -> Duration {

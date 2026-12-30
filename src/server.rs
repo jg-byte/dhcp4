@@ -15,8 +15,8 @@
 //!   See [`Pool::handle_probed`].
 //! * **`DHCPDECLINE` quarantine** (RFC 2131 Section 4.3.3, 600s): a declined
 //!   address is not offered again until it ends.
-//! * **Rate limiting**: a [`Pool`] admits requests through a [`RateLimiter`]; the default,
-//!   [`LocalRateLimiter`], paces each client and the whole pool in this process.
+//! * **Rate limiting** runs once per request through a pool's [`RateLimiter`].
+//!   The default [`LocalRateLimiter`] limits traffic by MAC bucket and across the whole pool.
 //! * **Saved leases**: the server saves a changed lease table to a
 //!   [`LeaseStore`] before acknowledging the lease.
 #![cfg_attr(
