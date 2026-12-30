@@ -9,6 +9,7 @@ runs as root. For a setup without a router, see
 | --- | --- |
 | [client-wan.json](client-wan.json) | [The connection to the ISP](#router-wan-client) |
 | [server-lan.json](server-lan.json) | [The LAN and guest networks](#router-lan-server) |
+| [server-relay.json](server-relay.json) | [Two subnets behind a DHCP relay](#two-subnets-behind-a-dhcp-relay) |
 | [client.json](client.json), [server.json](server.json) | [A test between two hosts](#test-between-two-hosts) |
 
 From the repository root, `make check-examples` validates the client and server
@@ -261,3 +262,34 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin dhcp4
 
 4. Press Ctrl+C in the client terminal to release the lease. Repeat the
    `ip` command to confirm the address is gone, then stop the server.
+
+## Two subnets behind a DHCP relay
+
+[server-relay.json](server-relay.json) serves two remote networks from
+`10.0.0.10` on `eth0`. Configure the relay at `10.0.0.2` to forward
+requests from both links. The relay supplies a different gateway address
+for each link. Both subnets need routes to the server for renewals, and
+the server needs routes back through `eth0`. See [relay settings](../docs/CONFIGURATION.md#relays).
+
+```json
+{
+  "pools": [
+    {
+      "iface": "eth0",
+      "server": "10.0.0.10",
+      "cidr": "192.168.10.0/24",
+      "lease": "12h",
+      "router": "192.168.10.1",
+      "relays": [{ "source": "10.0.0.2", "gateway": "192.168.10.1" }]
+    },
+    {
+      "iface": "eth0",
+      "server": "10.0.0.10",
+      "cidr": "192.168.20.0/24",
+      "lease": "12h",
+      "router": "192.168.20.1",
+      "relays": [{ "source": "10.0.0.2", "gateway": "192.168.20.1" }]
+    }
+  ]
+}
+```

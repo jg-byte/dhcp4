@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{IfaceName, Lane, MonoTime};
 use crate::config::Object;
 use crate::control::reload::{MAX_LEN, Outcome, POOL_COUNT, PoolTarget, ReloadError};
-use crate::lease::UnicastIpv4;
+use crate::lease::{Ipv4Cidr, UnicastIpv4};
 use crate::server::{
     PoolError, ReservationError, clock::whole_secs_rounded_up, spec::ReservationList,
 };
@@ -25,6 +25,7 @@ pub(super) struct Reload {
 struct Replacement {
     iface: IfaceName,
     server: UnicastIpv4,
+    cidr: Option<Ipv4Cidr>,
     // Mandatory, even for an explicit clear.
     reservations: ReservationList,
 }
@@ -80,6 +81,7 @@ impl Reload {
             let target = PoolTarget {
                 interface: change.iface,
                 server: change.server,
+                cidr: change.cidr,
             };
             let unknown = ReloadError::UnknownPool(target);
             let lane = lanes
@@ -87,11 +89,15 @@ impl Reload {
                 .position(|l| l.iface == change.iface)
                 .ok_or(unknown)?;
             let link = &lanes[lane];
-            let at = link
-                .pools
-                .iter()
-                .position(|p| p.config().server_id == change.server)
-                .ok_or(unknown)?;
+            let mut matches = link.pools.iter().enumerate().filter(|(_, pool)| {
+                let cfg = pool.config();
+                cfg.server_id.address() == change.server
+                    && change.cidr.is_none_or(|cidr| cfg.subnet.cidr() == cidr)
+            });
+            let (at, pool) = matches.next().ok_or(unknown)?;
+            if matches.next().is_some() {
+                return Err(ReloadError::AmbiguousPool(target));
+            }
             let Entry::Vacant(entry) = plans.entry((lane, at)) else {
                 return Err(ReloadError::DuplicatePool(target));
             };
@@ -99,7 +105,7 @@ impl Reload {
                 .reservations
                 .resolve()
                 .map_err(|_| ReloadError::InvalidMac(target))?;
-            let plan = link.pools[at]
+            let plan = pool
                 .prepare_reservations(entries, now)
                 .map_err(|error| target.rejected(&error))?;
             entry.insert(plan);

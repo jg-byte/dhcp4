@@ -63,6 +63,7 @@ fn pool(p: &Pool) -> Value {
     json!({
         "iface": p.iface.to_string(),
         "serverId": p.server_id.to_string(),
+        "cidr": crate::lease::Ipv4Cidr::new(p.start, p.prefix_len),
         "prefixLength": p.prefix_len,
         "servesRelays": p.relay,
         "start": p.start.to_string(),
@@ -141,7 +142,7 @@ pub fn to_json(response: &Response) -> Value {
         Response::Status(s) => status(s),
         Response::Statistics(s) => statistics(s),
         Response::PoolStatistics(p) => page(p, |row| {
-            json!({
+            let mut item = json!({
                 "iface": row.iface.to_string(),
                 "serverId": row.server_id.to_string(),
                 "reservationsOnly": row.reservations_only,
@@ -149,7 +150,11 @@ pub fn to_json(response: &Response) -> Value {
                 "dynamicFree": row.dynamic_free,
                 "exhaustions": row.allocations.exhaustions,
                 "allocationFailures": row.allocations.failures,
-            })
+            });
+            if let Some(subnet) = row.remote_subnet {
+                item["cidr"] = json!(subnet.cidr());
+            }
+            item
         }),
         Response::Pools(p) => page(p, pool),
         Response::Leases(p) => page(p, lease),

@@ -42,7 +42,7 @@ proof or exhaustive test enforcing it, and what lies outside that check's scope.
 - **Lease bounds:** durations `< 60s` are rejected and durations `> 7d` (including infinite leases) are clamped to 7 days ([lease.rs](../src/lease.rs), [RFC 2131 §3.3](https://www.rfc-editor.org/rfc/rfc2131.html#section-3.3)).
 - **Renewal option retention:** renewals retain and revalidate omitted subnet, gateway, and MTU fields ([reply.rs](../src/client/reply.rs)).
 - **Client Identifier echo:** best-effort when a reply packet is near the wire limit ([RFC 6842 §3](https://www.rfc-editor.org/rfc/rfc6842.html#section-3)).
-- The [server](../src/server.rs) rejects address ranges and reservations that include its own address, the advertised router or any configured relay gateway. The [runner](../src/server/runner.rs) selects a relay pool on the receiving interface using the sender, UDP port, `giaddr` and hop limit.
+- The [server](../src/server.rs) requires explicit exclusions for the server, router or relay gateway inside a dynamic range. Reservations cannot use those addresses. The [routing code](../src/server/protocol/admission/routing.rs) selects a relay pool using the sender, UDP port, `giaddr` and hop limit. Direct renewals from a remote subnet require the client’s active binding.
 - With conflict detection enabled, the [ARP helper channel](../src/server/runner/linux/helper.rs) accepts a result only before the three-second deadline. A timed-out probe releases its address without an offer, even when a reply is already queued. [Socket tests](../src/server/runner/linux/tests.rs) exercise the exact deadline and a deadline crossed while reading.
 
 ## Proof Boundaries

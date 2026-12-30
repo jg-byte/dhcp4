@@ -9,7 +9,7 @@ use std::net::Ipv4Addr;
 
 use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4, parse_lease_duration};
 use crate::netlink::IfaceName;
-use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay, is_valid_subnet_host};
+use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay};
 use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, UnicastMac};
 
 /// Offset inside large (`span >= 150`) subnets reserved below dynamic DHCP leases
@@ -17,7 +17,7 @@ use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, UnicastMac};
 const LARGE_POOL_OFFSET: u32 = 100;
 
 /// Minimum upper-side host span (`last_host - side_lo >= 150`) before applying
-/// [`LARGE_POOL_OFFSET`] instead of starting immediately above `server_id`.
+/// [`LARGE_POOL_OFFSET`] instead of starting immediately above `anchor`.
 const LARGE_POOL_THRESHOLD: u32 = 150;
 
 fn parse_unicast_ip_list(s: &str) -> Result<Vec<UnicastIpv4>, String> {
@@ -27,19 +27,16 @@ fn parse_unicast_ip_list(s: &str) -> Result<Vec<UnicastIpv4>, String> {
         .collect()
 }
 
-/// Derive a safe in-subnet dynamic `[pool_start, pool_end]` around `server_id`,
-/// excluding the network address, broadcast address, and `server_id` itself,
+/// Derive a safe in-subnet dynamic `[pool_start, pool_end]` around `anchor` (server or relay gateway),
+/// excluding the network address, broadcast address, and `anchor` itself,
 /// and clamped to [`MAX_POOL_SIZE`].
 #[must_use]
 pub fn default_pool_range(
     cidr: Ipv4Cidr,
-    server_id: UnicastIpv4,
+    anchor: UnicastIpv4,
 ) -> Option<(UnicastIpv4, UnicastIpv4)> {
-    let prefix = cidr.prefix_len()?;
-    if prefix.get() > 30
-        || !cidr.contains(server_id.get())
-        || !is_valid_subnet_host(server_id.get(), server_id.get(), prefix)
-    {
+    super::ClientSubnet::try_from(cidr).ok()?;
+    if !cidr.contains_host(anchor.get()) {
         return None;
     }
 
@@ -50,9 +47,9 @@ pub fn default_pool_range(
         return None;
     }
 
-    let srv = u32::from(server_id.get());
-    let lower = (first_host < srv).then(|| (first_host, srv - 1));
-    let upper = (srv < last_host).then(|| (srv + 1, last_host));
+    let anchor = u32::from(anchor.get());
+    let lower = (first_host < anchor).then(|| (first_host, anchor - 1));
+    let upper = (anchor < last_host).then(|| (anchor + 1, last_host));
 
     let (side_lo, side_hi, is_upper) = match (lower, upper) {
         (Some(l), Some(u)) => {
@@ -70,7 +67,7 @@ pub fn default_pool_range(
     let mut start = side_lo;
     if is_upper && side_hi - side_lo >= LARGE_POOL_THRESHOLD {
         let offset_start = net.saturating_add(LARGE_POOL_OFFSET);
-        if offset_start > srv && offset_start <= side_hi {
+        if offset_start > anchor && offset_start <= side_hi {
             start = offset_start;
         }
     }
@@ -163,25 +160,14 @@ fn resolve_subnet(
     cidr: Option<Ipv4Cidr>,
     mask_prefix: Option<PrefixLen>,
     server_id: UnicastIpv4,
-) -> Result<(PrefixLen, Ipv4Cidr), String> {
-    match (cidr, mask_prefix) {
-        (Some(_), Some(_)) => Err("pool cannot specify both cidr= and mask=".to_string()),
-        (Some(c), None) => {
-            if !c.contains(server_id.get()) {
-                return Err(format!("server {server_id} is outside cidr"));
-            }
-            let prefix = c
-                .prefix_len()
-                .ok_or_else(|| "invalid cidr prefix".to_string())?;
-            Ok((prefix, c))
-        }
-        (None, Some(prefix)) => {
-            let derived = Ipv4Cidr::new(server_id.get(), prefix.get())
-                .ok_or_else(|| "invalid server/mask combination".to_string())?;
-            Ok((prefix, derived))
-        }
-        (None, None) => Err("pool missing cidr= or mask=".to_string()),
-    }
+) -> Result<super::ClientSubnet, String> {
+    let cidr = match (cidr, mask_prefix) {
+        (Some(_), Some(_)) => return Err("pool cannot specify both cidr= and mask=".into()),
+        (Some(cidr), None) => cidr,
+        (None, Some(prefix)) => Ipv4Cidr::from_prefix(server_id.get(), prefix),
+        (None, None) => return Err("pool missing cidr= or mask=".into()),
+    };
+    cidr.try_into().map_err(String::from)
 }
 
 /// Parse one `--pool` `key=value,...` argument into `(iface, PoolConfig)`.
@@ -259,10 +245,8 @@ impl PoolSpec {
             .mask
             .map(|ip| PrefixLen::from_mask(ip).ok_or("non-contiguous or unsupported mask"))
             .transpose()?;
-        let (subnet_mask, effective_cidr) = resolve_subnet(self.cidr, mask_prefix, server_id)?;
-        if subnet_mask.get() > 30 {
-            return Err("pool prefix must be in 8..=30".to_string());
-        }
+        let subnet = resolve_subnet(self.cidr, mask_prefix, server_id)?;
+        let effective_cidr = subnet.cidr();
         let lease_secs = parse_lease_duration(self.lease.as_deref().ok_or("pool missing lease")?)
             .map_err(|e| format!("lease: {e}"))?;
         let mut exclusions = std::collections::BTreeSet::new();
@@ -280,19 +264,28 @@ impl PoolSpec {
             .map(|v| Mtu::new(v).ok_or("invalid MTU"))
             .transpose()?;
         let dnr = self.dnr.as_deref().map(parse_dnr).transpose()?;
+        // A remote server contributes no address to the client subnet.
+        // Leave space for the first relay gateway when deriving the range.
+        let anchor = if effective_cidr.contains(server_id.get()) {
+            server_id
+        } else {
+            self.relays
+                .first()
+                .ok_or("an off-subnet server requires a relay")?
+                .gateway
+        };
         let (pool_start, pool_end) = match (self.start, self.end) {
             (Some(start), Some(end)) => (start, end),
-            (None, None) => default_pool_range(effective_cidr, server_id).ok_or_else(|| {
-                format!("cannot derive default pool range for server {server_id}")
-            })?,
+            (None, None) => default_pool_range(effective_cidr, anchor)
+                .ok_or_else(|| format!("cannot derive a pool range in {effective_cidr}"))?,
             _ => return Err("pool must specify both start= and end=, or neither".to_string()),
         };
 
         Ok((
             iface,
             PoolConfig {
-                server_id,
-                subnet_mask,
+                server_id: server_id.into(),
+                subnet,
                 pool_start,
                 pool_end,
                 lease_secs,

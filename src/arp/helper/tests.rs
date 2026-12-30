@@ -135,8 +135,8 @@ fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
             .addresses(MonoTime::default())
             .map(|view| u32::from(view.addr))
             .collect();
-        let network = u32::from(cfg.server_id.get()) & u32::from(cfg.subnet_mask.to_mask());
-        for host in network..=network | !u32::from(cfg.subnet_mask.to_mask()) {
+        let subnet = cfg.subnet.cidr();
+        for host in subnet.network().to_bits()..=subnet.broadcast().to_bits() {
             let address = Ipv4Addr::from(host);
             assert_eq!(
                 allowed.contains(address),
@@ -145,4 +145,20 @@ fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
             );
         }
     }
+}
+
+#[test]
+fn a_remote_first_pool_never_grants_local_probe_access() {
+    let pools = [
+        "iface=wan,server=192.0.2.1,cidr=10.1.0.0/24,lease=1h,relay=192.0.2.2=10.1.0.1",
+        "iface=wan,server=10.2.0.1,cidr=10.2.0.0/24,lease=1h,relay=192.0.2.2=10.2.0.2",
+        "iface=lan,server=10.3.0.1,cidr=10.3.0.0/24,lease=1h",
+    ]
+    .map(|spec| parse_pool_spec(spec).unwrap());
+    let server = ServerOptions::new(pools, None)
+        .unwrap()
+        .with_arp_probe(true);
+    let options = Options::for_server(&server).unwrap();
+    assert_eq!(options.links().len(), 1);
+    assert_eq!(options.links()[0].0, iface("lan"));
 }

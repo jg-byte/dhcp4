@@ -156,7 +156,7 @@ fn pools<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response {
         control::Pool {
             iface,
             server_id: cfg.server_id.get(),
-            prefix_len: cfg.subnet_mask.get(),
+            prefix_len: cfg.subnet.prefix().get(),
             relay: !cfg.relays.is_empty(),
             start: cfg.pool_start.get(),
             end: cfg.pool_end.get(),
@@ -177,6 +177,7 @@ fn pool_statistics<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response
         control::PoolStatistics {
             iface,
             server_id: cfg.server_id.get(),
+            remote_subnet: (!cfg.server_on_link()).then_some(cfg.subnet),
             reservations_only: cfg.reservations_only,
             excluded: u16::try_from(cfg.exclusions.len()).unwrap_or(u16::MAX),
             dynamic_free: u16::try_from(free).unwrap_or(u16::MAX),

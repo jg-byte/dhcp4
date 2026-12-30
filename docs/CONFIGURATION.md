@@ -54,10 +54,10 @@ yourself, keep the server reachable for unicast renewal and release.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `iface` | required | The interface to serve. |
-| `server` | required | This host's own address on the clients' network. |
-| `cidr` | required | The clients' network, such as `192.168.50.0/24`. You can give `mask` instead. |
+| `server` | required | Reachable IPv4 address of this server, advertised as Option 54. |
+| `cidr` | required | The clients' network, such as `192.168.50.0/24`. For an on-link server, `mask` can instead specify the prefix of the network containing `server`. |
 | `lease` | required | How long a lease lasts, from `60s` to `7d`. Units are `s`, `m`, `h` and `d`. |
-| `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. |
+| `start`, `end` | chosen from `cidr` | First and last address to hand out. Set both or neither. Every address in the range must be a usable host. |
 | `router` | not sent | Default gateway for clients. Without it, they get no route to other networks. |
 | `dns` | not sent | DNS servers for clients. |
 | `ntp` | not sent | Time servers for clients. |
@@ -66,13 +66,17 @@ yourself, keep the server reachable for unicast renewal and release.
 | `dnr` | not sent | An encrypted DNS resolver, as `priority:name:address`, such as `1:dns.example.net:192.168.50.1`. |
 | `preserveClientName` | `false` | Keeps valid DHCPREQUEST Option 12 names in memory for [named inventory](DEPLOYMENT.md#lease-inventory). |
 | `reservations` | `[]` | Fixed assignments, each with a nonzero unicast `mac` and a unique `ip`. Each MAC can appear once per pool. |
-| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. A server, router or relay gateway inside the range must be explicitly excluded. |
+| `exclusions` | `[]` | Addresses in the dynamic range to leave out of allocation and probing. Each must be unique and cannot have a reservation. Explicitly exclude any server, router, relay gateway or relay source inside the range. |
 | `reservationsOnly` | `false` | Offers and renews leases only for MACs listed in this pool's `reservations`. An empty list disables allocation. MAC addresses can be spoofed. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
 
-The first pool on an interface serves clients connected to it directly. Any
-further pool on the same interface must list relays.
+On each interface, put the directly attached pool first if there is one.
+Every subsequent pool must list relays. Client networks on the same
+interface must be disjoint. Keep all server and relay source addresses on
+the interface out of dynamic allocation and reservations, including those
+used by other pools. If the first pool has an off-subnet server address,
+all pools on that interface require a relay for acquisition.
 
 For example, to keep two infrastructure addresses out of the range, set
 `"exclusions": ["192.168.50.110", "192.168.50.111"]`. In a `--pool`
@@ -92,12 +96,23 @@ pool for that network, set `source` to the address the relay sends from and
 "relays": [{ "source": "192.168.50.2", "gateway": "192.168.70.1" }]
 ```
 
-The pool's `server` address must also be on the clients' network, and clients
-must be able to reach the server there to renew. On an interface with several
-pools, a client can unicast a renewal or release for its existing lease, or
-send DHCPINFORM for its subnet. The client must send from its own address
-(`ciaddr`) on UDP port 68. New leases in secondary pools still require a
-listed relay. Filter the link to prevent spoofing client and relay addresses.
+The [relay example](../examples/server-relay.json) serves two client networks
+from `10.0.0.10`. Both use the same relay source. The relay puts its address
+on the client's link in `giaddr` to distinguish the networks. For a server
+outside the client subnet, specify `cidr` and at least one relay. The default
+range leaves room for the first relay gateway. Use an explicit range or
+exclusions for additional gateways within that range.
+
+Clients need a route to `server` for unicast renewals and releases. The
+server needs routes back to the relay gateways and client addresses through
+the receiving interface. Set `router` to the clients' gateway if DHCP should
+provide their default route. Local ARP probes cannot reach relayed networks.
+
+For a direct request from a remote subnet, the source must match `ciaddr`
+on UDP port 68. A renewal requires a live binding for that client. A
+reservation alone cannot authorize it. A client can release its own claim
+or use DHCPINFORM to request configuration. Filter the link to prevent
+spoofing client and relay addresses.
 
 ## Migrating Rust callers
 
@@ -130,3 +145,18 @@ before use.
 
 The [client policy tests](../tests/client_policy.rs) demonstrate acquisition,
 reboot recovery and rejected installations through the public API.
+
+### Server pools
+
+In [`PoolConfig`](../src/server.rs), replace `subnet_mask` with `subnet`.
+Parse the client CIDR into a `ClientSubnet` and the server address into a
+`ServerIdentifier`. An existing `UnicastIpv4` server address converts with
+`.into()`. When constructing `PoolStatistics`, set `remote_subnet` to
+`Some(subnet)` for an off-subnet server and `None` for an on-link server.
+
+`Pool::handle` and `Pool::handle_probed` accept directly attached clients
+only. For relays and remote clients, call
+[`Pool::handle_from`](../src/server/protocol.rs) with the decoded packet,
+`Origin { source, hops }`, the monotonic timestamp and either
+`Assign::Directly` or `Assign::AfterProbe`. Take `source` from the receiving
+UDP socket and `hops` from the BOOTP header.

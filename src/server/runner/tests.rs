@@ -100,6 +100,12 @@ fn lane(iface: &str, subnet: u8) -> Lane {
     Lane::new(iface, vec![Pool::new(cfg).unwrap()])
 }
 
+impl Lane {
+    fn select_pool(&mut self, pkt: &Packet, origin: Origin, now: MonoTime) -> Option<usize> {
+        route(&mut self.pools, pkt, origin, now).map(|(index, _)| index)
+    }
+}
+
 /// A direct-mode exchange, including wire encoding and the persistence gate.
 fn exchange<S: LeaseStore + ?Sized>(
     lane: &mut Lane,

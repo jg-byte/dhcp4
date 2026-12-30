@@ -6,10 +6,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use super::{
-    AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError, UnicastIpv4,
-    is_valid_subnet_host,
-};
+use super::{AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError, UnicastIpv4};
 use crate::wire::UnicastMac;
 
 /// A hardware address and the IPv4 address reserved for it.
@@ -57,9 +54,9 @@ impl PoolConfig {
         let mut index = ReservationIndex::default();
         for &(mac, ip) in reservations {
             UnicastMac::new(mac).ok_or(PoolError::InvalidReservationMac)?;
-            if ip == self.server_id
+            if ip == self.server_id.address()
                 || self.exclusions.contains(&ip.get())
-                || !is_valid_subnet_host(ip.get(), self.server_id.get(), self.subnet_mask)
+                || !self.subnet.cidr().contains_host(ip.get())
             {
                 return Err(PoolError::Host("reservation", ip));
             }
@@ -77,9 +74,8 @@ impl PoolConfig {
             .into_iter()
             .chain(self.relays.iter().map(|r| r.gateway))
         {
-            if (range.contains(&ip.get()) && !self.exclusions.contains(&ip.get()))
-                || index.by_ip.contains_key(&ip.get())
-            {
+            // Check the proposed reservations, which can differ from the live list.
+            if self.has_dynamic_slot(ip.get()) || index.by_ip.contains_key(&ip.get()) {
                 return Err(PoolError::IncludesGateway(ip));
             }
         }
