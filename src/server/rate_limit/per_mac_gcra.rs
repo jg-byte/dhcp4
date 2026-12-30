@@ -19,7 +19,7 @@ impl PerMacGcra {
     #[must_use]
     pub const fn new(limiter: Gcra) -> Self {
         let Gcra(budget) = limiter;
-        Self(Buckets::new(budget))
+        Self(Buckets::new(budget.quota()))
     }
 
     /// Charge the bucket selected by the six octets of `mac`.

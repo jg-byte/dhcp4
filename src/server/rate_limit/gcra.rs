@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use cellrate::Budget;
+use cellrate::{Budget, Quota};
 
 use crate::server::MonoTime;
 
@@ -38,8 +38,8 @@ impl Gcra {
     /// duration exceeds [`Duration::MAX`].
     #[must_use]
     pub const fn new(interval: Duration, burst: NonZeroU32) -> Option<Self> {
-        match Budget::new(interval, burst) {
-            Some(budget) => Some(Self(budget)),
+        match Quota::new(interval, burst) {
+            Some(quota) => Some(Self(Budget::new(quota))),
             None => None,
         }
     }

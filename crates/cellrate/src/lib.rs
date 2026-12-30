@@ -3,8 +3,9 @@
 //! Rate limiting with the Generic Cell Rate Algorithm (GCRA).
 //!
 //! Use [`Budget`] for a single stream of events. Use [`Buckets`] to share a
-//! fixed number of budgets across byte keys. Both operate without allocation,
-//! retain no keys and read no system clock.
+//! fixed number of budgets across byte keys. For independent per-key limits,
+//! [`Keyed`] retains a fixed number of keys and reuses only idle entries.
+//! All three work without allocation or a system clock.
 //!
 //! # Choosing a rate
 //!
@@ -38,8 +39,14 @@
 
 mod buckets;
 mod budget;
+mod keyed;
 #[cfg(kani)]
 mod proofs;
+mod quota;
+mod rejection;
 
 pub use buckets::Buckets;
 pub use budget::Budget;
+pub use keyed::Keyed;
+pub use quota::Quota;
+pub use rejection::Rejection;
