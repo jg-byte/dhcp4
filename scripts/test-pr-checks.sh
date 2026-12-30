@@ -37,6 +37,8 @@ expect_checks 'codeql=true' .github/actions/cargo-cache/action.yml
 expect_checks 'codeql=true nix=true' .github/actions/rootless/action.yml
 expect_checks 'nix=true' rust-toolchain.toml
 expect_checks 'codeql=true deny=true nix=true' Cargo.lock
+expect_checks 'codeql=true deny=true nix=true' crates/cellrate/Cargo.toml
+expect_checks 'codeql=true kani=true' crates/cellrate/src/proofs.rs
 expect_checks 'deny=true' deny.toml
 expect_checks 'kani=true' scripts/Containerfile.kani
 expect_checks 'fuzz=true' scripts/Containerfile.fuzz

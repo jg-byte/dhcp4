@@ -18,6 +18,7 @@ let
       fileset = lib.fileset.unions [
         ../Cargo.toml
         ../Cargo.lock
+        ../crates/cellrate
         ../src
         ../tests
         # Tests check the example files, including the copies in the README.

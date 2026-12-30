@@ -19,8 +19,8 @@ check() {
 }
 
 check codeql '**/*.rs' '**/Cargo.toml' '**/Cargo.lock' '.github/workflows/**' '.github/actions/**'
-check deny Cargo.toml Cargo.lock deny.toml .github/workflows/deny.yml
-check nix flake.nix flake.lock 'nix/**' rust-toolchain.toml Cargo.toml Cargo.lock \
+check deny Cargo.toml 'crates/*/Cargo.toml' Cargo.lock deny.toml .github/workflows/deny.yml
+check nix flake.nix flake.lock 'nix/**' rust-toolchain.toml Cargo.toml 'crates/*/Cargo.toml' Cargo.lock \
     scripts/ci-nix.sh .github/workflows/nix.yml '.github/actions/rootless/**'
-check kani scripts/Containerfile.kani 'scripts/kani*' .github/workflows/full.yml
+check kani scripts/Containerfile.kani 'scripts/kani*' 'crates/*/src/proofs.rs' .github/workflows/full.yml
 check fuzz scripts/Containerfile.fuzz scripts/fuzz.sh .github/workflows/full.yml

@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use super::Budget;
+use super::{Budget, Quota};
 
 /// 32-bit FNV-1a offset basis.
 const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5;
@@ -24,10 +24,10 @@ pub struct Buckets<const COUNT: usize> {
 }
 
 impl<const COUNT: usize> Buckets<COUNT> {
-    /// Start every bucket with a full burst, even if the template was used.
+    /// Start every bucket with a full burst.
     /// The bucket count must be a nonzero power of two, checked at compile time.
     #[must_use]
-    pub const fn new(template: Budget) -> Self {
+    pub const fn new(quota: Quota) -> Self {
         const {
             assert!(
                 COUNT.is_power_of_two(),
@@ -35,7 +35,7 @@ impl<const COUNT: usize> Buckets<COUNT> {
             );
         }
         Self {
-            buckets: [template.fresh(); COUNT],
+            buckets: [Budget::new(quota); COUNT],
         }
     }
 
@@ -43,12 +43,19 @@ impl<const COUNT: usize> Buckets<COUNT> {
     /// or return `false` without changing it. Time follows [`Budget::allow`].
     #[must_use]
     pub fn allow(&mut self, key: &[u8], now: Duration) -> bool {
+        self.budget_mut(key).allow(now)
+    }
+
+    /// Borrow the budget shared by all keys in this bucket. Charges, refunds
+    /// and quota changes affect every key that hashes to the same bucket.
+    #[must_use]
+    pub fn budget_mut(&mut self, key: &[u8]) -> &mut Budget {
         let mut hash = FNV_OFFSET_BASIS;
         for &byte in key {
             hash ^= u32::from(byte);
             hash = hash.wrapping_mul(FNV_PRIME);
         }
-        self.buckets[(hash as usize) & (COUNT - 1)].allow(now)
+        &mut self.buckets[(hash as usize) & (COUNT - 1)]
     }
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use cellrate::Buckets;
+
 use super::Gcra;
-use crate::gcra::Buckets;
 use crate::server::MonoTime;
 
 const MAC_BUCKETS: usize = 64;
@@ -18,7 +19,7 @@ impl PerMacGcra {
     #[must_use]
     pub const fn new(limiter: Gcra) -> Self {
         let Gcra(budget) = limiter;
-        Self(Buckets::new(budget))
+        Self(Buckets::new(budget.quota()))
     }
 
     /// Charge the bucket selected by the six octets of `mac`.

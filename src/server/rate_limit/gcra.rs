@@ -5,7 +5,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::gcra::Budget;
+use cellrate::{Budget, Quota};
+
 use crate::server::MonoTime;
 
 /// A packet rate limiter using the Generic Cell Rate Algorithm (GCRA).
@@ -37,8 +38,8 @@ impl Gcra {
     /// duration exceeds [`Duration::MAX`].
     #[must_use]
     pub const fn new(interval: Duration, burst: NonZeroU32) -> Option<Self> {
-        match Budget::new(interval, burst) {
-            Some(budget) => Some(Self(budget)),
+        match Quota::new(interval, burst) {
+            Some(quota) => Some(Self(Budget::new(quota))),
             None => None,
         }
     }
