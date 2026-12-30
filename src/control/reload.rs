@@ -5,7 +5,7 @@
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::{AddressState, IfaceName};
@@ -100,11 +100,35 @@ pub(crate) fn report(result: Outcome) -> Value {
     }
 }
 
+// Reload results are flat objects. Reject duplicate keys before a JSON map
+// could overwrite them, even when two keys have identical values.
+struct Reply;
+
+impl<'de> serde::de::Visitor<'de> for Reply {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a reservation reload result")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some((key, value)) = map.next_entry()? {
+            if fields.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("duplicate reload field"));
+            }
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
 /// Accept only replies the server could have emitted. A refusal must never
 /// pass through additional fields supplied by a peer.
 fn decode(bytes: &[u8]) -> io::Result<Outcome> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid reload result");
-    let reply: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let reply = de.deserialize_map(Reply).map_err(|_| invalid())?;
+    de.end().map_err(|_| invalid())?;
     let result = match reply["applied"].as_bool() {
         Some(true) => Ok(reply["pools"]
             .as_u64()
@@ -114,8 +138,8 @@ fn decode(bytes: &[u8]) -> io::Result<Outcome> {
         Some(false) => Err(ReloadError::deserialize(&reply).map_err(|_| invalid())?),
         None => return Err(invalid()),
     };
-    // Compare the original bytes so duplicate keys cannot be hidden by Value.
-    if bytes != report(result).to_string().as_bytes() {
+    // Require exactly the expected fields, independent of order and spacing.
+    if reply != report(result) {
         return Err(invalid());
     }
     Ok(result)

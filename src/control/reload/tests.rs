@@ -13,7 +13,32 @@ fn reload_replies_reject_unexpected_fields_and_contradictory_results() {
     ] {
         assert!(decode(invalid.to_string().as_bytes()).is_err());
     }
-    assert!(decode(br#"{"applied":false,"applied":true,"pools":1,"version":2}"#).is_err());
+    for invalid in [
+        r#"{"applied":false,"applied":true,"pools":1,"version":2}"#,
+        r#"{"applied":true,"pools":1,"p\u006fols":1,"version":2}"#,
+        r#"{"applied":false,"version":2,"error":"forbidden","error":"forbidden"}"#,
+        r#"{"applied":true,"pools":1,"version":2} {}"#,
+    ] {
+        assert!(decode(invalid.as_bytes()).is_err());
+    }
+}
+
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn reload_results_are_independent_of_json_formatting(
+        count in POOL_COUNT, remaining in proptest::num::u64::ANY,
+    ) {
+        let success = format!(r#"{{ "version": 2, "pools": {count}, "applied": true }}"#);
+        assert!(matches!(decode(success.as_bytes()), Ok(Ok(n)) if n == count));
+        let conflict = json!({
+            "version":2, "applied":false, "error":"conflict", "interface":"lan0",
+            "server":"10.0.0.1", "address":"10.0.0.2", "state":"bound",
+            "remainingSeconds":remaining
+        });
+        let bytes = serde_json::to_vec_pretty(&conflict).unwrap();
+        assert_eq!(report(decode(&bytes).unwrap()), conflict);
+    }
 }
 
 #[test]
