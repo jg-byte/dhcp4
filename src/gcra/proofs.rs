@@ -5,23 +5,21 @@ use core::time::Duration;
 
 use super::Budget;
 
-/// Nanoseconds in one second, the bound of `Duration`'s sub-second part.
-const NANOS_PER_SEC: u32 = 1_000_000_000;
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
 
-/// Any `Duration`.
 fn any_duration() -> Duration {
-    Duration::new(kani::any(), kani::any_where(|n: &u32| *n < NANOS_PER_SEC))
+    // Keep the subsecond part in range even when the seconds are at u64::MAX.
+    let nanos = kani::any_where(|nanos: &u32| *nanos < NANOS_PER_SECOND);
+    Duration::new(kani::any(), nanos)
 }
 
-/// With a burst of two, from any start time including the end of the clock,
-/// exactly two back-to-back events conform, and the next conforms once one
-/// emission interval has passed.
+/// A full burst consumes all capacity, even at the end of the clock.
+/// The next event requires at least one interval.
 #[kani::proof]
 fn gcra_enforces_burst() {
-    const EMISSION: Duration = Duration::from_millis(15);
+    const INTERVAL: Duration = Duration::from_millis(15);
     const BURST: NonZeroU32 = NonZeroU32::new(2).expect("the proof uses a two-event burst");
-    let mut budget =
-        Budget::new(EMISSION, BURST).expect("two emission intervals fit in a duration");
+    let mut budget = Budget::new(INTERVAL, BURST).expect("two intervals fit in a duration");
     let start = any_duration();
     for _ in 0..BURST.get() {
         assert!(budget.allow(start));
@@ -31,13 +29,12 @@ fn gcra_enforces_burst() {
     kani::assume(arrival >= start);
     assert_eq!(
         budget.allow(arrival),
-        arrival.saturating_sub(start) >= EMISSION
+        arrival.saturating_sub(start) >= INTERVAL
     );
     kani::cover!(start == Duration::MAX, "burst at the end of the clock");
 }
 
-/// No arithmetic overflow for any emission interval and burst over any three
-/// arrivals, including arrivals at the end of the clock and out of order.
+/// Three arrivals in any order cannot overflow a valid budget.
 #[kani::proof]
 fn gcra_never_overflows() {
     let Some(mut budget) = Budget::new(any_duration(), kani::any()) else {

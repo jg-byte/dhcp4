@@ -2,9 +2,14 @@
 
 //! Request admission for DHCPv4 pools.
 //!
-//! Supply a [`RateLimiter`] to [`Pool::try_with_rate_limiter`](super::Pool::try_with_rate_limiter)
-//! or a factory to [`ServerOptions::try_with_rate_limiters`](crate::config::ServerOptions::try_with_rate_limiters).
-//! The default policy keeps one fixed-size set of budgets per pool.
+//! Each pool uses a [`LocalRateLimiter`] by default. It checks a shared
+//! [MAC bucket](PerMacGcra) before charging the [pool budget](Gcra).
+//!
+//! To change the policy, pass a [`RateLimiter`] to [`Pool::try_with_rate_limiter`][pool]
+//! or a factory to [`ServerOptions::try_with_rate_limiters`][server].
+//!
+//! [pool]: super::Pool::try_with_rate_limiter
+//! [server]: crate::config::ServerOptions::try_with_rate_limiters
 
 mod gcra;
 mod local_rate_limiter;

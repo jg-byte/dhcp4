@@ -40,7 +40,7 @@ fn burst_duration_must_fit_the_clock() {
 }
 
 #[test]
-fn a_late_timestamp_cannot_reopen_the_budget() {
+fn an_earlier_timestamp_cannot_restore_spent_capacity() {
     let mut budget = Budget::new(INTERVAL, BURST).expect("two intervals fit in a duration");
     let latest = Duration::from_secs(1);
     assert!(budget.allow(latest));
