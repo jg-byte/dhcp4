@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Restrict this hint to common method families. Syntax cannot resolve
+# arbitrary traits, method shadowing or calls inside macro token trees.
+id: local-trait-import
+language: Rust
+severity: warning
+message: Import the trait inside the function if only that function needs its methods.
+rule:
+  kind: identifier
+  all:
+    - any:
+        - inside: { kind: scoped_identifier, field: name }
+        - inside: { kind: use_list }
+        - inside: { kind: use_as_clause, field: path }
+    - inside:
+        kind: use_declaration
+        stopBy: end
+        not: { has: { kind: visibility_modifier } }
+        inside:
+          any:
+            - kind: source_file
+            - kind: declaration_list
+              inside: { kind: mod_item }
+    - any:
+        - all:
+            - regex: '^BuildHasher$'
+            - inside:
+                stopBy: end
+                matches: one-hash-user
+        - all:
+            - regex: '^FromStr$'
+            - inside:
+                stopBy: end
+                matches: one-parse-user
+utils:
+  hash-user:
+    kind: function_item
+    has:
+      kind: field_identifier
+      regex: '^(hash_one|build_hasher)$'
+      inside:
+        kind: field_expression
+        inside: { kind: call_expression, field: function }
+      stopBy: end
+  parse-user:
+    kind: function_item
+    has:
+      kind: scoped_identifier
+      has: { field: name, regex: '^from_str$' }
+      inside: { kind: call_expression, field: function }
+      stopBy: end
+  one-hash-user:
+    any: [{ kind: source_file }, { kind: declaration_list }]
+    all:
+      - has:
+          matches: hash-user
+          pattern: $FUNC
+          stopBy: end
+      - not:
+          has:
+            matches: hash-user
+            not: { pattern: $FUNC }
+            stopBy: end
+      - not:
+          has: { kind: type_identifier, regex: '^BuildHasher$', stopBy: end }
+  one-parse-user:
+    any: [{ kind: source_file }, { kind: declaration_list }]
+    all:
+      - has:
+          matches: parse-user
+          pattern: $FUNC
+          stopBy: end
+      - not:
+          has:
+            matches: parse-user
+            not: { pattern: $FUNC }
+            stopBy: end
+      - not:
+          has: { kind: type_identifier, regex: '^FromStr$', stopBy: end }

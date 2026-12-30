@@ -59,24 +59,35 @@ prerequisites fail these tests instead of skipping them.
 ## Code Conventions
 
 Follow [Google’s Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
-for API design and implementation. Use the Cargo layout. Keep module declarations
-and re-exports in parent modules, implementations in leaf modules, and unit tests
-in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz targets.
+for API design and implementation. Use the Cargo layout. Define APIs in leaf
+modules. Parent modules declare their children and can re-export public items.
+The repository enforces this layout even for short entry points. A module
+with only tests or proofs as children still counts as a leaf. Keep unit
+tests in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz
+targets.
 
-The optional [ast-grep rules](../scripts/style/rules) run through pnpm with
-a pinned CLI. They review Rust syntax in the crate, integration tests and fuzz
-targets. They leave source files unchanged.
+`make check` and the CI lint job run the [ast-grep rules](../scripts/style/rules)
+and their regression tests. Install pnpm to run the pinned CLI locally.
+The scan covers workspace crates, tests, examples, benchmarks and fuzz targets.
+Errors fail the check. GitHub annotates warnings and review notes separately.
 
 | Command | What it checks |
 | --- | --- |
 | `make check-fmt` | Formatting, import grouping, hex literals and macro matchers |
-| `make check` | Clippy and rustdoc, including needless mutable borrows and redundant clones |
-| `make style` | Warnings about imports, borrows, accessors, constructors and control flow |
-| `make style-review` | Warnings plus review hints about ownership, dispatch, modules and macros |
+| `make check` | Clippy, rustdoc, the full style scan and the rule tests |
+| `make style` | Errors and warnings about imports, borrows, accessors, constructors and control flow |
+| `make style-review` | The same scan plus notes about ownership, dispatch, modules, type inference and macros |
 | `make test-style` | Examples that should match or be skipped by each ast-grep rule |
 
-Check the callers before changing an API. Syntax alone cannot resolve aliases,
-infer ownership requirements or examine expanded macros. Consider whether a
+Use `try_new` or `try_new_<variant>` for fallible constructors. The scan checks
+inherent `new` variants and functions that return `Result<Self, _>` by delegating
+to a constructor. It also flags module imports of `BuildHasher` and `FromStr`
+when their methods appear in one function. Check other traits during review.
+[Clippy](../clippy.toml) resolves aliases and method calls for panic recovery
+and access to poisoned locks.
+
+Check the callers before changing an API. Syntax alone cannot infer ownership
+requirements or examine expanded macros. Consider whether a
 public enum can grow, whether a returned collection needs ownership and whether
 a trait has a generic or dynamic caller. Prefer ordinary Rust to macros. Keep
 `macro_rules!` for simple repetition such as the Serde implementations in

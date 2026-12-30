@@ -17,7 +17,7 @@ use super::poll::{ControlFds, Ready, ReceiveBudget};
 use super::sockets::Sockets;
 use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop};
 use crate::arp::{self, Observation, linux as arp_linux};
-use crate::cli::Identity;
+use crate::cli::{self, Identity};
 use crate::client::messages::Messages;
 use crate::client::runner::recovery::{DirFile, Resolver};
 use crate::client::{
@@ -506,6 +506,19 @@ impl ClientRunner<'_> {
     }
 }
 
+/// Run `dhcp4c` from process arguments. With `--check-config`, exit
+/// after validation. Use [`run_with`] to supply options directly.
+///
+/// # Errors
+///
+/// Reports argument, service account and runtime errors.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    match cli::client_service()? {
+        Some((options, identity)) => run_as(&options, identity),
+        None => Ok(()),
+    }
+}
+
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// SIGUSR1 requests early renewal. Other threads, if present, must already
 /// block all three signals.
@@ -516,10 +529,7 @@ pub fn run_with(args: &ClientOptions) -> Result<(), Box<dyn Error>> {
 }
 
 /// [`run_with`], first switching to the client's account if started as root.
-pub(in crate::client::runner) fn run_as(
-    args: &ClientOptions,
-    identity: Identity,
-) -> Result<(), Box<dyn Error>> {
+fn run_as(args: &ClientOptions, identity: Identity) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     let configured = args.net_helper.as_ref().map(|helper| helper.client_uid);
     if let Some(account) = identity.account(configured)? {

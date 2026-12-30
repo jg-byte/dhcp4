@@ -14,7 +14,7 @@ use super::super::engine;
 use super::helper::Helper;
 use super::management::Management;
 use super::runner::Runner;
-use crate::cli::Identity;
+use crate::cli::{self, Identity};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;
 use crate::netlink::linux as netlink_linux;
@@ -44,6 +44,19 @@ fn boot_id() -> String {
     )
 }
 
+/// Run `dhcp4d` from process arguments. With `--check-config`, exit
+/// after validation. Use [`run_with`] to supply options directly.
+///
+/// # Errors
+///
+/// Reports argument, service account and runtime errors.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    match cli::server_service()? {
+        Some((options, identity)) => run_as(options, identity),
+        None => Ok(()),
+    }
+}
+
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// Other threads, if present, must already block both signals.
 ///
@@ -60,7 +73,7 @@ pub fn run_with<L: RateLimiter>(args: ServerOptions<L>) -> Result<(), Box<dyn Er
 
 /// [`run_with`], first making the listeners `dhcp4d` needs, unless a launcher
 /// does, and switching to the server's account if started as root.
-pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Error>> {
+fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     let account = identity.account(args.arp_helper.as_ref().map(|helper| helper.server_uid))?;
     let mut listeners = Vec::new();
@@ -111,7 +124,8 @@ pub fn run_with_lease_store<L: RateLimiter, S: LeaseStore + ?Sized>(
     store: &mut S,
 ) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
-    BoundServer::bind(args, inherited, Vec::new())?.serve(Some(store))
+    BoundServer::bind(args, inherited, Vec::new())?.serve(Some(store))?;
+    Ok(())
 }
 
 fn run_lanes<L: RateLimiter>(
@@ -132,7 +146,8 @@ fn run_lanes<L: RateLimiter>(
             let mut store = FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?;
             server.serve(Some(&mut store))
         }
-    }
+    }?;
+    Ok(())
 }
 
 /// The sockets and pools are in the same interface order. No leases have
@@ -237,9 +252,8 @@ impl<L: RateLimiter> BoundServer<L> {
         })
     }
 
-    fn serve<S: LeaseStore + ?Sized>(self, store: Option<&mut S>) -> Result<(), Box<dyn Error>> {
+    fn serve<S: LeaseStore + ?Sized>(self, store: Option<&mut S>) -> io::Result<()> {
         let server = Server::start(self.lanes, self.helper.is_some(), store)?;
-        Runner::new(server, &self.sockets).run(self.helper, self.management, &self.shutdown)?;
-        Ok(())
+        Runner::new(server, &self.sockets).run(self.helper, self.management, &self.shutdown)
     }
 }

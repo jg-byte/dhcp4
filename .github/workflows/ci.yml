@@ -118,6 +118,18 @@ jobs:
             echo "::error title=Formatting::Run 'make fmt' and commit the result."
             exit 1
           }
+      - name: Test the Rust style rules and scan the workspace
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: 12.30.1
+          SHA256: 49bb526fbc273538be733746d044ac016f20b12c74bf57dd35f5296c433ca2c2
+        run: |
+          tools=$(mktemp -d "$RUNNER_TEMP/pnpm.XXXXXXXX")
+          curl -fsSL --retry 3 -o "$tools/pnpm.tar.gz" \
+            "https://github.com/pnpm/pnpm/releases/download/v$VERSION/pnpm-linux-x64.tar.gz"
+          echo "$SHA256  $tools/pnpm.tar.gz" | sha256sum --check
+          tar -xzf "$tools/pnpm.tar.gz" -C "$tools"
+          PATH="$tools:$PATH" make test-style style-review STYLE_FILTER=--format=github
       - name: Run Clippy
         if: ${{ !cancelled() }}
         run: make lint

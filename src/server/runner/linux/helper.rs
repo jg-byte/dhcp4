@@ -152,7 +152,7 @@ impl Helper {
                 // Late, repeated and unasked-for answers match nothing.
                 Ok(response) => {
                     let now = clock();
-                    let outcome = response.outcome.into();
+                    let outcome: ProbeOutcome = response.outcome.into();
                     let Ok(action) = server.answer(response.token, outcome, now) else {
                         self.expire(server, now);
                         continue;

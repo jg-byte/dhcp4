@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -121,6 +122,20 @@ fn activated_poller_includes_the_last_interface_in_a_large_set() {
         Some(sockets.len() - 1)
     );
     assert!(!ready.stop && !ready.listener && !ready.helper);
+}
+
+#[test]
+fn only_enabled_management_requires_an_inherited_listener() {
+    let features = Features::default();
+    assert!(matches!(Management::open(features, None), Ok(None)));
+    let enabled = Features {
+        control: true,
+        ..features
+    };
+    let Err(error) = Management::open(enabled, None) else {
+        panic!("management cannot serve requests without a listener");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
 
 #[test]
