@@ -4,6 +4,7 @@
 //! until the transition. No socket, clock read or persistence is needed here.
 
 mod admitted;
-pub(in crate::server) use routing::route;
 mod routing;
+
 pub(super) use admitted::{Admitted, RequestState};
+pub(in crate::server) use routing::route;

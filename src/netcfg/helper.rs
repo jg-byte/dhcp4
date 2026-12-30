@@ -71,7 +71,7 @@ fn from_config(result: Result<(), ConfigError>) -> Outcome {
 fn execute(
     netlink: &mut NetlinkSocket,
     ifindex: IfIndex,
-    policy: &Policy,
+    policy: &Policy<'_>,
     request: Request,
 ) -> Outcome {
     match request {
@@ -99,7 +99,7 @@ struct Ready {
 }
 
 /// The helper's sockets, and what it may do with them.
-struct Helper {
+struct Helper<'config> {
     shutdown: Shutdown,
     listener: Listener,
     /// Link events, to notice its interface go: its index could then come to
@@ -108,11 +108,11 @@ struct Helper {
     netlink: NetlinkSocket,
     iface: IfaceName,
     hello: Hello,
-    policy: Policy,
+    policy: Policy<'config>,
     client_uid: u32,
 }
 
-impl Helper {
+impl Helper<'_> {
     /// Wait for something to do: `None` for a stop signal.
     fn wait(&self, channel: Option<&Channel>) -> io::Result<Option<Ready>> {
         loop {
@@ -357,7 +357,7 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
         seqpacket::adopt_listener_at(fd, &net.socket).map_err(|e| format!("netcfg: {e}"))?;
     check_uid(net)?;
     keep_only_net_admin()?;
-    let shutdown = Shutdown::new()?;
+    let shutdown = Shutdown::try_new()?;
     let mut netlink = NetlinkSocket::open()?;
     let ifindex = netlink
         .link(LinkQuery::Name(&options.iface))
@@ -369,7 +369,7 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
         no_default_route: options.no_default_route,
         metric: options.route_metric,
         mac: options.mac,
-        deny_cidrs: options.deny_cidrs.clone(),
+        deny_cidrs: &options.deny_cidrs,
     };
     let hello = Hello {
         ifindex,

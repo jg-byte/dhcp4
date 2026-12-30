@@ -144,8 +144,8 @@ pub(crate) fn parse(
     if target != pid {
         return Ok(None);
     }
-    let count = listen_fds
-        .parse::<usize>()
+    let count: usize = listen_fds
+        .parse()
         .ok()
         .filter(|n| (1..=MAX_LISTEN_FDS).contains(n))
         .ok_or_else(|| ActivationError::InvalidCount(listen_fds.to_owned()))?;

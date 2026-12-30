@@ -55,10 +55,10 @@ fn queued_probe_result_at_timeout_frees_the_hold_without_offering() {
         (PROBE_TIMEOUT + tick, PROBE_TIMEOUT + tick),
         (PROBE_TIMEOUT.checked_sub(tick).unwrap(), PROBE_TIMEOUT),
     ] {
-        let options = ServerOptions::new([(iface, cfg.clone())], None)
+        let options = ServerOptions::try_new([(iface, cfg.clone())], None)
             .unwrap()
             .with_arp_probe(true);
-        let mut engine = Server::new(options).unwrap();
+        let mut engine = Server::try_new(options).unwrap();
         let (server, peer) = channels();
         let mut helper = Helper::new(server);
         let start = MonoTime::default();

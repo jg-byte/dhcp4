@@ -182,7 +182,8 @@ impl<L> Pool<L> {
         self.cfg
             .reservations
             .iter()
-            .find_map(|&(m, ip)| (m == mac).then_some(ip.get()))
+            .find(|entry| entry.mac.get() == mac)
+            .map(|entry| entry.ip.get())
     }
 
     pub(super) fn find_client(&self, client: &Client, now: MonoTime) -> Option<usize> {

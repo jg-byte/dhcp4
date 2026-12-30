@@ -5,7 +5,7 @@ use std::process::Output;
 
 /// Shows a finished program's status, standard output and standard error, each
 /// line indented, for a failed assertion's message.
-pub struct Shown<'a>(&'a Output);
+pub struct Shown<'output>(&'output Output);
 
 pub fn show(output: &Output) -> Shown<'_> {
     Shown(output)

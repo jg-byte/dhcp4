@@ -77,7 +77,7 @@ fn blocked(signal: i32) -> bool {
 fn shutdown_is_pollable_until_cleanup_then_restores_the_mask() {
     let before = [libc::SIGINT, libc::SIGTERM].map(blocked);
     for signal in [libc::SIGINT, libc::SIGTERM] {
-        let stop = Shutdown::new().unwrap();
+        let stop = Shutdown::try_new().unwrap();
         assert!(!stop.requested());
         assert!(blocked(signal));
         assert!(
@@ -99,8 +99,8 @@ fn shutdown_is_pollable_until_cleanup_then_restores_the_mask() {
 fn client_renewals_are_consumed_independently_of_shutdown() {
     let signals = [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1];
     let before = signals.map(blocked);
-    let stop = Shutdown::new().unwrap();
-    let renewals = Renewals::new().unwrap();
+    let stop = Shutdown::try_new().unwrap();
+    let renewals = Renewals::try_new().unwrap();
     assert!(signals.into_iter().all(blocked));
     for signal in [libc::SIGUSR1, libc::SIGUSR1, libc::SIGTERM] {
         // SAFETY: raise targets only this thread, which blocks these signals.

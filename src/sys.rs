@@ -639,7 +639,7 @@ pub(crate) fn recv_packet(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usi
 pub(crate) struct Shutdown(SignalFd);
 
 impl Shutdown {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub(crate) fn try_new() -> io::Result<Self> {
         SignalFd::watch(&[libc::SIGTERM, libc::SIGINT]).map(Self)
     }
 
@@ -661,7 +661,7 @@ impl Shutdown {
 pub(crate) struct Renewals(SignalFd);
 
 impl Renewals {
-    pub(crate) fn new() -> io::Result<Self> {
+    pub(crate) fn try_new() -> io::Result<Self> {
         SignalFd::watch(&[libc::SIGUSR1]).map(Self)
     }
 

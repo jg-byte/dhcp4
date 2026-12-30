@@ -462,7 +462,7 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
 fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::wire::{self, HEADER_LEN, MAGIC_COOKIE};
+    use crate::wire::{self, HEADER_LEN, MAGIC_COOKIE, OptionOverload};
     let dir = TempDirGuard::new("lease-json");
     let path = dir.0.join("lease.json");
     let mut raw = vec![0; HEADER_LEN];
@@ -471,7 +471,7 @@ fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
     raw.extend([
         53, 1, 5, 6, 8, 192, 0, 2, 53, 192, 0, 2, 54, 15, 3, b'l', b'a', b'n', 255,
     ]);
-    let (_, options) = wire::decode_client(&raw, false).unwrap();
+    let (_, options) = wire::decode_client(&raw, OptionOverload::Reject).unwrap();
     let mut resolver = Resolver::default();
     resolver.merge(options);
     resolver.merge(ResolverOptions::default());

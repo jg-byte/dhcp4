@@ -106,6 +106,7 @@ impl MessageType {
 
 /// Reason a wire packet was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The packet is shorter than a DHCP header.
     TooShort,

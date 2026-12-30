@@ -43,7 +43,7 @@ fn answers_match_only_the_probe_they_were_asked_under() {
     assert_eq!(probes.answer(b, at(0)), Some(probe(pool, 2, 1)));
     assert_eq!(probes.answer(b, at(0)), None, "answered twice");
     assert_eq!(probes.answer(a, at(0)), Some(probe(pool, 1, 1)));
-    assert_eq!(probes.len(), 0);
+    assert!(probes.pending.is_empty());
     // A token is never issued again, so a late answer to an old probe
     // cannot match a new one.
     let c = probes.start(probe(pool, 1, 1), at(0));
@@ -62,7 +62,7 @@ fn probes_are_bounded_in_number_and_per_discover() {
         assert!(probes.admits(&probe(pool, 1, 1)));
         probes.start(probe(pool, 1, 1), at(0));
     }
-    assert_eq!(probes.len(), MAX_PENDING);
+    assert_eq!(probes.pending.len(), MAX_PENDING);
     assert!(!probes.admits(&probe(pool, 1, 1)));
 }
 
@@ -113,7 +113,7 @@ fn queued_answer_cannot_beat_the_probe_deadline() {
                 [(token, probe(pool, 1, 1))]
             );
         }
-        assert_eq!(probes.len(), 0);
+        assert!(probes.pending.is_empty());
     }
 }
 

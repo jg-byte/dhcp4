@@ -96,7 +96,8 @@ impl ClientId {
         }
         let len = Self::checked_len(pairs.len())?;
         let mut bytes = [0; Self::MAX_LEN];
-        for (byte, &[high, low]) in bytes.iter_mut().zip(pairs) {
+        let octets = bytes.iter_mut().zip(pairs);
+        for (byte, &[high, low]) in octets {
             *byte = (hex_nibble(high)? << 4) | hex_nibble(low)?;
         }
         Some(Self { len, bytes })
@@ -530,7 +531,8 @@ pub fn parse_mac_bytes(b: &[u8]) -> Result<[u8; 6], InvalidMac> {
         return Err(InvalidMac::Length);
     }
     let mut mac = [0u8; 6];
-    for (i, slot) in mac.iter_mut().enumerate() {
+    let octets = mac.iter_mut().enumerate();
+    for (i, slot) in octets {
         let off = i * 3;
         if i > 0 && b[off - 1] != b':' {
             return Err(InvalidMac::Separator);

@@ -294,7 +294,7 @@ fn responses_round_trip_and_fit_one_message() {
     for response in responses() {
         let bytes = response.encode();
         assert!(bytes.len() <= MAX_RESPONSE_LEN, "{response:?}");
-        assert_eq!(Response::decode(&bytes), Ok(response.clone()));
+        assert_eq!(Response::decode(&bytes), Ok(response));
     }
     let full = Response::Leases(Page {
         items: vec![lease(AddressState::Bound); PAGE_LEN],
@@ -329,7 +329,7 @@ fn malformed_responses_are_named() {
     let mut bad = good.clone();
     bad[1] = 0x86;
     assert_eq!(Response::decode(&bad), Err(DecodeError::Kind));
-    let mut bad = good.clone();
+    let mut bad = good;
     bad[2] = 6;
     assert_eq!(Response::decode(&bad), Err(DecodeError::Invalid(2)));
     // A page claiming more records than it carries, or more than a page holds.

@@ -27,10 +27,13 @@ impl BootTime {
     }
 }
 
+/// The MTU to install and the interface setting to restore on cleanup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MtuOverride {
-    pub(super) active: Mtu,
-    pub(super) restore: Mtu,
+pub struct MtuOverride {
+    /// MTU accepted from the server.
+    pub active: Mtu,
+    /// MTU in effect before the first override.
+    pub restore: Mtu,
 }
 
 /// Only the settings installed on the interface, including the deadline
@@ -71,13 +74,13 @@ impl AppliedLease {
 
     /// The requested MTU and the original MTU to restore on cleanup.
     #[must_use]
-    pub fn mtu_override(self) -> Option<(Mtu, Mtu)> {
-        self.mtu.map(|m| (m.active, m.restore))
+    pub const fn mtu_override(self) -> Option<MtuOverride> {
+        self.mtu
     }
 }
 
 /// Local network settings fixed for the lifetime of the session.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InstallPolicy {
     /// Original interface MTU, or `None` to ignore DHCP MTU hints.
     pub baseline_mtu: Option<Mtu>,
@@ -96,7 +99,7 @@ impl Binding {
         LeaseAge::elapsed(now.0.saturating_sub(self.start.0))
     }
 
-    fn new(mut lease: Lease, start: BootTime, policy: &InstallPolicy) -> Option<Self> {
+    fn new(mut lease: Lease, start: BootTime, policy: InstallPolicy) -> Option<Self> {
         let lifetime = Duration::from_secs(u64::from(lease.timers.lease_secs()));
         let expires_at = LeaseDeadline::from_boot_time(start.0.checked_add(lifetime)?)?;
         let mtu = lease
@@ -276,7 +279,7 @@ pub enum Timer {
 
 /// Effect of an incoming packet.
 #[must_use]
-pub enum Received<'a> {
+pub enum Received<'session> {
     /// Ignore this packet.
     Wait,
     /// The session has reset. Remove any returned settings.
@@ -284,7 +287,7 @@ pub enum Received<'a> {
     /// Request the selected offer.
     Send(Transmission),
     /// Install this proposed lease before it can become active.
-    Apply(Pending<'a>),
+    Apply(Pending<'session>),
 }
 
 impl<'cfg> Session<'cfg> {
@@ -467,7 +470,7 @@ impl<'cfg> Session<'cfg> {
                 let Exchange::Request { start, .. } = self.exchange else {
                     return Received::Wait;
                 };
-                let Some(next) = Binding::new(lease, start, &self.policy)
+                let Some(next) = Binding::new(lease, start, self.policy)
                     .filter(|next| next.applied.expires_at.lifetime(now.0).is_some())
                 else {
                     // A delayed ACK may offer less time than the live binding.
@@ -513,9 +516,9 @@ impl<'cfg> Session<'cfg> {
 /// }
 /// ```
 #[must_use]
-pub struct Pending<'a> {
-    phase: &'a mut Ownership,
-    exchange: &'a mut Exchange,
+pub struct Pending<'session> {
+    phase: &'session mut Ownership,
+    exchange: &'session mut Exchange,
     received: BootTime,
     next: Binding,
 }

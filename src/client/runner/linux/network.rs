@@ -65,14 +65,30 @@ impl Network {
         }
     }
 
-    pub(super) fn set_link_up(&mut self) -> io::Result<()> {
+    /// Apply any MAC override before bringing the interface up.
+    pub(super) fn bring_up(
+        &mut self,
+        args: &ClientOptions,
+        current_mac: Option<UnicastMac>,
+    ) -> Result<(), String> {
+        if let Some(requested) = args.mac
+            && current_mac != Some(requested)
+        {
+            self.set_mac(requested)
+                .map_err(|e| format!("setting MAC on {}: {e}", args.iface))?;
+        }
+        self.set_link_up()
+            .map_err(|e| format!("bringing {} up: {e}", args.iface))
+    }
+
+    fn set_link_up(&mut self) -> io::Result<()> {
         match &mut self.backend {
             Backend::Direct(netlink) => Ok(netlink.set_link_up(self.ifindex)?),
             Backend::Helper(remote) => remote.set_link_up(),
         }
     }
 
-    pub(super) fn set_mac(&mut self, mac: UnicastMac) -> io::Result<()> {
+    fn set_mac(&mut self, mac: UnicastMac) -> io::Result<()> {
         match &mut self.backend {
             Backend::Direct(netlink) => Ok(netlink.set_mac(self.ifindex, mac)?),
             Backend::Helper(remote) => remote.set_mac(mac),

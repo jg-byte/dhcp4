@@ -56,7 +56,7 @@ fn enforces_reservations_quarantine_and_option_omission() {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(pinned_mac, uip(10, 0, 10, 10))],
+        reservations: vec![test_support::reservation(pinned_mac, uip(10, 0, 10, 10))],
     })
     .unwrap();
 
@@ -83,11 +83,11 @@ fn enforces_reservations_quarantine_and_option_omission() {
     // Forged Decline from another MAC must not quarantine other_mac's offered IP.
     let mut decline = req(pinned_mac, MessageType::Decline, Some(offered));
     decline.server_id = Some(pool.config().server_id.get());
-    pool.handle(&decline, clock::millis(10_080));
+    assert_eq!(pool.handle(&decline, clock::millis(10_080)), None);
     // Legitimate Decline from other_mac quarantines .11 so next discover gets .12.
     assert!(!pool.take_dirty());
     decline.mac = other_mac;
-    pool.handle(&decline, clock::millis(10_100));
+    assert_eq!(pool.handle(&decline, clock::millis(10_100)), None);
     assert!(pool.take_dirty());
     let mut restored = Pool::new(pool.config().clone()).unwrap();
     assert_eq!(
@@ -191,8 +191,11 @@ fn exclusions_apply_to_requests_probes_reload_and_saved_leases() {
         assert!(!pool.owns_ip(addr(n)));
         assert!(!pool.commit(&client, addr(n), clock::secs(0)));
         assert!(
-            pool.replace_reservations(vec![(mac, uip(192, 0, 2, n))], clock::secs(0))
-                .is_err()
+            pool.set_reservations(
+                vec![test_support::reservation(mac, uip(192, 0, 2, n))],
+                clock::secs(0)
+            )
+            .is_err()
         );
     }
     let saved = "02:00:00:00:00:01 192.0.2.4 30\n";
@@ -223,7 +226,7 @@ fn reservation_reload_and_probe_policy_agree_on_eligible_addresses() {
     let ip = |n| uip(192, 0, 2, n);
     cfg.reservations_only = true;
     cfg.exclusions.insert(ip(11).get());
-    let fixed = ([2, 0, 0, 0, 0, 1], ip(20));
+    let fixed = test_support::reservation([2, 0, 0, 0, 0, 1], ip(20));
     cfg.reservations = vec![fixed];
     let mut pool = Pool::try_new(cfg).unwrap();
     for n in 9..=21 {
@@ -239,13 +242,9 @@ fn reservation_reload_and_probe_policy_agree_on_eligible_addresses() {
         assert_eq!(pool.owns_ip(address.get()), n == 20);
     }
 
-    let reserve = |n| vec![fixed, ([2, 0, 0, 0, 0, 2], ip(n))];
-    assert!(
-        pool.replace_reservations(reserve(11), clock::secs(0))
-            .is_err()
-    );
-    pool.replace_reservations(reserve(12), clock::secs(0))
-        .unwrap();
+    let reserve = |n| vec![fixed, test_support::reservation([2, 0, 0, 0, 0, 2], ip(n))];
+    assert!(pool.set_reservations(reserve(11), clock::secs(0)).is_err());
+    pool.set_reservations(reserve(12), clock::secs(0)).unwrap();
     assert!(pool.owns_ip(ip(12).get()));
     assert!(!pool.owns_ip(ip(11).get()));
 }
@@ -258,7 +257,7 @@ fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
     let other = [2, 0, 0, 0, 0, 2];
     let pinned = uip(192, 0, 2, 12);
     let old = uip(192, 0, 2, 11);
-    cfg.reservations = vec![(owner, pinned)];
+    cfg.reservations = vec![test_support::reservation(owner, pinned)];
     let mut pool = Pool::try_new(cfg).unwrap();
     assert_eq!(pool.addresses(clock::secs(0)).count(), 1);
     assert_eq!(
@@ -286,11 +285,11 @@ fn reservations_only_enforces_ownership_across_restart_and_live_changes() {
     );
     assert!(pool.commit(&Client::from(owner), pinned.get(), clock::secs(32)));
     assert!(matches!(
-        pool.replace_reservations(vec![], clock::secs(33)),
+        pool.set_reservations(vec![], clock::secs(33)),
         Err(ReservationError::Conflict { .. })
     ));
     pool.release(&Client::from(owner), pinned.get(), clock::secs(34));
-    pool.replace_reservations(vec![(other, old)], clock::secs(35))
+    pool.set_reservations(vec![test_support::reservation(other, old)], clock::secs(35))
         .unwrap();
     assert!(pool.step_pool(&known, clock::secs(36)).is_none());
     assert_eq!(
@@ -506,7 +505,8 @@ fn reserved_ips_stay_reserved_and_only_the_holder_can_decline() {
     for attacker_mac in [reserved_mac, [0x02, 0, 0, 0, 0, 0x02]] {
         let mut cfg = test_pool().config().clone();
         cfg.pool_end = uip(192, 0, 2, 11);
-        cfg.reservations.push((reserved_mac, reserved_ip));
+        cfg.reservations
+            .push(test_support::reservation(reserved_mac, reserved_ip));
         let mut pool = Pool::new(cfg).unwrap();
         let other = other_mac.into();
         let attacker = attacker_mac.into();
@@ -741,7 +741,8 @@ fn every_pool_state(mut check: impl FnMut(&Pool<NoAdmission>, MonoTime)) {
     const LENGTH: Duration = Duration::from_secs(10);
     const TICK: Duration = Duration::from_nanos(1);
     let mut cfg = test_pool().config().clone();
-    cfg.reservations.push((OWNER, uip(192, 0, 2, 10)));
+    cfg.reservations
+        .push(test_support::reservation(OWNER, uip(192, 0, 2, 10)));
     let base = Pool::try_with_rate_limiter(cfg, NoAdmission).unwrap();
     assert_eq!(base.slots.len(), SLOTS);
     for since_origin in [Duration::from_secs(1_000), Duration::MAX] {
@@ -775,7 +776,8 @@ fn every_pool_state(mut check: impl FnMut(&Pool<NoAdmission>, MonoTime)) {
                     }
                     for next_free in 0..SLOTS {
                         let mut pool = base.clone();
-                        for (i, (slot, lease)) in pool.slots.iter_mut().zip(state).enumerate() {
+                        let slots = pool.slots.iter_mut().zip(state).enumerate();
+                        for (i, (slot, lease)) in slots {
                             slot.lease = match lease {
                                 Lease::Probing(p) => Lease::Probing(Probe {
                                     id: probe_id(i),
@@ -807,7 +809,8 @@ fn release_and_decline_match_their_specification_in_every_state() {
     every_pool_state(|start, now| {
         let before = leases(start);
         for client in &four_clients() {
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 let mut pool = start.clone();
                 pool.release(client, ip, now);
                 let mut released = before;
@@ -864,7 +867,8 @@ fn restore_matches_its_specification_in_every_state() {
         for client in &four_clients() {
             let owner = client.mac == OWNER;
             let holds_one = before.iter().any(|l| live_holder(l, now) == Some(*client));
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 let free = named < SLOTS
                     && live_holder(&before[named], now).is_none()
                     && !withheld(&before[named], now);
@@ -1050,7 +1054,7 @@ fn valid_range_endpoints_cannot_span_an_unusable_block() {
 #[test]
 fn pool_size_stops_at_its_limit() {
     let start = uip(10, 0, 1, 0);
-    let reserved = ([2, 0, 0, 0, 0, 1], uip(10, 0, 0, 2));
+    let reserved = test_support::reservation([2, 0, 0, 0, 0, 1], uip(10, 0, 0, 2));
     let with = |size: usize, reservations| {
         let last = u32::from(start.get()) + u32::try_from(size).unwrap() - 1;
         Pool::try_new(PoolConfig {
@@ -1183,7 +1187,8 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                     && (i == 0) == owner
             };
 
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 // Commit: binds the named slot if the client may hold it (an
                 // address still being probed was never offered), and frees the
                 // client's other live slot.
@@ -1214,13 +1219,10 @@ fn offer_and_commit_match_their_specification_in_every_state() {
             }
 
             // Test a DISCOVER without a requested address once per client and state.
-            for (named, requested) in NAMED_IPS.map(Some).into_iter().chain([None]).enumerate() {
-                for probe in [false, true] {
-                    let discovery = if probe {
-                        Assign::AfterProbe
-                    } else {
-                        Assign::Directly
-                    };
+            let requested_addresses = NAMED_IPS.map(Some).into_iter().chain([None]).enumerate();
+            for (named, requested) in requested_addresses {
+                for discovery in [Assign::Directly, Assign::AfterProbe] {
+                    let probe = discovery == Assign::AfterProbe;
                     let mut pool = start.clone();
                     let allocation = pool.allocate_offer(client, requested, now, discovery);
                     let after = leases(&pool);
@@ -1258,7 +1260,8 @@ fn offer_and_commit_match_their_specification_in_every_state() {
                                 "{context}"
                             );
                         }
-                        for j in (0..SLOTS).filter(|&j| j != i) {
+                        let other_slots = (0..SLOTS).filter(|&j| j != i);
+                        for j in other_slots {
                             assert_eq!(after[j], before[j], "{context}");
                         }
                         if held.is_none() && requested.is_some() && named < SLOTS && usable(named) {
@@ -1297,7 +1300,8 @@ fn finishing_a_probe_matches_its_specification_in_every_state() {
     every_pool_state(|start, now| {
         let before = leases(start);
         for client in &four_clients() {
-            for (named, &ip) in NAMED_IPS.iter().enumerate() {
+            let addresses = NAMED_IPS.iter().enumerate();
+            for (named, &ip) in addresses {
                 // This slot's probe, another slot's, and one never issued.
                 for id in [
                     probe_id(named),
@@ -1440,7 +1444,7 @@ fn reserved_addresses_stay_quarantined_even_outside_dynamic_range() {
         let ip = uip(192, 0, 2, last);
         let mac = [2; 6];
         let mut cfg = test_pool().config().clone();
-        cfg.reservations.push((mac, ip));
+        cfg.reservations.push(test_support::reservation(mac, ip));
         let mut pool = Pool::new(cfg).unwrap();
         let discover = req(mac, MessageType::Discover, None);
         assert_eq!(
@@ -1568,7 +1572,7 @@ fn restore_skips_invalid_records_and_withholds_reservation_conflicts() {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(pinned_mac, pinned_ip)],
+        reservations: vec![test_support::reservation(pinned_mac, pinned_ip)],
     };
     let mut pool = Pool::new(cfg.clone()).unwrap();
     let m1 = [2, 0, 0, 0, 0, 1];
@@ -1720,7 +1724,10 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![([2, 0, 0, 0, 0, 0xaa], uip(10, 0, 99, 10))],
+        reservations: vec![test_support::reservation(
+            [2, 0, 0, 0, 0, 0xaa],
+            uip(10, 0, 99, 10),
+        )],
     };
     assert!(Pool::new(bad_cfg).is_none());
 
@@ -1745,7 +1752,7 @@ fn rejects_path_traversal_ifaces_bad_subnets_and_preserves_bound_reserved_lease(
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(pinned_mac, pinned_ip)],
+        reservations: vec![test_support::reservation(pinned_mac, pinned_ip)],
     })
     .unwrap();
     assert!(pool.commit(&pinned_mac.into(), pinned_ip.get(), clock::secs(100)));
@@ -1889,7 +1896,7 @@ fn reserved_mac_reclaims_static_ip_across_option61_changes() {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(res_mac, uip(192, 0, 2, 10))],
+        reservations: vec![test_support::reservation(res_mac, uip(192, 0, 2, 10))],
     })
     .unwrap();
     let cid_a = ClientId::from_bytes(&[1, 0xaa, 0xbb]).unwrap();
@@ -2222,7 +2229,8 @@ fn each_conflict_quarantines_only_its_own_address() {
             "{} probed twice",
             next.addr()
         );
-        for (idx, slot) in pool.slots.iter().enumerate() {
+        let slots = pool.slots.iter().enumerate();
+        for (idx, slot) in slots {
             let ip = pool.ip_of(idx);
             match slot.active(clock::secs(11)) {
                 Lease::Quarantined(_) => assert!(conflicted.contains(&ip), "{ip}"),
@@ -2286,7 +2294,8 @@ fn a_reservation_alone_binds_nothing_when_assigning_after_probes() {
     let owner = [2, 0, 0, 0, 0, 0x99];
     let reserved = uip(192, 0, 2, 11);
     let mut cfg = test_pool().config().clone();
-    cfg.reservations.push((owner, reserved));
+    cfg.reservations
+        .push(test_support::reservation(owner, reserved));
     let server_id = cfg.server_id.get();
     let init_reboot = req(owner, MessageType::Request, Some(reserved.get()));
     let renew = Packet {
@@ -2438,7 +2447,7 @@ fn reload_preserves_pending_probes_offers_and_quarantines() {
             address,
             state: actual,
             remaining,
-        }) = pool.replace_reservations(vec![(other, ip)], now)
+        }) = pool.set_reservations(vec![test_support::reservation(other, ip)], now)
         else {
             panic!("expected a conflict with {state:?}")
         };
@@ -2447,14 +2456,14 @@ fn reload_preserves_pending_probes_offers_and_quarantines() {
         assert_eq!(pool.config(), &before);
     };
     conflict(&mut pool, clock::secs(1), AddressState::Probing);
-    pool.replace_reservations(vec![(owner, ip)], clock::secs(1))
+    pool.set_reservations(vec![test_support::reservation(owner, ip)], clock::secs(1))
         .unwrap();
     assert!(matches!(
         pool.finish_probe(pending, ProbeOutcome::NoConflict, clock::secs(2)),
         Some(Action::Reply(..))
     ));
     conflict(&mut pool, clock::secs(3), AddressState::Offered);
-    pool.replace_reservations(vec![], clock::secs(3)).unwrap();
+    pool.set_reservations(vec![], clock::secs(3)).unwrap();
     assert!(pool.decline(
         &Client {
             mac: owner,
@@ -2464,7 +2473,7 @@ fn reload_preserves_pending_probes_offers_and_quarantines() {
         clock::secs(4)
     ));
     conflict(&mut pool, clock::secs(5), AddressState::Quarantined);
-    pool.replace_reservations(vec![(other, ip)], clock::secs(604))
+    pool.set_reservations(vec![test_support::reservation(other, ip)], clock::secs(604))
         .unwrap();
 }
 
@@ -2482,16 +2491,18 @@ fn reload_updates_policy_in_place_without_moving_a_binding() {
 
     // A free target still conflicts when the proposed owner is bound elsewhere.
     assert!(matches!(
-        pool.replace_reservations(vec![(mac, pool.config().pool_end)], clock::secs(1)),
+        pool.set_reservations(
+            vec![test_support::reservation(mac, pool.config().pool_end)],
+            clock::secs(1)
+        ),
         Err(ReservationError::Conflict {
             state: AddressState::Bound,
             ..
         })
     ));
     assert_eq!(pool.config().reservations, []);
-    for reservations in [vec![(mac, ip)], vec![]] {
-        pool.replace_reservations(reservations, clock::secs(1))
-            .unwrap();
+    for reservations in [vec![test_support::reservation(mac, ip)], vec![]] {
+        pool.set_reservations(reservations, clock::secs(1)).unwrap();
         assert_eq!(pool.slots.as_ptr(), slots);
         assert_eq!(pool.slots[0].lease, lease);
         assert_eq!(pool.dump_leases(clock::secs(1)), before);
@@ -2499,15 +2510,18 @@ fn reload_updates_policy_in_place_without_moving_a_binding() {
     }
     assert!(pool.commit(&client, ip.get(), clock::secs(2)));
     pool.release(&client, ip.get(), clock::secs(3));
-    pool.replace_reservations(vec![(mac, pool.config().pool_end)], clock::secs(3))
-        .unwrap();
+    pool.set_reservations(
+        vec![test_support::reservation(mac, pool.config().pool_end)],
+        clock::secs(3),
+    )
+    .unwrap();
 }
 
 #[test]
 fn reload_preserves_fixed_addresses_and_retired_claims() {
     let mut cfg = test_pool().config().clone();
-    let fixed = ([2, 0, 0, 0, 0, 1], uip(192, 0, 2, 50));
-    let owner = ([2, 0, 0, 0, 0, 2], cfg.pool_start);
+    let fixed = test_support::reservation([2, 0, 0, 0, 0, 1], uip(192, 0, 2, 50));
+    let owner = test_support::reservation([2, 0, 0, 0, 0, 2], cfg.pool_start);
     cfg.reservations = vec![fixed, owner];
     let mut pool = Pool::new(cfg).unwrap();
     assert_eq!(
@@ -2515,20 +2529,25 @@ fn reload_preserves_fixed_addresses_and_retired_claims() {
         1
     );
     assert!(matches!(pool.slots[0].lease, Lease::Retired(_)));
-    for invalid in [vec![owner], vec![owner, ([2, 0, 0, 0, 0, 4], fixed.1)]] {
+    for invalid in [
+        vec![owner],
+        vec![
+            owner,
+            test_support::reservation([2, 0, 0, 0, 0, 4], fixed.ip),
+        ],
+    ] {
         assert_eq!(
-            pool.replace_reservations(invalid, clock::secs(1)),
+            pool.set_reservations(invalid, clock::secs(1)),
             Err(ReservationError::RequiresRestart)
         );
     }
     assert!(matches!(
-        pool.replace_reservations(vec![fixed], clock::secs(1)),
+        pool.set_reservations(vec![fixed], clock::secs(1)),
         Err(ReservationError::Conflict {
             state: AddressState::Quarantined,
             ..
         })
     ));
-    pool.replace_reservations(vec![fixed], clock::secs(60))
-        .unwrap();
+    pool.set_reservations(vec![fixed], clock::secs(60)).unwrap();
     assert_eq!(pool.config().reservations, [fixed]);
 }

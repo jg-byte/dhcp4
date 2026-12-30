@@ -153,11 +153,7 @@ impl ServerReply {
     /// lease invariants, and `cfg.deny_cidrs` once at the ingress boundary.
     #[must_use]
     fn parse(pkt: &Packet, expected_xid: u32, cfg: &ClientConfig<'_>) -> Option<Self> {
-        if !crate::resilience::reply_envelope_matches(
-            pkt.op == OP_BOOTREPLY,
-            pkt.mac == cfg.mac,
-            pkt.xid == expected_xid,
-        ) {
+        if pkt.op != OP_BOOTREPLY || pkt.mac != cfg.mac || pkt.xid != expected_xid {
             return None;
         }
         if let (Some(expected), Some(got)) = (cfg.client_id, pkt.client_id.as_ref())

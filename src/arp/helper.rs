@@ -28,7 +28,7 @@ pub use options::Options;
 #[cfg(target_os = "linux")]
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     match crate::cli::arp_helper_service()? {
-        Some((options, identity)) => linux::run_as(&options, identity),
+        Some((options, identity)) => linux::run_as(options, identity),
         None => Ok(()),
     }
 }

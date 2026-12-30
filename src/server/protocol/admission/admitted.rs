@@ -101,18 +101,18 @@ impl Access {
 
 /// A successful admission cannot be applied to another pool, another
 /// packet, or another point in time. Applying it consumes the borrow.
-pub(in crate::server) struct Admitted<'a, L> {
-    pub(super) pool: &'a mut Pool<L>,
-    pub(super) packet: &'a Packet,
+pub(in crate::server) struct Admitted<'request, L> {
+    pub(super) pool: &'request mut Pool<L>,
+    pub(super) packet: &'request Packet,
     pub(super) now: MonoTime,
     pub(super) access: Access,
 }
 
-impl<'a, L> Admitted<'a, L> {
+impl<'request, L> Admitted<'request, L> {
     /// Without sender metadata only locally attached clients are eligible.
     pub(in crate::server::protocol) fn local(
-        pool: &'a mut Pool<L>,
-        pkt: &'a Packet,
+        pool: &'request mut Pool<L>,
+        pkt: &'request Packet,
         now: MonoTime,
     ) -> Option<Self> {
         if !pkt.giaddr.is_unspecified()

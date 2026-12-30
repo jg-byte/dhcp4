@@ -161,11 +161,11 @@ fn the_policy_allows_only_the_clients_own_changes() {
         no_default_route: false,
         metric: NonZeroU32::new(1024).unwrap(),
         mac: Some(mac),
-        deny_cidrs: vec![Ipv4Cidr::parse("10.0.0.0/8").unwrap()],
+        deny_cidrs: &[Ipv4Cidr::parse("10.0.0.0/8").unwrap()],
     };
     let strict = Policy {
         require_gateway: true,
-        ..policy.clone()
+        ..policy
     };
     let no_route = Request::Apply(Ipv4Assignment {
         ip: ip("198.51.100.10"),
@@ -177,7 +177,7 @@ fn the_policy_allows_only_the_clients_own_changes() {
     assert_eq!(strict.check(&no_route), Err(Refusal::Denied));
     let suppressed = Policy {
         no_default_route: true,
-        ..strict.clone()
+        ..strict
     };
     for request in requests() {
         assert_eq!(policy.check(&request), Ok(()), "{request:?}");
@@ -212,7 +212,7 @@ fn the_policy_allows_only_the_clients_own_changes() {
             );
             let disabled = Policy {
                 accept_mtu: false,
-                ..policy.clone()
+                ..policy
             };
             assert_eq!(disabled.check(&request), Err(Refusal::Mtu));
         }
@@ -221,7 +221,7 @@ fn the_policy_allows_only_the_clients_own_changes() {
     assert_eq!(policy.check(&Request::SetMac(other)), Err(Refusal::Mac));
     let unset = Policy {
         mac: None,
-        ..policy.clone()
+        ..policy
     };
     assert_eq!(unset.check(&Request::SetMac(mac)), Err(Refusal::Mac));
     let prefix = PrefixLen::new(24).unwrap();
@@ -247,7 +247,7 @@ fn the_policy_allows_only_the_clients_own_changes() {
         expires_at: deadline(),
     });
     let deny_12 = Policy {
-        deny_cidrs: vec![Ipv4Cidr::parse("12.34.0.0/16").unwrap()],
+        deny_cidrs: &[Ipv4Cidr::parse("12.34.0.0/16").unwrap()],
         ..policy
     };
     assert_eq!(deny_12.check(&covering), Err(Refusal::Denied));

@@ -51,6 +51,7 @@ impl Gcra {
     }
 
     /// Return `true` if a packet arriving at `now` conforms to the rate/burst.
+    #[must_use]
     pub fn allow(&mut self, now: MonoTime) -> bool {
         let pending = self.pending(now);
         if pending > self.tolerance {
@@ -110,6 +111,7 @@ impl PerMacGcra {
     }
 
     /// Return `true` if `mac` conforms to its per-client rate/burst at `now`.
+    #[must_use]
     pub fn allow(&mut self, mac: [u8; 6], now: MonoTime) -> bool {
         self.buckets[Self::bucket(mac)].allow(now)
     }

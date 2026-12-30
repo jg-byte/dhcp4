@@ -217,10 +217,22 @@ pub struct LeaseTimers {
 
 impl LeaseTimers {
     /// Timers for a lease of `raw_lease` seconds, using the server's T1 and T2
-    /// where they are in order. `None` if the lease is too short.
+    /// where they are in order (RFC 2131 Section 4.4.5). Returns `None`
+    /// if the lease is too short.
     #[must_use]
     pub fn new(raw_lease: u32, hint_t1: Option<u32>, hint_t2: Option<u32>) -> Option<Self> {
-        let (lease, t1, t2) = compute_timers(raw_lease, hint_t1, hint_t2)?;
+        if raw_lease < MIN_LEASE_SECS {
+            return None;
+        }
+        let lease = raw_lease.min(MAX_LEASE_SECS);
+        let default_t1 = lease / 2;
+        let default_t2 = lease - (lease / 8);
+        let (t1, t2) = match (hint_t1, hint_t2) {
+            (Some(a), Some(b)) if a > 0 && a < b && b < lease => (a, b),
+            (Some(a), None) if a > 0 && a < default_t2 => (a, default_t2),
+            (None, Some(b)) if default_t1 < b && b < lease => (default_t1, b),
+            _ => (default_t1, default_t2),
+        };
         Some(Self { lease, t1, t2 })
     }
 
@@ -457,6 +469,7 @@ pub struct Lease {
 
 /// Why a reply does not contain an acceptable lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LeaseError {
     /// The packet is not a reply from a server.
     NotReply,
@@ -528,31 +541,6 @@ pub fn is_usable_unicast_ipv4(ip: Ipv4Addr) -> bool {
 #[must_use]
 pub fn mask_to_prefix(mask: Ipv4Addr) -> Option<u8> {
     PrefixLen::from_mask(mask).map(PrefixLen::get)
-}
-
-/// Compute strictly ordered `(lease_secs, t1_secs, t2_secs)` with
-/// `0 < t1_secs < t2_secs < lease_secs`, honoring valid server T1/T2 hints
-/// when provided (RFC 2131 Section 4.4.5). Durations below [`MIN_LEASE_SECS`] are
-/// rejected; durations above [`MAX_LEASE_SECS`] are clamped downward.
-#[must_use]
-pub fn compute_timers(
-    raw_lease: u32,
-    hint_t1: Option<u32>,
-    hint_t2: Option<u32>,
-) -> Option<(u32, u32, u32)> {
-    if raw_lease < MIN_LEASE_SECS {
-        return None;
-    }
-    let lease = raw_lease.min(MAX_LEASE_SECS);
-    let default_t1 = lease / 2;
-    let default_t2 = lease - (lease / 8);
-    let (t1, t2) = match (hint_t1, hint_t2) {
-        (Some(a), Some(b)) if a > 0 && a < b && b < lease => (a, b),
-        (Some(a), None) if a > 0 && a < default_t2 => (a, default_t2),
-        (None, Some(b)) if default_t1 < b && b < lease => (default_t1, b),
-        _ => (default_t1, default_t2),
-    };
-    Some((lease, t1, t2))
 }
 
 /// Minimum `RENEWING` / `REBINDING` retransmission delay (RFC 2131 Section 4.4.5).

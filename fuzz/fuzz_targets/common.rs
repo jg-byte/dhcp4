@@ -10,10 +10,10 @@ use std::net::Ipv4Addr;
 use dhcp4::wire::{HEADER_LEN, OPT_END, OPT_PAD};
 
 /// One option occurrence: code, offset of the code byte, payload.
-pub struct Opt<'a> {
+pub struct Opt<'payload> {
     pub code: u8,
     pub at: usize,
-    pub data: &'a [u8],
+    pub data: &'payload [u8],
 }
 
 /// Options in wire order up to END (or the end of the buffer), plus END's

@@ -95,11 +95,11 @@ impl Management {
         };
         // Remove in reverse so swapping the last client into a free slot
         // never changes which remaining client a readiness bit describes.
-        for (at, &ready) in ready.peers[..self.connections.len()]
+        let peers_in_reverse = ready.peers[..self.connections.len()]
             .iter()
             .enumerate()
-            .rev()
-        {
+            .rev();
+        for (at, &ready) in peers_in_reverse {
             if ready && !self.answer(at, lanes, &ctx, now) {
                 self.connections.swap_remove(at);
             }

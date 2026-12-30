@@ -133,6 +133,7 @@ pub struct Response {
 
 /// Why a message was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The message has the first length instead of the second.
     #[error("a message of {0} bytes, not {1}")]

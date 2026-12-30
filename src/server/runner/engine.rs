@@ -114,17 +114,17 @@ pub enum ServerAction {
 ///
 /// ```
 /// use dhcp4::config::ServerOptions;
-/// use dhcp4::server::{MonoTime, Server, parse_pool_spec};
+/// use dhcp4::server::{self, MonoTime, Server};
 ///
-/// let pool = parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
-/// let options = ServerOptions::new([pool], None).unwrap();
-/// let server = Server::new(options).unwrap();
+/// let pool = server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
+/// let options = ServerOptions::try_new([pool], None).unwrap();
+/// let server = Server::try_new(options).unwrap();
 /// assert_eq!(server.pools().count(), 1);
 /// assert_eq!(server.timeout(MonoTime::default()), None);
 /// ```
-pub struct Server<'s, L = LocalRateLimiter, S: ?Sized = dyn LeaseStore + Send + 's> {
+pub struct Server<'store, L = LocalRateLimiter, S: ?Sized = dyn LeaseStore + Send + 'store> {
     pub(super) lanes: Vec<Lane<L>>,
-    store: Option<&'s mut S>,
+    store: Option<&'store mut S>,
     probes: Option<Probes>,
     pub(super) probes_failed: u64,
 }
@@ -144,9 +144,9 @@ pub(super) fn group<L>(pools: Vec<(IfaceName, Pool<L>)>) -> Vec<Lane<L>> {
 
 impl<L: RateLimiter> Server<'static, L> {
     /// Start an in-memory server. Refuse a configured lease directory so
-    /// persistence cannot accidentally be disabled. Use [`Self::with_store`]
+    /// persistence cannot accidentally be disabled. Use [`Self::try_with_store`]
     /// to supply storage, or the Linux runner to open the directory.
-    pub fn new(options: ServerOptions<L>) -> io::Result<Self> {
+    pub fn try_new(options: ServerOptions<L>) -> io::Result<Self> {
         if options.lease_dir().is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -157,18 +157,18 @@ impl<L: RateLimiter> Server<'static, L> {
     }
 }
 
-impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
+impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
     /// Restore each interface once, before accepting any traffic. An explicit
     /// store replaces the daemon's lease directory. Startup fails if the server
     /// cannot read the leases or commit required cleanup and policy changes.
-    pub fn with_store(options: ServerOptions<L>, store: &'s mut S) -> io::Result<Self> {
+    pub fn try_with_store(options: ServerOptions<L>, store: &'store mut S) -> io::Result<Self> {
         Self::start(group(options.pools), options.arp_probe, Some(store))
     }
 
     pub(super) fn start(
         mut lanes: Vec<Lane<L>>,
         probe: bool,
-        mut store: Option<&'s mut S>,
+        mut store: Option<&'store mut S>,
     ) -> io::Result<Self> {
         if let Some(store) = store.as_deref_mut() {
             for lane in &mut lanes {
@@ -329,6 +329,7 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
         clippy::needless_pass_by_value,
         reason = "consume the single-use probe handle"
     )]
+    #[must_use]
     pub fn finish_probe(
         &mut self,
         request: ProbeRequest,
@@ -372,7 +373,7 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
             if link.failed_at.is_some() && outcome == ProbeOutcome::NoConflict {
                 // Release the hold and count the failed allocation. The
                 // adapter already has a valid no-conflict result to report.
-                link.pools[pool].finish_probe(offer, ProbeOutcome::Failed, now);
+                let _ = link.pools[pool].finish_probe(offer, ProbeOutcome::Failed, now);
                 return Ok(None);
             }
             let next = link.pools[pool].resolve_probe(
@@ -463,5 +464,6 @@ impl<'s, L, S: LeaseStore + ?Sized> Server<'s, L, S> {
 }
 
 fn fail<L>(lanes: &mut [Lane<L>], probe: Probe, now: MonoTime) {
-    lanes[probe.lane].pools[probe.pool].finish_probe(probe.offer, ProbeOutcome::Failed, now);
+    let _ =
+        lanes[probe.lane].pools[probe.pool].finish_probe(probe.offer, ProbeOutcome::Failed, now);
 }

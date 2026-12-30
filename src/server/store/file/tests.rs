@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{BootClock, FileLeaseStore, IfaceName, LeaseBatch, LeaseRecord, LeaseStore};
 use crate::test_support::TempDirGuard;
 
-fn commit(store: &mut dyn LeaseStore, iface: &IfaceName, rows: &str) -> io::Result<()> {
+fn commit(store: &mut impl LeaseStore, iface: &IfaceName, rows: &str) -> io::Result<()> {
     store.commit(
         iface,
         LeaseBatch {
@@ -66,12 +66,12 @@ fn failed_rebase_preserves_the_snapshot_and_blocks_startup() {
     let pool =
         server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
     let mut store = FileLeaseStore::open(&dir.0, "new", || Duration::from_secs(20)).unwrap();
-    let options = || ServerOptions::new([pool.clone()], None).unwrap();
-    assert!(Server::with_store(options(), &mut store).is_err());
+    let options = || ServerOptions::try_new([pool.clone()], None).unwrap();
+    assert!(Server::try_with_store(options(), &mut store).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 
     std::fs::remove_dir(temp).unwrap();
-    let server = Server::with_store(options(), &mut store).unwrap();
+    let server = Server::try_with_store(options(), &mut store).unwrap();
     assert_eq!(
         server.timeout(crate::server::MonoTime::default()),
         Some(Duration::from_secs(60))

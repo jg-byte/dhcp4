@@ -577,7 +577,7 @@ pub(crate) fn server_service() -> Result<Option<(ServerOptions, Identity)>, Box<
 impl ServerSettings {
     fn resolve(self) -> Result<Invocation<ServerOptions>, Box<dyn Error>> {
         self.files.resolve(ServerOptions::from_json, || {
-            let mut options = ServerOptions::new(self.inline.pools, self.inline.lease_dir)?;
+            let mut options = ServerOptions::try_new(self.inline.pools, self.inline.lease_dir)?;
             if let Some(backend) = self.inline.lease_backend {
                 options = options.with_lease_backend(backend)?;
             }
