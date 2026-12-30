@@ -506,14 +506,7 @@ fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
         ..packet(mac, MessageType::Request)
     };
     let ask = |lane: &mut Lane, pkt: &Packet, name, now| {
-        lane.handle::<dyn LeaseStore>(
-            (pkt, name),
-            origin,
-            now,
-            Assign::Directly,
-            None,
-            &mut String::new(),
-        )
+        lane.handle::<dyn LeaseStore>((pkt, name), origin, now, Assign::Directly, None)
     };
     assert!(ask(lane, &renew, Some("printer"), at(1)).is_some());
     let request = Request::NamedInventory { cursor: 0 };
@@ -672,6 +665,14 @@ fn reload_is_atomic_across_pools_and_reports_only_the_blocking_claim() {
     for link in &links {
         assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
     }
+    links[1].failed_at = Some(at(599));
+    let blocked = reload(&mut links, &ctx(true), at(600), &change);
+    assert_eq!(blocked["error"], "storageUnavailable");
+    assert_eq!(blocked["interface"], "lan1");
+    for link in &links {
+        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+    }
+    links[1].failed_at = None;
     let applied = reload(&mut links, &ctx(true), at(600), &change);
     assert_eq!(applied, json!({"version":2,"applied":true,"pools":2}));
     assert_eq!(links[0].pools[0].config().reservations, []);

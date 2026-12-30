@@ -71,6 +71,9 @@ pub enum ConfigError {
     /// The named setting is not a usable path.
     #[error("invalid {0} path")]
     Path(&'static str),
+    /// A backend was selected without a storage directory.
+    #[error("leaseBackend requires leaseDir")]
+    MissingLeaseDir,
     /// No pool is configured.
     #[error("at least one pool is required")]
     Empty,
@@ -298,11 +301,23 @@ pub struct ArpHelper {
     pub helper_uid: u32,
 }
 
+/// Persistent storage used by the daemon when a lease directory is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum LeaseBackend {
+    /// A single SQLite database with one row per interface and address.
+    #[default]
+    Sqlite,
+    /// One atomically replaced text file per interface.
+    File,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServerFile {
     pools: Vec<Object<PoolSpec>>,
     lease_dir: Option<PathBuf>,
+    lease_backend: Option<LeaseBackend>,
     #[serde(default)]
     arp_probe: bool,
     arp_helper: Option<ArpHelper>,
@@ -316,7 +331,7 @@ struct ServerFile {
 /// A validated set of per-interface lease pools, ready to serve.
 pub struct ServerOptions<L = LocalRateLimiter> {
     pub(crate) pools: Vec<(IfaceName, Pool<L>)>,
-    pub(crate) lease_dir: Option<PathBuf>,
+    pub(crate) storage: Option<(PathBuf, LeaseBackend)>,
     pub(crate) arp_probe: bool,
     pub(crate) arp_helper: Option<ArpHelper>,
     pub(crate) control: bool,
@@ -369,6 +384,9 @@ impl ServerOptions {
             .with_arp_probe(file.arp_probe)
             .with_control(file.control)
             .with_reservation_reload(file.allow_reservation_reload)?;
+        if let Some(backend) = file.lease_backend {
+            config = config.with_lease_backend(backend)?;
+        }
         config.inventory_uid = file.inventory_uid;
         config.with_arp_channel(file.arp_helper)
     }
@@ -416,7 +434,7 @@ impl<L: RateLimiter> ServerOptions<L> {
         }
         Ok(Self {
             pools: checked,
-            lease_dir,
+            storage: lease_dir.map(|dir| (dir, LeaseBackend::default())),
             arp_probe: false,
             arp_helper: None,
             control: false,
@@ -530,6 +548,19 @@ impl<L> ServerOptions<L> {
     /// Directory leases are saved in, if any.
     #[must_use]
     pub fn lease_dir(&self) -> Option<&Path> {
-        self.lease_dir.as_deref()
+        self.storage.as_ref().map(|(dir, _)| dir.as_path())
+    }
+
+    /// Select the persistent backend. Requires a configured directory.
+    pub fn with_lease_backend(mut self, backend: LeaseBackend) -> Result<Self, ConfigError> {
+        let (_, choice) = self.storage.as_mut().ok_or(ConfigError::MissingLeaseDir)?;
+        *choice = backend;
+        Ok(self)
+    }
+
+    /// Resolved daemon storage, or none for an in-memory server.
+    #[must_use]
+    pub fn lease_backend(&self) -> Option<LeaseBackend> {
+        self.storage.as_ref().map(|(_, choice)| *choice)
     }
 }

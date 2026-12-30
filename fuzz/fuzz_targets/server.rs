@@ -29,7 +29,6 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use arbitrary::Arbitrary;
-use libfuzzer_sys::fuzz_target;
 use dhcp4::lease::{MIN_LEASE_SECS, UnicastIpv4};
 use dhcp4::server::{
     Action, Assign, DEFAULT_RELAY_HOPS, MonoTime, Origin, Pool, PoolConfig, Relay, ReplyTarget,
@@ -39,6 +38,7 @@ use dhcp4::wire::{
     Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_MESSAGE_TYPE,
     OPT_RELAY_AGENT_INFO, OPT_REQUESTED_IP, OPT_SERVER_ID, decode,
 };
+use libfuzzer_sys::fuzz_target;
 
 const SERVER: [u8; 4] = [10, 0, 30, 1];
 
@@ -221,10 +221,7 @@ fuzz_target!(|input: Input| {
     let mut now = MonoTime::new(elapsed);
     if let Some(text) = &input.lease_file {
         pool.load_leases(text, now);
-        assert!(
-            pool.invariant_holds(now),
-            "invariant broken by load_leases"
-        );
+        assert!(pool.invariant_holds(now), "invariant broken by load_leases");
     }
 
     for ev in input.events.iter().take(256) {
@@ -245,9 +242,19 @@ fuzz_target!(|input: Input| {
                 let prior = pool.config().clone();
                 let saved = pool.dump_leases(now);
                 let range = prior.pool_start.get()..=prior.pool_end.get();
-                let fixed = prior.reservations.iter().copied().filter(|(_, ip)| !range.contains(&ip.get()));
-                let edits = entries.iter().take(4).map(|&(m, o)| (mac(m), uip(local(o))));
-                if pool.replace_reservations(fixed.chain(edits).collect(), now).is_err() {
+                let fixed = prior
+                    .reservations
+                    .iter()
+                    .copied()
+                    .filter(|(_, ip)| !range.contains(&ip.get()));
+                let edits = entries
+                    .iter()
+                    .take(4)
+                    .map(|&(m, o)| (mac(m), uip(local(o))));
+                if pool
+                    .replace_reservations(fixed.chain(edits).collect(), now)
+                    .is_err()
+                {
                     assert_eq!(pool.config(), &prior);
                 }
                 assert_eq!(pool.dump_leases(now), saved);
@@ -270,10 +277,7 @@ fuzz_target!(|input: Input| {
             hops: wire[3],
         };
         let res = pool.handle_from(&pkt, origin, now, Assign::Directly);
-        assert!(
-            pool.invariant_holds(now),
-            "invariant broken by {pkt:?}"
-        );
+        assert!(pool.invariant_holds(now), "invariant broken by {pkt:?}");
 
         let Some(Action::Reply(target, raw, len)) = res else {
             continue;

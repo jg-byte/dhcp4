@@ -89,6 +89,9 @@ impl Reload {
                 .position(|l| l.iface == change.iface)
                 .ok_or(unknown)?;
             let link = &lanes[lane];
+            if link.failed_at.is_some() {
+                return Err(ReloadError::StorageUnavailable(target));
+            }
             let mut matches = link.pools.iter().enumerate().filter(|(_, pool)| {
                 let cfg = pool.config();
                 cfg.server_id.address() == change.server

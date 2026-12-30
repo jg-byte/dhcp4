@@ -169,7 +169,7 @@ on `eth2`. Give the interfaces the static addresses `192.168.50.1/24` and
 
 | Setting | Effect |
 | --- | --- |
-| `leaseDir` | Saves leases so they survive a restart. |
+| `leaseDir` | Saves leases in SQLite so they survive a restart. Set `leaseBackend` to `"file"` for text snapshots. |
 | `control` | Lets root query the server with `dhcp4ctl`. |
 | `arpProbe`, `arpHelper` | Checks through `dhcp4arp` that an address is unused before offering it. |
 | `router`, `dns` | Advertises the router as gateway and DNS server. Run a DNS resolver there or use another resolver's address. |

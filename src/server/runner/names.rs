@@ -5,22 +5,39 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use crate::server::{Decision, Lease, MonoTime, Pool, Reply, ReplyDecision};
+use crate::server::{Client, Decision, Lease, MonoTime, Pool, Reply, ReplyDecision};
 use crate::wire::{Hostname, MessageType, Packet, UnicastMac};
 
 // Pools on an interface have disjoint subnets. Their order is fixed at
 // startup, and reservation reloads change owners in place without moving
-// slots. These indices let us check the binding without storing another ID.
+// slots. A retry can replace the owner without an ACK, so the name also
+// carries the identity of the client that advertised it.
 struct Entry {
     pool: usize,
     slot: usize,
     name: Hostname,
+    owner: Client,
 }
 
 #[derive(Default)]
 pub(super) struct ClientNames(BTreeMap<Ipv4Addr, Entry>);
 
 impl ClientNames {
+    pub(super) fn active<L>(
+        &self,
+        pools: &[Pool<L>],
+        ip: Ipv4Addr,
+        now: MonoTime,
+    ) -> Option<&Hostname> {
+        let entry = self.0.get(&ip)?;
+        matches!(
+            pools[entry.pool].slots[entry.slot].active(now),
+            Lease::Bound(b) if b.client == entry.owner
+        )
+        .then_some(&entry.name)
+    }
+
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn get(&self, ip: Ipv4Addr) -> Option<&Hostname> {
         self.0.get(&ip).map(|entry| &entry.name)
     }
@@ -29,7 +46,7 @@ impl ClientNames {
         self.0.retain(|_, entry| {
             matches!(
                 pools[entry.pool].slots[entry.slot].active(now),
-                Lease::Bound(_)
+                Lease::Bound(b) if b.client == entry.owner
             )
         });
     }
@@ -53,7 +70,7 @@ impl ClientNames {
         (binding.client.mac == pkt.mac && binding.client.id == pkt.client_id).then_some(ip)
     }
 
-    // A changed holder loses the old name even if saving the new lease fails.
+    // A name belongs only to the holder of a confirmed binding.
     pub(super) fn prepare_ack<L>(
         &mut self,
         pool: &Pool<L>,
@@ -88,8 +105,17 @@ impl ClientNames {
         if UnicastMac::new(mac).is_some()
             && let Some(name) = Hostname::parse(name)
             && let Some(slot) = pools[pool].index_of(ip)
+            && let Lease::Bound(binding) = pools[pool].slots[slot].lease
         {
-            self.0.insert(ip, Entry { pool, slot, name });
+            self.0.insert(
+                ip,
+                Entry {
+                    pool,
+                    slot,
+                    name,
+                    owner: binding.client,
+                },
+            );
         }
     }
 }

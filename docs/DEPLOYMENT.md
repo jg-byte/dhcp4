@@ -18,18 +18,55 @@ separate from the uplink. `stateFile` enables recovery after a restart and
 `dhcp4d` separates pools by interface and can serve configured relays. Each
 pool supports MAC reservations, DNS, NTP and encrypted resolver discovery
 (RFC 9463). The default rate limiter paces requests per pool and per MAC.
-Set `leaseDir` to save leases before acknowledging them. Library users can
-provide their own [rate limiter](../src/server/rate_limit.rs) and lease store
-through `RateLimiter` and `LeaseStore`.
 
-Lease files contain IP and MAC addresses, remaining lifetimes and optional
-client IDs. Keep them private. The server removes expired records even
-when the network is idle.
+### Lease storage
 
-### Changing reservations or lease duration
+Set `leaseDir` or `--lease-dir DIR` to enable persistence. Use a private local
+directory owned by the server account. The store contains IP addresses, MAC
+addresses and optional client identifiers. Without a directory, bindings
+are lost on restart.
 
-With `leaseDir` enabled, a restart preserves unexpired leases on each
-served subnet. If a new reservation displaces a lease on a managed address,
+- **SQLite** is the default. The server opens `leases.sqlite3` exclusively.
+  Use `dhcp4ctl` for live inventory. Each transaction updates only changed
+  addresses on one interface. A second server cannot open the same database.
+- **File** uses `<interface>.leases` text snapshots. Set `"leaseBackend": "file"`
+  or `--lease-backend file` to use this format, including existing snapshots.
+
+Keep the formats in separate directories. On Linux both backends lock the
+lease directory for the lifetime of the store, including before the first
+grant. A second server cannot use that directory. The daemon refuses to
+start with a different backend's data present. It does not migrate data.
+It also rejects empty files, malformed lease rows and duplicate addresses
+in a text snapshot. A valid snapshot with no leases has a boot header.
+Starting in an empty directory while clients still hold valid leases could
+cause address reuse.
+
+The server commits lease changes for one interface together. It then
+updates the live allocator and inventory before sending any ACK. Offers
+and pending ARP probes are temporary and do not survive a restart.
+
+If a commit fails or its outcome is uncertain, the server pauses DHCP
+replies on that interface and retries after five seconds. Other interfaces
+can continue serving clients. Inventory shows the last confirmed leases
+as they age. A successful retry publishes the changes without extending
+their deadlines. Clients must retransmit to receive a reply. If the server
+restarts first, it loads the last transaction that reached durable storage.
+
+Expired bindings and quarantines are removed even on idle links.
+Both backends age leases using elapsed boot time. After a reboot, the first
+load preserves the saved time remaining because downtime is unknown. When
+a boot ID is available, the store records the new time before serving clients.
+Further restarts on that boot count elapsed time even after a crash.
+Library users can supply a [custom lease store](CONFIGURATION.md#lease-stores)
+and a [rate limiter](../src/server/rate_limit.rs).
+
+### Changing subnets, reservations or lease duration
+
+With `leaseDir` enabled, temporarily removing a subnet from an interface
+preserves its leases and quarantines. Restoring the subnet on that interface
+before expiry keeps those addresses protected for the remaining time.
+
+If a new reservation displaces a lease on a managed address,
 `dhcp4ctl` shows it as `quarantined` until the original client releases it
 or the lease expires. The client can acquire its new address in the meantime.
 
@@ -97,8 +134,10 @@ an error with `leasequery` set to `unknown`.
 
 ## Pool capacity
 
-With control enabled, `dhcp4ctl statistics --pools` shows one row per
-interface and server address. `dynamicFree` counts free addresses available
+With control enabled, `dhcp4ctl pools` shows the client `cidr` and
+`serverId` separately. `dhcp4ctl statistics --pools` includes `cidr` for
+pools whose server is outside the client network. Use a matching version
+of `dhcp4ctl` for those pools. `dynamicFree` counts free addresses available
 to unreserved clients. `excluded` and `reservationsOnly` show the pool policy.
 The ordinary `dhcp4ctl pools` free count also includes unused reservations.
 
@@ -147,12 +186,16 @@ Enable `control` and `allowReservationReload` or pass
 run `dhcp4ctl reload-reservations FILE`. The inventory reader stays read-only.
 
 Supply the complete reservation list for each selected pool in a private file.
+When multiple pools share an interface and server address, include the
+client `cidr` for each one. Omitting it in that case returns `ambiguousPool`
+and leaves the entire batch unchanged.
 
 ```json
 {
   "pools": [{
     "iface": "eth1",
     "server": "192.168.50.1",
+    "cidr": "192.168.50.0/24",
     "reservations": [
       { "mac": "02:00:00:00:00:01", "ip": "192.168.50.100" }
     ]
@@ -161,6 +204,8 @@ Supply the complete reservation list for each selected pool in a private file.
 ```
 
 The server applies all listed pools together or rejects the request.
+An unresolved lease commit on any listed interface rejects the whole
+request with `storageUnavailable`. Retry after storage recovers.
 You can change reservations in the dynamic range, including reserving a
 client's current address. Keep out-of-range entries unchanged. Adding,
 removing or reassigning one returns `requiresRestart`. An empty list clears

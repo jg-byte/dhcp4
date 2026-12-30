@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use dhcp4::config::{ClientOptions, ConfigError, ServerOptions};
+use dhcp4::config::{ClientOptions, ConfigError, LeaseBackend, ServerOptions};
 use dhcp4::server::{PoolError, parse_pool_spec};
 use std::process::Command;
 
@@ -152,6 +152,49 @@ fn route_metric_defaults_above_the_administrators_and_is_never_zero() {
     assert_eq!((file.route_metric, flags.route_metric), (default, default));
     assert!(ClientOptions::from_json(br#"{"iface":"eth0","routeMetric":0}"#).is_err());
     assert!(dhcp4::cli::client(["client", "eth0", "--route-metric", "0"]).is_err());
+}
+
+#[test]
+fn persistence_requires_a_directory_and_defaults_to_sqlite() {
+    let spec = "iface=eth0,server=192.0.2.1,cidr=192.0.2.0/24,lease=12h";
+    let inline = |args: &[&str]| {
+        dhcp4::cli::server(
+            ["dhcp4d", "--pool", spec]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    assert_eq!(inline(&[]).unwrap().unwrap().lease_backend(), None);
+    assert!(inline(&["--lease-backend", "sqlite"]).is_err());
+    let mut config = serde_json::json!({
+        "pools": [{"iface": "eth0", "server": "192.0.2.1", "cidr": "192.0.2.0/24", "lease": "12h"}],
+        "leaseBackend": "file"
+    });
+    let read =
+        |config: &serde_json::Value| ServerOptions::from_json(&serde_json::to_vec(config).unwrap());
+    assert!(matches!(read(&config), Err(ConfigError::MissingLeaseDir)));
+    config["leaseDir"] = "/unused".into();
+    for (name, backend) in [
+        ("file", LeaseBackend::File),
+        ("sqlite", LeaseBackend::Sqlite),
+    ] {
+        config["leaseBackend"] = name.into();
+        assert_eq!(read(&config).unwrap().lease_backend(), Some(backend));
+        assert_eq!(
+            inline(&["--lease-dir", "/unused", "--lease-backend", name])
+                .unwrap()
+                .unwrap()
+                .lease_backend(),
+            Some(backend)
+        );
+    }
+    config["leaseBackend"] = "unknown".into();
+    assert!(read(&config).is_err());
+    config.as_object_mut().unwrap().remove("leaseBackend");
+    assert_eq!(
+        read(&config).unwrap().lease_backend(),
+        Some(LeaseBackend::Sqlite)
+    );
 }
 
 #[test]

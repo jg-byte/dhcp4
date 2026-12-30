@@ -43,6 +43,7 @@ pub(crate) enum ReloadError {
     InvalidMac(PoolTarget),
     InvalidPool(PoolTarget),
     RequiresRestart(PoolTarget),
+    StorageUnavailable(PoolTarget),
     DuplicateReservation {
         #[serde(flatten)]
         pool: PoolTarget,

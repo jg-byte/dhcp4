@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! DHCPv4 server address pool (RFC 2131).
+//! DHCPv4 server (RFC 2131).
+//!
+//! Use [`Server`] to coordinate interfaces, pools, probes and durable replies.
+//! [`Pool`] is the lower-level, in-memory allocator for a single subnet.
 //!
 //! * **Configuration**: optional router (Option 3), DNS (Option 6),
 //!   NTP (Option 42), domain name (Option 15), MTU (Option 26), and static
@@ -18,7 +21,7 @@
 //!   [`LeaseStore`] before acknowledging the lease.
 #![cfg_attr(
     target_os = "linux",
-    doc = "  The default [`FileLeaseStore`] keeps one file per interface."
+    doc = "  Persistent servers default to [`SqliteLeaseStore`]. [`FileLeaseStore`] keeps one snapshot per interface."
 )]
 
 #[cfg(any(target_os = "linux", test))]
@@ -30,10 +33,10 @@ mod persistence;
 mod protocol;
 pub mod rate_limit;
 mod reservations;
-#[cfg(any(target_os = "linux", test))]
 pub mod runner;
 mod spec;
 mod store;
+mod transaction;
 pub(crate) use spec::PoolSpec;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,10 +57,13 @@ pub use rate_limit::{
     DEFAULT_GCRA, DEFAULT_PER_MAC_GCRA, Gcra, LocalRateLimiter, PerMacGcra, RateLimiter,
 };
 pub use reservations::{Reservation, ReservationError};
+pub use runner::{ProbeRequest, ReplyDatagram, Server, ServerAction};
 pub use spec::{default_pool_range, parse_pool_spec};
 #[cfg(target_os = "linux")]
-pub use store::{BootClock, FileLeaseStore};
-pub use store::{LeaseStore, SavedLeases};
+pub use store::FileLeaseStore;
+pub use store::{
+    BootClock, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore, SqliteLeaseStore,
+};
 
 /// Maximum dynamic pool size (supports up to a `/20` subnet).
 pub const MAX_POOL_SIZE: usize = 4096;
@@ -280,11 +286,16 @@ impl PoolConfig {
     }
 }
 
+/// Hardware address and optional DHCP client identifier of a lease holder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Client {
-    mac: [u8; 6],
-    id: Option<crate::wire::ClientId>,
+pub struct LeaseOwner {
+    /// Client hardware address.
+    pub mac: [u8; 6],
+    /// Option 61, including its type octet. Takes precedence over the MAC.
+    pub id: Option<crate::wire::ClientId>,
 }
+
+use LeaseOwner as Client;
 
 impl From<[u8; 6]> for Client {
     fn from(mac: [u8; 6]) -> Self {
@@ -458,7 +469,8 @@ pub struct Pool<L = LocalRateLimiter> {
     next_free: usize,
     allocations: AllocationStats,
     limiter: L,
-    dirty: bool,
+    // Keep each changed address until its transaction is durable.
+    pending: BTreeSet<Ipv4Addr>,
     /// The ID the next probe gets.
     next_probe: ProbeId,
 }
@@ -477,7 +489,7 @@ impl<L: Clone> Clone for Pool<L> {
             next_free: self.next_free,
             allocations: self.allocations,
             limiter: self.limiter.clone(),
-            dirty: self.dirty,
+            pending: self.pending.clone(),
             next_probe: self.next_probe,
         }
     }
@@ -707,7 +719,7 @@ impl<L: RateLimiter> Pool<L> {
             next_free: 0,
             allocations: AllocationStats::default(),
             limiter,
-            dirty: false,
+            pending: BTreeSet::new(),
             next_probe: ProbeId(NonZeroU64::MIN),
         })
     }
@@ -760,9 +772,11 @@ impl<L> Pool<L> {
         })
     }
 
-    /// Returns `true` if a binding or quarantine changed since the last call, and clears the flag.
+    /// Clear the pending address set and report whether it contained changes.
     pub fn take_dirty(&mut self) -> bool {
-        std::mem::replace(&mut self.dirty, false)
+        let changed = !self.pending.is_empty();
+        self.pending.clear();
+        changed
     }
 }
 

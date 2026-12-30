@@ -4,9 +4,8 @@
 //!
 //! * [`wire`]: decodes and encodes DHCP packets.
 //! * [`lease`]: checks the addresses, subnet mask and timers of a lease.
-//! * [`client`]: the client's state machine.
-//! * [`server`]: the server's address pools, each with its own router, DNS
-//!   and NTP settings.
+//! * [`client::Session`] manages acquisition, renewal and lease installation.
+//! * [`server::Server`] coordinates address pools, relays, probes and lease storage.
 //! * [`netcfg`]: the protocol between `dhcp4c` and `dhcp4net`, which makes
 //!   `dhcp4c`'s netlink changes so that `dhcp4c` holds no `CAP_NET_ADMIN`.
 //! * [`netlink`]: sets IPv4 addresses and routes over `rtnetlink`, without
