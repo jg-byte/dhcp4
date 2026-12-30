@@ -8,6 +8,8 @@ use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
 use crate::{self as cellrate, Budget, Quota, Rejection};
+#[cfg(feature = "std")]
+use crate::{RateLimiter, Sharded};
 
 fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
     let mut context = Context::from_waker(Waker::noop());
@@ -66,4 +68,105 @@ fn contention_can_retry_but_poison_is_terminal() {
         },
     );
     assert_eq!(poll_once(request), Poll::Ready(Err(Rejection::Poisoned)));
+}
+
+#[cfg(feature = "std")]
+fn unexpected_wait(delay: Duration) -> future::Ready<()> {
+    panic!("an immediate decision requested a delay of {delay:?}");
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn workers_can_move_pending_requests_between_threads() {
+    fn require_send(_: impl Future + Send) {}
+
+    let quota = Quota::per_second(100).expect("valid rate");
+    let limiter = RateLimiter::new(quota);
+    let keys = Sharded::<_, 2, 4>::new(quota);
+    require_send(async move {
+        limiter.acquire(1, |_| future::pending()).await?;
+        keys.acquire(42, 1, |_| future::pending()).await
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn contention_uses_the_callers_timer_before_retrying() {
+    let mut attempts = [Err(Rejection::Contended), Ok(())].into_iter();
+    let mut waited = false;
+    let request = super::acquire(
+        || attempts.next().expect("only two attempts"),
+        |delay| {
+            assert!(!delay.is_zero(), "contending workers must back off");
+            waited = true;
+            future::ready(())
+        },
+    );
+    assert_eq!(poll_once(request), Poll::Ready(Ok(())));
+    assert!(waited);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn immediate_decisions_finish_on_the_first_poll() {
+    let quota = Quota::new(Duration::from_secs(3600), NonZeroU32::MIN).expect("one hour fits");
+    let limiter = RateLimiter::new(quota);
+    assert_eq!(
+        poll_once(limiter.acquire(0, unexpected_wait)),
+        Poll::Ready(Err(Rejection::ZeroCost))
+    );
+    assert_eq!(
+        poll_once(limiter.acquire(2, unexpected_wait)),
+        Poll::Ready(Err(Rejection::ExceedsBurst))
+    );
+    assert_eq!(
+        poll_once(limiter.acquire(1, unexpected_wait)),
+        Poll::Ready(Ok(()))
+    );
+    assert_eq!(limiter.allow(), Ok(false));
+
+    let keys = Sharded::<_, 1, 1>::new(quota);
+    assert_eq!(
+        poll_once(keys.acquire(1, 1, unexpected_wait)),
+        Poll::Ready(Ok(()))
+    );
+    assert_eq!(
+        poll_once(keys.acquire(2, 1, unexpected_wait)),
+        Poll::Ready(Err(Rejection::Full))
+    );
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_wait_releases_the_lock_and_rechecks_capacity() {
+    let interval = Duration::from_secs(3600);
+    let quota = Quota::new(interval, NonZeroU32::MIN).expect("one hour fits");
+    let limiter = RateLimiter::new(quota);
+    limiter.try_charge(1).expect("initial burst");
+    let mut waits = 0;
+    let request = limiter.acquire(1, |delay| {
+        assert!(!delay.is_zero() && delay <= interval);
+        waits += 1;
+        assert_eq!(waits, 1, "a refund should admit the next attempt");
+        limiter
+            .try_refund(1)
+            .expect("the caller can use the lock while waiting");
+        future::ready(())
+    });
+    assert_eq!(poll_once(request), Poll::Ready(Ok(())));
+    assert_eq!(waits, 1);
+    assert_eq!(limiter.allow(), Ok(false));
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn cancelling_a_keyed_wait_preserves_the_unspent_unit() {
+    let burst = NonZeroU32::new(2).expect("two units");
+    let quota = Quota::new(Duration::from_secs(3600), burst).expect("two hours fit");
+    let keys = Sharded::<_, 1, 1>::new(quota);
+    assert_eq!(keys.allow(1), Ok(true));
+    let request = keys.acquire(1, 2, |_| future::pending());
+    assert!(poll_once(request).is_pending());
+    assert_eq!(keys.allow(1), Ok(true));
+    assert_eq!(keys.allow(1), Ok(false));
 }

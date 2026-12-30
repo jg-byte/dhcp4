@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use core::ops::ControlFlow;
+#[cfg(feature = "std")]
+use core::time::Duration;
 
 use super::Rejection;
 
@@ -15,7 +17,7 @@ use super::Rejection;
 /// budgets uncharged. Dropping the future during a wait cancels the retry.
 /// There are no reservations or queue ordering guarantees.
 ///
-/// This example waits at most once and leaves the timer to its caller.
+/// This example waits for quota delays of up to one second per attempt.
 ///
 /// ```
 /// use std::num::NonZeroU32;
@@ -24,17 +26,15 @@ use super::Rejection;
 ///
 /// use cellrate::{Budget, Rejection};
 ///
-/// async fn admit(
+/// async fn admit<Sleep: Future<Output = ()>>(
 ///     budget: &mut Budget,
 ///     origin: Instant,
-///     mut sleep: impl AsyncFnMut(Duration),
+///     sleep: impl Fn(Duration) -> Sleep,
 /// ) -> Result<(), Rejection> {
-///     let mut waited = false;
 ///     cellrate::retry(
 ///         || budget.try_charge(origin.elapsed(), NonZeroU32::MIN),
 ///         async |reason| {
-///             if let Rejection::RetryAfter(delay) = reason && !waited {
-///                 waited = true;
+///             if let Rejection::RetryAfter(delay) = reason && delay <= Duration::from_secs(1) {
 ///                 sleep(delay).await;
 ///                 return ControlFlow::Continue(());
 ///             }
@@ -48,9 +48,9 @@ use super::Rejection;
 ///
 /// Returns the last rejection when the caller stops or the failure has no
 /// automatic retry policy. Full tables and poisoned locks fail immediately.
-pub async fn retry(
+pub async fn retry<Wait: Future<Output = ControlFlow<()>>>(
     mut attempt: impl FnMut() -> Result<(), Rejection>,
-    mut wait: impl AsyncFnMut(Rejection) -> ControlFlow<()>,
+    mut wait: impl FnMut(Rejection) -> Wait,
 ) -> Result<(), Rejection> {
     loop {
         let Err(reason) = attempt() else {
@@ -64,12 +64,34 @@ pub async fn retry(
                 return Err(reason);
             }
             #[cfg(feature = "std")]
-            Rejection::Poisoned => return Err(reason),
+            Rejection::Poisoned | Rejection::ZeroCost => return Err(reason),
         }
         if wait(reason).await.is_break() {
             return Err(reason);
         }
     }
+}
+
+#[cfg(feature = "std")]
+pub(super) async fn acquire<Sleep: Future<Output = ()>>(
+    attempt: impl FnMut() -> Result<(), Rejection>,
+    mut sleep: impl FnMut(Duration) -> Sleep,
+) -> Result<(), Rejection> {
+    // Lock contention gives no quota deadline. Yield to other workers
+    // without spinning or tying the caller to an executor.
+    const CONTENTION_BACKOFF: Duration = Duration::from_millis(1);
+    retry(attempt, |reason| {
+        let timer = match reason {
+            Rejection::RetryAfter(delay) => sleep(delay),
+            // Only lock contention reaches the wait policy without a delay.
+            _ => sleep(CONTENTION_BACKOFF),
+        };
+        async move {
+            timer.await;
+            ControlFlow::Continue(())
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

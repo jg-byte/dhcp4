@@ -12,4 +12,5 @@ fn a_panicking_worker_prevents_further_access() {
         assert!(worker.join().is_err());
     });
     assert_eq!(locked.try_update(|(), _| Ok(())), Err(Rejection::Poisoned));
+    assert_eq!(locked.allow(|(), _| Ok(())), Err(Rejection::Poisoned));
 }

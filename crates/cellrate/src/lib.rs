@@ -2,14 +2,19 @@
 
 //! Rate limiting with the Generic Cell Rate Algorithm (GCRA).
 //!
-//! Use [`Budget`] for a single stream of events. Use [`Buckets`] to share a
-//! fixed number of budgets across byte keys. For independent per-key limits,
-//! [`Keyed`] retains a fixed number of keys and reuses only idle entries.
-//! All three work without allocation or a system clock.
+//! Start with `RateLimiter::per_second(100)?` for a thread-safe limit.
+//! Call `allow()?` on each request. A fresh limiter admits a burst of 100
+//! requests and restores one unit every 10 ms. Use [`Quota::with_burst`] to
+//! adjust the burst independently of the sustained rate.
 //!
-//! Enable `std` for `Shared` groups and independent `Sharded` key tables.
-//! Enable `async-retry` for asynchronous retries with a caller-supplied
-//! wait policy. These features are independent and disabled by default.
+//! Both features are enabled by default. `std` provides `RateLimiter` and
+//! `Sharded`. `async-retry` adds asynchronous retries with a caller-supplied
+//! timer. No feature requires an external crate or starts a thread.
+//!
+//! With default features disabled, [`Budget`], [`Buckets`] and [`Keyed`]
+//! work without an allocator or a system clock. Supply elapsed time on
+//! each call. [`Buckets`] shares a fixed number of budgets across byte keys.
+//! [`Keyed`] keeps independent budgets and reuses only idle entries.
 //!
 //! # Choosing a rate
 //!
@@ -43,28 +48,30 @@
 
 mod buckets;
 mod budget;
+mod invalid_quota;
 mod keyed;
 #[cfg(feature = "std")]
 mod locked;
 #[cfg(kani)]
 mod proofs;
 mod quota;
+#[cfg(feature = "std")]
+mod rate_limiter;
 mod rejection;
 #[cfg(feature = "async-retry")]
 mod retry;
 #[cfg(feature = "std")]
 mod sharded;
-#[cfg(feature = "std")]
-mod shared;
 
 pub use buckets::Buckets;
 pub use budget::Budget;
+pub use invalid_quota::InvalidQuota;
 pub use keyed::Keyed;
 pub use quota::Quota;
+#[cfg(feature = "std")]
+pub use rate_limiter::RateLimiter;
 pub use rejection::Rejection;
 #[cfg(feature = "async-retry")]
 pub use retry::retry;
 #[cfg(feature = "std")]
 pub use sharded::Sharded;
-#[cfg(feature = "std")]
-pub use shared::Shared;

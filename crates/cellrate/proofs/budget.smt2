@@ -49,6 +49,16 @@
            (= (>= (available later) price)
               (and (>= room 0) (<= retry later))))))
 
+; ITU-T I.371, Annex A.1. For one unit on a monotonic clock, the decision,
+; next theoretical arrival time (TAT) and retry match virtual scheduling.
+; The absolute TAT may exceed the clock range. Rust stores only debt.
+(define-fun tat () Int (+ last debt))
+(define-fun scheduling-correct () Bool
+  (=> (and (>= now last) (= extra 0))
+      (and (= admit (>= now (- tat tolerance)))
+           (=> admit (= (+ now charged) (+ (max2 now tat) interval)))
+           (=> (not admit) (= retry (- tat tolerance))))))
+
 ; Saturating an oversized refund before subtracting is exact.
 (declare-const refund Int)
 (assert (>= refund 0))
@@ -76,5 +86,6 @@
 
 ; Check that the assumptions have a witness before looking for a violation.
 (check-sat)
-(assert (not (and admission-correct retry-correct refund-correct change-correct group-correct)))
+(assert (not (and admission-correct retry-correct scheduling-correct
+                  refund-correct change-correct group-correct)))
 (check-sat)

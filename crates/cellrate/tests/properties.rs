@@ -121,6 +121,45 @@ fn check_retry(budget: &Budget, now: Duration, cost: NonZeroU32, delay: Duration
 }
 
 proptest! {
+    // ITU-T I.371, Annex A.1 tracks an absolute theoretical arrival time.
+    // The implementation stores only the time still owed at the last charge.
+    #[test]
+    fn unit_charges_match_virtual_scheduling(
+        interval in 1..=32_u64,
+        burst in units(),
+        steps in collection::vec(0..=32_u64, 1..=64),
+    ) {
+        let quota = Quota::new(Duration::from_nanos(interval), burst).expect("short intervals");
+        let mut budget = Budget::new(quota);
+        let tolerance = interval * u64::from(burst.get() - 1);
+        let mut arrival = 0;
+        let mut theoretical = 0;
+        for step in steps {
+            arrival += step;
+            let conforming = arrival + tolerance >= theoretical;
+            assert_eq!(budget.allow(Duration::from_nanos(arrival)), conforming);
+            if conforming {
+                theoretical = arrival.max(theoretical) + interval;
+            }
+        }
+    }
+
+    #[test]
+    fn per_second_uses_the_shortest_safe_interval(units in 1..=1_000_000_000_u32) {
+        let quota = Quota::per_second(units).expect("rate fits nanosecond precision");
+        let mut budget = Budget::new(quota);
+        let burst = NonZeroU32::new(units).expect("positive rate");
+        budget.try_charge(Duration::ZERO, burst).expect("full initial burst");
+        let Err(Rejection::RetryAfter(delay)) = budget.check(Duration::ZERO, ONE) else {
+            panic!("a full burst must leave no credit");
+        };
+        check_retry(&budget, Duration::ZERO, ONE, delay);
+        let second = Duration::from_secs(1).as_nanos();
+        assert!(delay.as_nanos() * u128::from(units) >= second);
+        let previous = delay.saturating_sub(TICK);
+        assert!(previous.as_nanos() * u128::from(units) < second);
+    }
+
     #[test]
     fn histories_match_signed_token_credit(
         initial in rate(),

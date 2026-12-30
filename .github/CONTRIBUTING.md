@@ -39,9 +39,10 @@ make fuzz
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
 
-`make test` includes the optional thread and async adapters for
-[`cellrate`](../crates/cellrate/README.md). The DHCP server uses its default
-`no_std` core. Run `make prove-cellrate` with Z3 to check the rate equations.
+`make test` exercises the thread-safe and async APIs in
+[`cellrate`](../crates/cellrate/README.md). The DHCP server disables the
+default features and uses the `no_std` core. Run `make prove-cellrate`
+with Z3 to check the rate equations.
 
 `make test` lists what it skipped, shows each failure with the command to run it
 again, and ends with a table. To run one test, use `cargo test NAME`. A test that

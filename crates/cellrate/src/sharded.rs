@@ -3,6 +3,8 @@
 use std::array;
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::num::NonZeroU32;
+#[cfg(feature = "async-retry")]
+use std::time::Duration;
 
 use super::locked::Locked;
 use super::{Keyed, Quota, Rejection};
@@ -36,15 +38,47 @@ impl<Key: Hash + Eq, const SHARDS: usize, const SLOTS: usize> Sharded<Key, SHARD
         }
     }
 
+    /// Spend one unit for `key` if available. Wait only for the shard lock.
+    ///
+    /// # Errors
+    ///
+    /// Reports a full shard, a poisoned lock or a retry outside the clock range.
+    pub fn allow(&self, key: Key) -> Result<bool, Rejection> {
+        self.shard(&key)
+            .allow(|table, now| table.try_charge(key, now, NonZeroU32::MIN))
+    }
+
     /// Charge one key without taking any other shard's lock.
     ///
     /// # Errors
     ///
-    /// Returns [`Rejection::Contended`] or [`Rejection::Poisoned`] on lock
-    /// failure, or the rejection from [`Keyed::try_charge`].
-    pub fn try_charge(&self, key: Key, cost: NonZeroU32) -> Result<(), Rejection> {
+    /// Rejects zero, lock failures and any failure of [`Keyed::try_charge`].
+    pub fn try_charge(&self, key: Key, cost: u32) -> Result<(), Rejection> {
+        let cost = NonZeroU32::new(cost).ok_or(Rejection::ZeroCost)?;
         let shard = self.shard(&key);
         shard.try_update(|table, now| table.try_charge(key, now, cost))
+    }
+
+    /// Wait for one key's quota, cloning the key for each attempt.
+    /// The supplied sleep function receives the retry delay or a one
+    /// millisecond backoff on lock contention. Cancellation during a wait
+    /// spends no capacity.
+    ///
+    /// # Errors
+    ///
+    /// Retries delays and contention. Returns all other rejections immediately,
+    /// including [`Rejection::Full`] if the shard has no reusable slots.
+    #[cfg(feature = "async-retry")]
+    pub async fn acquire<Sleep: Future<Output = ()>>(
+        &self,
+        key: Key,
+        cost: u32,
+        sleep: impl FnMut(Duration) -> Sleep,
+    ) -> Result<(), Rejection>
+    where
+        Key: Clone,
+    {
+        super::retry::acquire(|| self.try_charge(key.clone(), cost), sleep).await
     }
 
     fn shard(&self, key: &Key) -> &Locked<Keyed<Key, SLOTS>> {

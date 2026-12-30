@@ -16,6 +16,9 @@ pub enum Rejection {
     ClockExhausted,
     /// Every slot in the selected table is in use by another key.
     Full,
+    /// A charge or refund must account for at least one unit.
+    #[cfg(feature = "std")]
+    ZeroCost,
     /// Another thread owns the selected lock. The quota has not been checked.
     #[cfg(feature = "std")]
     Contended,
@@ -31,6 +34,8 @@ impl Display for Rejection {
             Self::ExceedsBurst => formatter.write_str("cost exceeds the burst limit"),
             Self::ClockExhausted => formatter.write_str("retry time exceeds the clock range"),
             Self::Full => formatter.write_str("no idle slot for a new key"),
+            #[cfg(feature = "std")]
+            Self::ZeroCost => formatter.write_str("cost must be positive"),
             #[cfg(feature = "std")]
             Self::Contended => formatter.write_str("rate limiter is busy"),
             #[cfg(feature = "std")]

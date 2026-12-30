@@ -30,6 +30,18 @@ impl<T> Locked<T> {
         }
     }
 
+    pub(super) fn allow(
+        &self,
+        charge: impl FnOnce(&mut T, Duration) -> Result<(), Rejection>,
+    ) -> Result<bool, Rejection> {
+        let mut state = self.state.lock().map_err(|_| Rejection::Poisoned)?;
+        match state.update(self.origin, charge) {
+            Ok(()) => Ok(true),
+            Err(Rejection::RetryAfter(_)) => Ok(false),
+            Err(reason) => Err(reason),
+        }
+    }
+
     pub(super) fn try_update(
         &self,
         update: impl FnOnce(&mut T, Duration) -> Result<(), Rejection>,
@@ -38,9 +50,18 @@ impl<T> Locked<T> {
             TryLockError::WouldBlock => Rejection::Contended,
             TryLockError::Poisoned(_) => Rejection::Poisoned,
         })?;
-        let now = state.latest.max(self.origin.elapsed());
-        state.latest = now;
-        update(&mut state.value, now)
+        state.update(self.origin, update)
+    }
+}
+
+impl<T> State<T> {
+    fn update(
+        &mut self,
+        origin: Instant,
+        operation: impl FnOnce(&mut T, Duration) -> Result<(), Rejection>,
+    ) -> Result<(), Rejection> {
+        self.latest = self.latest.max(origin.elapsed());
+        operation(&mut self.value, self.latest)
     }
 }
 
