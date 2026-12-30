@@ -15,6 +15,7 @@ use std::os::fd::OwnedFd;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use common::fixtures;
 use common::output::show;
 use dhcp4::netlink::linux::{adopt_iface_arp, adopt_iface_udp, bind_iface_udp, bound_ifindex};
 use dhcp4::netlink::{IfIndex, IfaceName};
@@ -150,7 +151,7 @@ fn launcher() {
         cmd.args(["--allow-root", "--pool", LO_POOL]);
         cmd
     };
-    let err = common::exec_activated(cmd, &[(name.as_str(), sock.into())]);
+    let err = fixtures::exec_activated(cmd, &[(name.as_str(), sock.into())]);
     panic!("exec: {err}");
 }
 

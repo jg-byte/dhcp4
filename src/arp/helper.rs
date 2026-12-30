@@ -16,10 +16,9 @@
 mod linux;
 mod options;
 
-pub use options::Options;
-
 #[cfg(target_os = "linux")]
 pub use linux::run_with;
+pub use options::Options;
 
 /// Run from process arguments.
 ///

@@ -7,9 +7,10 @@ use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd};
 
-use super::super::{
-    AppliedLease, Change, DirFile, RecoveryRecord, load_or_discard_corrupt_recovery_record,
-    update_network, write_recovery_record_atomic,
+use crate::client::AppliedLease;
+use crate::client::runner::recovery::{
+    Change, DirFile, RecoveryRecord, load_or_discard_corrupt_recovery_record, update_network,
+    write_recovery_record_atomic,
 };
 use crate::config::ClientOptions;
 use crate::lease::{Mtu, UnicastIpv4};

@@ -457,8 +457,7 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
 
 #[test]
 fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
-    use crate::server::runner::Origin;
-    use crate::server::{Assign, LeaseStore};
+    use crate::server::{Assign, LeaseStore, Origin};
     let mut links = lanes();
     let lane = &mut links[0];
     lane.pools[0].cfg.preserve_client_name = true;

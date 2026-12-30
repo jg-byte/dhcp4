@@ -2,13 +2,13 @@
 
 //! Netlink attributes, messages and multipart replies.
 
-use super::interface::{IfIndex, IfaceName, MAX_IFACE_NAME_LEN};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
 use zerocopy::byteorder::native_endian::{I32, U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use super::interface::{IfIndex, IfaceName, MAX_IFACE_NAME_LEN};
 use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
 use crate::wire::{Mtu, UnicastMac};
 

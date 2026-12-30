@@ -10,7 +10,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
-use common::{base_pool_cfg, secs};
+use common::fixtures::{base_pool_cfg, secs};
 use dhcp4::config::ServerOptions;
 use dhcp4::server::{
     AddressState, AddressView, IfaceName, LeaseBatch, LeaseOwner, LeaseRecord, LeaseState,

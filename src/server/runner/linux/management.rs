@@ -7,11 +7,12 @@ use std::os::fd::OwnedFd;
 use std::time::Duration;
 
 use super::poll::Ready;
-use super::{Lane, MAX_BATCH};
+use super::runner::MAX_BATCH;
 use crate::config::Features;
 use crate::control::{self, Probing, Statistics, reload};
 use crate::seqpacket::{Channel, Listener, Received, adopt_listener};
 use crate::server::MonoTime;
+use crate::server::runner::Lane;
 use crate::server::runner::control::{Access, Context, dispatch};
 
 /// The most management connections at once. One more replaces the

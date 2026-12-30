@@ -54,14 +54,12 @@ mod protocol;
 pub(crate) mod reload;
 
 pub use json::to_json;
-
+pub(crate) use protocol::DEFAULT_SOCKET;
 pub use protocol::{
     Counts, DecodeError, Filter, Lease, MAX_RESPONSE_LEN, PAGE_LEN, Page, Pool, PoolStatistics,
     Probing, Query, REQUEST_LEN, Refusal, Request, Response, Saving, States, Statistics, Status,
     VERSION, follow,
 };
-
-pub(crate) use protocol::DEFAULT_SOCKET;
 
 #[cfg(test)]
 mod tests;

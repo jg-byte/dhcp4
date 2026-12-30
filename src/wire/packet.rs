@@ -2,10 +2,12 @@
 
 //! BOOTP header, DHCP message types and packet limits.
 
-use super::{ClientId, Option82, ParamReqList};
 use std::net::Ipv4Addr;
+
 use zerocopy::byteorder::big_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+use super::{ClientId, Option82, ParamReqList};
 
 /// Minimum BOOTP header + 4-byte DHCP magic cookie size (RFC 2131 Section 2).
 pub const HEADER_LEN: usize = 240;

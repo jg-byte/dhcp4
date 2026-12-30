@@ -21,7 +21,6 @@
 
 #![no_main]
 
-#[path = "common.rs"]
 mod common;
 
 use std::net::Ipv4Addr;

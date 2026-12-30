@@ -7,7 +7,8 @@ mod common;
 
 use std::net::Ipv4Addr;
 
-use common::{at, install, transmit};
+use common::fixtures;
+use common::fixtures::{at, install, transmit};
 use dhcp4::client::{ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session};
 use dhcp4::lease::Ipv4Cidr;
 use dhcp4::wire::{ClientId, MessageType, OP_BOOTREPLY, Packet};
@@ -251,7 +252,7 @@ fn client_identity_echo_and_rebinding_nak_policy() {
 #[test]
 fn previous_address_and_uninstalled_ack_never_grant_ownership() {
     let mac = [2, 0, 0, 0, 0, 1];
-    let ip = common::uip(198, 51, 100, 7);
+    let ip = fixtures::uip(198, 51, 100, 7);
     let server = Ipv4Addr::new(198, 51, 100, 1);
     let mut cfg = ClientConfig::new(mac);
     cfg.require_gateway = true;

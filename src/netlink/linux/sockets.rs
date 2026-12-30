@@ -311,9 +311,6 @@ pub fn bind_filtered_arp(ifindex: IfIndex, iface: &IfaceName) -> io::Result<ArpS
     adopt_filtered_arp(socket.into(), iface, ifindex)
 }
 
-/// Original name for the WAN client's filtered ARP socket.
-pub use adopt_filtered_arp as adopt_client_arp;
-
 /// Typestate handle for a freshly opened `AF_PACKET` socket that has not yet
 /// been bound to an interface. Only [`BoundPacketSocket`] exposes I/O.
 pub struct UnboundPacketSocket {

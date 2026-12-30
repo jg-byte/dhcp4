@@ -8,7 +8,7 @@ mod common;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::Duration;
 
-use common::{at, base_pool_cfg, install, millis, transmit};
+use common::fixtures::{at, base_pool_cfg, install, millis, transmit};
 use dhcp4::arp::{build_arp_probe, is_arp_conflict};
 use dhcp4::client::{
     ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,

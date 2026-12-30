@@ -7,7 +7,7 @@ mod common;
 
 use std::net::Ipv4Addr;
 
-use common::{LOOPBACKS, base_pool_cfg};
+use common::fixtures::{LOOPBACKS, base_pool_cfg};
 use dhcp4::lease::{LeaseTimers, PrefixLen, UnicastIpv4, is_usable_unicast_ipv4, validate_lease};
 use dhcp4::netlink::IfaceName;
 use dhcp4::server::Pool;

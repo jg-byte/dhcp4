@@ -2,12 +2,13 @@
 
 //! One-shot network changes using a fresh netlink socket.
 
+use std::io;
+use std::num::NonZeroU32;
+
 use super::NetlinkSocket;
 use crate::lease::{PrefixLen, UnicastIpv4};
 use crate::netlink::{IfIndex, Ipv4Assignment};
 use crate::wire::Mtu;
-use std::io;
-use std::num::NonZeroU32;
 /// Bring interface `ifindex` up (`IFF_UP`) via `AF_NETLINK` (`RTM_NEWLINK`).
 pub fn set_link_up(ifindex: u32) -> io::Result<()> {
     let idx = IfIndex::new(ifindex)

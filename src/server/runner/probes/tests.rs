@@ -20,7 +20,7 @@ fn probe(last: u8, attempt: u8) -> Probe {
         lane: 0,
         pool: 0,
         offer: PendingOffer {
-            pool: PoolId(NonZeroU64::MIN),
+            pool: PoolId::mint(),
             id: ProbeId(NonZeroU64::new(u64::from(last) + 1).unwrap()),
             addr: Ipv4Addr::new(192, 0, 2, last),
             packet: Packet {

@@ -49,11 +49,15 @@ fn requests() -> Vec<Request> {
 
 #[test]
 fn every_message_round_trips() {
+    // Linux EEXIST, including when this test runs on a different OS.
+    const EEXIST: i32 = 17;
+
     for request in requests() {
         let bytes = request.encode();
         assert_eq!(Request::decode(&bytes), Ok(request), "{request:?}");
     }
-    let errno = NonZeroI32::new(libc_like::EEXIST).unwrap();
+
+    let errno = NonZeroI32::new(EEXIST).unwrap();
     for outcome in [
         Outcome::Done,
         Outcome::Unchanged(errno),
@@ -67,11 +71,6 @@ fn every_message_round_trips() {
         metric: NonZeroU32::new(1024).unwrap(),
     };
     assert_eq!(Hello::decode(&hello.encode()), Ok(hello));
-}
-
-/// Linux `errno` values, without depending on `libc` off Linux.
-mod libc_like {
-    pub const EEXIST: i32 = 17;
 }
 
 #[test]

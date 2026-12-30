@@ -7,11 +7,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{COMMIT_RETRY, CommitMode, Lane, ServerAction, load_leases, route};
+use super::lane::{COMMIT_RETRY, load_leases};
+use super::{CommitMode, Lane, ServerAction};
 use crate::netlink::IfaceName;
 #[cfg(target_os = "linux")]
 use crate::server::FileLeaseStore;
 use crate::server::clock::{millis, secs};
+use crate::server::protocol::route;
 use crate::server::{
     Action, Assign, LeaseBatch, LeaseRecord, LeaseStore, MonoTime, Origin, Pool, parse_pool_spec,
 };

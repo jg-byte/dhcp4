@@ -16,7 +16,6 @@ pub mod linux;
 pub use interface::{
     IfIndex, IfaceName, InvalidIfIndex, InvalidIfaceName, MAX_IFACE_NAME_LEN, is_valid_iface_name,
 };
-
 pub use message::{
     AddressChange, AddressDump, AddressInfo, CarrierUpdate, ConfigError, DEFAULT_ROUTE_METRIC,
     IFAPROT_DHCP, Ipv4Assignment, LinkInfo, LinkQuery, LinkReplyError, MAX_DUMP_ENTRIES,

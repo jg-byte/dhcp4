@@ -35,22 +35,20 @@ pub use options::{
     OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID,
     OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS, ParamReqList, client_prl, has_option,
 };
-pub use types::{
-    ClientId, DomainName, Hostname, InvalidClientId, InvalidDomainName, InvalidHostname,
-    InvalidMac, InvalidMtu, InvalidUnicastMac, InvalidVendorClass, Mtu, Option82, UnicastMac,
-    VendorClass, parse_mac, parse_mac_bytes,
-};
-
+pub(crate) use packet::BootpHeader;
 pub use packet::{
     CLIENT_MAX_MSG_SIZE, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DecodeError, FLAG_BROADCAST,
     HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE, MAX_MTU, MAX_OPT82_LEN,
     MAX_PACKET_LEN, MIN_MTU, MIN_PACKET_LEN, MessageType, OP_BOOTREPLY, OP_BOOTREQUEST, Packet,
     RX_BUF_LEN, WAN_MAX_MTU, WAN_MIN_MTU,
 };
-
-pub(crate) use packet::BootpHeader;
 use packet::{
     MAX_CLIENT_OPT_LEN, MAX_DOMAIN_NAME_LEN, MAX_HOSTNAME_LEN, MAX_IP_LIST_ENTRIES, MAX_OPTION_LEN,
+};
+pub use types::{
+    ClientId, DomainName, Hostname, InvalidClientId, InvalidDomainName, InvalidHostname,
+    InvalidMac, InvalidMtu, InvalidUnicastMac, InvalidVendorClass, Mtu, Option82, UnicastMac,
+    VendorClass, parse_mac, parse_mac_bytes,
 };
 
 #[cfg(test)]

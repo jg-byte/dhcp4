@@ -160,7 +160,7 @@ Use [`Server`](../src/server/runner/engine.rs) to run the same protocol code as
 `dhcp4d` in your own event loop. Build `ServerOptions` with `new` or `from_json`.
 `Server::new(options)` runs in memory and rejects a configured `leaseDir`.
 `Server::with_store(options, &mut store)` uses the supplied
-[`LeaseStore`](../src/server/store.rs). Startup requires successful reads and
+[`LeaseStore`](../src/server/store/lease_store.rs). Startup requires successful reads and
 any commits needed to reconcile expired leases or policy changes.
 The Linux runner handles socket activation, management and the ARP helper.
 
@@ -206,7 +206,7 @@ conflicts. See the [SQLite backend](../src/server/store/sqlite.rs) and
 
 ### Server pools
 
-In [`PoolConfig`](../src/server.rs), replace `subnet_mask` with `subnet`.
+In [`PoolConfig`](../src/server/pool_config.rs), replace `subnet_mask` with `subnet`.
 Parse the client CIDR into a `ClientSubnet` and the server address into a
 `ServerIdentifier`. An existing `UnicastIpv4` server address converts with
 `.into()`. When constructing `PoolStatistics`, set `remote_subnet` to
@@ -214,7 +214,7 @@ Parse the client CIDR into a `ClientSubnet` and the server address into a
 
 `Pool::handle` and `Pool::handle_probed` accept directly attached clients
 only. For relays and remote clients, call
-[`Pool::handle_from`](../src/server/protocol.rs) with the decoded packet,
+[`Pool::handle_from`](../src/server/protocol/reply.rs) with the decoded packet,
 `Origin { source, hops }`, the monotonic timestamp and either
 `Assign::Directly` or `Assign::AfterProbe`. Take `source` from the receiving
 UDP socket and `hops` from the BOOTP header.

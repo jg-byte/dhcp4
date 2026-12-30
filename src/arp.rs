@@ -14,13 +14,12 @@ pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+#[cfg(target_os = "linux")]
+pub(crate) use frame::Observation;
 pub use frame::{
     ARP_PACKET_LEN, ETH_ARP_FRAME_LEN, PROBE_INTERVAL, PROBE_NUM, build_arp_announce,
     build_arp_announce_frame, build_arp_probe, build_arp_probe_frame, is_arp_conflict,
 };
-
-#[cfg(target_os = "linux")]
-pub(crate) use frame::Observation;
 
 #[cfg(test)]
 mod tests;

@@ -17,7 +17,6 @@
 
 #![no_main]
 
-#[path = "common.rs"]
 mod common;
 
 use dhcp4::wire::{

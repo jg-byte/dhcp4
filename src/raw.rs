@@ -11,10 +11,9 @@ mod frame;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+#[cfg(feature = "fuzz-support")]
+pub use frame::with_checksum_status;
 pub use frame::{
     ARP_FILTER, DHCP_CLIENT_FILTER, FilterInsn, MAX_IPV4_UDP_DHCP_FRAME_LEN, internet_checksum,
     unwrap_ipv4_udp, wrap_ipv4_udp, wrap_ipv4_udp_into,
 };
-
-#[cfg(feature = "fuzz-support")]
-pub use frame::with_checksum_status;
