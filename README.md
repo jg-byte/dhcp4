@@ -5,7 +5,13 @@
 [![CodeQL](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/jg-byte/dhcp4/actions/workflows/codeql.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/jg-byte/dhcp4)](https://github.com/jg-byte/dhcp4/releases/latest)
 
-DHCPv4 client and server for Linux, written in Rust.
+dhcp4 is a minimal DHCPv4 implementation for Linux, written in Rust. It
+includes a client, a server and tools for configuring interfaces, detecting
+address conflicts and managing leases.
+
+Privacy by design is a project goal. By default, the client follows the
+[DHCPv4 anonymity profile in RFC 7844](docs/RFC-7844.md) and the server
+keeps leases in memory.
 
 > [!IMPORTANT]
 > **dhcp4 is pre-1.0 and has not had a security audit.** It may have bugs or missing
