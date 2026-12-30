@@ -2,12 +2,14 @@
 
 use std::net::Ipv4Addr;
 
-use super::{Layout, Options, layout};
+use serde_json::Value;
+
+use super::options::{self, Layout, Options};
 use crate::arp::engine::Allowed;
 use crate::config::ServerOptions;
 use crate::netlink::IfaceName;
 use crate::server::activation::SocketRole;
-use crate::server::{MonoTime, Pool, parse_pool_spec};
+use crate::server::{self, MonoTime, Pool};
 
 fn iface(name: &str) -> IfaceName {
     IfaceName::parse(name).unwrap()
@@ -48,7 +50,7 @@ fn sockets_are_found_in_any_order() {
         SocketRole::Arp(iface("lan0")),
     ];
     assert_eq!(
-        layout(&roles, &options(&["lan0", "lan1"])),
+        options::layout(&roles, &options(&["lan0", "lan1"])),
         Ok(Layout {
             arp: vec![2, 1],
             ipc: Some(0)
@@ -58,7 +60,7 @@ fn sockets_are_found_in_any_order() {
 
 #[test]
 fn supervised_helpers_only_inherit_packet_sockets() {
-    let mut config: serde_json::Value =
+    let mut config: Value =
         serde_json::from_slice(include_bytes!("../../../examples/server.json")).unwrap();
     config["arpProbe"] = true.into();
     config["arpHelper"] = serde_json::json!({
@@ -68,14 +70,14 @@ fn supervised_helpers_only_inherit_packet_sockets() {
     let config = Options::for_server(&server).unwrap();
     let arp = SocketRole::Arp(config.links()[0].0);
     assert_eq!(
-        layout(&[arp], &config),
+        options::layout(&[arp], &config),
         Ok(Layout {
             arp: vec![0],
             ipc: None
         })
     );
-    assert!(layout(&[arp, SocketRole::ArpIpc], &config).is_err());
-    assert!(layout(&[], &config).is_err());
+    assert!(options::layout(&[arp, SocketRole::ArpIpc], &config).is_err());
+    assert!(options::layout(&[], &config).is_err());
 }
 
 #[test]
@@ -98,7 +100,11 @@ fn exactly_the_sockets_it_needs_are_accepted() {
             "control: belongs to dhcp4d, not the ARP helper",
         ),
     ] {
-        assert_eq!(layout(&roles, &options), Err(error.into()), "{roles:?}");
+        assert_eq!(
+            options::layout(&roles, &options),
+            Err(error.into()),
+            "{roles:?}"
+        );
     }
 }
 
@@ -107,7 +113,7 @@ fn exactly_the_sockets_it_needs_are_accepted() {
 /// network, not the server's own address, not a relayed pool's.
 #[test]
 fn the_helper_allows_exactly_what_dhcp4d_allocates_directly() {
-    let spec = |s: &str| parse_pool_spec(s).unwrap();
+    let spec = |s: &str| server::parse_pool_spec(s).unwrap();
     let pools = [
         spec(
             "iface=lan0,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h,start=192.0.2.100,\
@@ -154,7 +160,7 @@ fn a_remote_first_pool_never_grants_local_probe_access() {
         "iface=wan,server=10.2.0.1,cidr=10.2.0.0/24,lease=1h,relay=192.0.2.2=10.2.0.2",
         "iface=lan,server=10.3.0.1,cidr=10.3.0.0/24,lease=1h",
     ]
-    .map(|spec| parse_pool_spec(spec).unwrap());
+    .map(|spec| server::parse_pool_spec(spec).unwrap());
     let server = ServerOptions::new(pools, None)
         .unwrap()
         .with_arp_probe(true);

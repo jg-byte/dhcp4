@@ -2,18 +2,21 @@
 
 //! Bounded reservation requests on the management socket.
 
+use std::fmt::{Display, Formatter};
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{AddressState, IfaceName};
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
+use crate::netlink::IfaceName;
+use crate::server::AddressState;
 
 pub(crate) const HEADER: [u8; 2] = [2, 1];
 pub(crate) const MAX_LEN: usize = 192 * 1024;
-pub(crate) const POOL_COUNT: std::ops::RangeInclusive<usize> = 1..=32;
+pub(crate) const POOL_COUNT: RangeInclusive<usize> = 1..=32;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct PoolTarget {
@@ -81,10 +84,7 @@ pub(crate) fn send(
     decode(&exchange(&message)?)
 }
 
-fn display<S: serde::Serializer>(
-    value: &impl std::fmt::Display,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+fn display<S: serde::Serializer>(value: &impl Display, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(value)
 }
 
@@ -107,7 +107,7 @@ struct ReloadReplyVisitor;
 impl<'de> serde::de::Visitor<'de> for ReloadReplyVisitor {
     type Value = Value;
 
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_str("a reservation reload result")
     }
 

@@ -19,7 +19,7 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use super::ipc::{Outcome, Probe, Request, Response, Token};
-use super::{ETH_ARP_FRAME_LEN, PROBE_INTERVAL, PROBE_NUM, build_arp_probe_frame, is_arp_conflict};
+use super::{ETH_ARP_FRAME_LEN, PROBE_INTERVAL, PROBE_NUM};
 use crate::netlink::IfaceName;
 use crate::server::MonoTime;
 
@@ -251,7 +251,7 @@ impl Engine {
                 (!backlog(probe.link)).then_some(Outcome::NoConflict)
             } else if send(
                 probe.link,
-                &build_arp_probe_frame(self.links[probe.link].mac, probe.address),
+                &super::build_arp_probe_frame(self.links[probe.link].mac, probe.address),
             ) {
                 probe.sent += 1;
                 probe.last = now;
@@ -286,8 +286,9 @@ impl Engine {
             return;
         };
         self.pending.retain(|p| {
-            let conflict =
-                p.link == link && sender != p.client_mac && is_arp_conflict(arp, own, p.address);
+            let conflict = p.link == link
+                && sender != p.client_mac
+                && super::is_arp_conflict(arp, own, p.address);
             if conflict {
                 done(Response {
                     token: p.token,

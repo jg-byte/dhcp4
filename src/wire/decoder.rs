@@ -7,10 +7,10 @@ use std::net::Ipv4Addr;
 use zerocopy::FromBytes;
 
 use super::{
-    BootpHeader, DecodeError, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE, MessageType,
-    OPT_END, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD, OPT_PAD, OPT_PARAM_REQ_LIST,
-    OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER,
-    OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, Packet, ParamReqList,
+    BootpHeader, ClientId, DecodeError, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET,
+    MAGIC_COOKIE, MessageType, OPT_END, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD,
+    OPT_PAD, OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
+    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, Packet, ParamReqList,
 };
 
 fn read_ipv4_at(buf: &[u8], pos: usize) -> Ipv4Addr {
@@ -33,7 +33,7 @@ struct DecodedOptions<'a> {
     vendor: Option<&'a [u8]>,
     dns: Option<&'a [u8]>,
     domain: Option<&'a [u8]>,
-    client_id: Option<super::ClientId>,
+    client_id: Option<ClientId>,
     msg_type: Option<MessageType>,
     subnet_mask: Option<Ipv4Addr>,
     router: Option<Ipv4Addr>,
@@ -85,7 +85,7 @@ fn decode_options<'a>(
                 decode_lease_option(opts, code, len_u8, &buf[start..end])?;
             }
             super::OPT_CLIENT_ID => {
-                let id = super::ClientId::from_bytes(&buf[start..end])
+                let id = ClientId::from_bytes(&buf[start..end])
                     .ok_or(DecodeError::BadOptionLength { code, len: len_u8 })?;
                 set_once(&mut opts.client_id, code, id)?;
             }
@@ -112,7 +112,7 @@ fn decode_options<'a>(
                 }
                 let slot = match code {
                     super::OPT_DOMAIN_NAME => {
-                        if !super::DomainName::is_valid(value) {
+                        if !DomainName::is_valid(value) {
                             return Err(DecodeError::InvalidText(code));
                         }
                         &mut opts.domain
