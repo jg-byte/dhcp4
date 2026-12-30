@@ -25,16 +25,22 @@ pool supports MAC reservations, DNS, NTP and encrypted resolver discovery
 
 ### Lease storage
 
-Set `leaseDir` or `--lease-dir DIR` to enable persistence. Use a private local
-directory owned by the server account. The store contains IP addresses, MAC
-addresses and optional client identifiers. Without a directory, bindings
-are lost on restart.
+Set `leaseDir` or `--lease-dir DIR` to preserve leases across server restarts.
+Use a private local directory owned by the server account. Without it,
+a restarted server can reassign an address that a client still holds.
 
 - **SQLite** is the default. The server opens `leases.sqlite3` exclusively.
   Use `dhcp4ctl` for live inventory. Each transaction updates only changed
   addresses on one interface. A second server cannot open the same database.
 - **File** uses `<interface>.leases` text snapshots. Set `"leaseBackend": "file"`
   or `--lease-backend file` to use this format, including existing snapshots.
+
+Both backends keep one record per interface and IP address, with the lease
+state and timing information needed to determine when reuse is safe.
+Active and retired leases include the MAC address and any client identifier
+(option 61) for ownership checks. Quarantine records for declines and
+address conflicts omit both fields. Neither backend stores client host
+names or a lease history.
 
 Keep the formats in separate directories. On Linux both backends lock the
 lease directory for the lifetime of the store, including before the first
@@ -56,7 +62,10 @@ as they age. A successful retry publishes the changes without extending
 their deadlines. Clients must retransmit to receive a reply. If the server
 restarts first, it loads the last transaction that reached durable storage.
 
-Expired bindings and quarantines are removed even on idle links.
+The server removes expired records on configured interfaces even when
+the link is idle. Removing an entire interface from the configuration
+stops cleanup for that interface.
+
 Both backends age leases using elapsed boot time. After a reboot, the first
 load preserves the saved time remaining because downtime is unknown. When
 a boot ID is available, the store records the new time before serving clients.

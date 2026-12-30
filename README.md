@@ -9,9 +9,11 @@ dhcp4 is a minimal DHCPv4 implementation for Linux, written in Rust. It
 includes a client, a server and tools for configuring interfaces, detecting
 address conflicts and managing leases.
 
-Privacy by design is a project goal. By default, the client follows the
-[DHCPv4 anonymity profile in RFC 7844](docs/RFC-7844.md) and the server
-keeps leases in memory.
+Privacy by design is a project goal. The client follows the
+[DHCPv4 anonymity profile in RFC 7844](docs/RFC-7844.md) by default.
+The server limits [persistent lease data](docs/DEPLOYMENT.md#lease-storage)
+to what it needs to honor leases and prevent premature address reuse after
+a restart.
 
 > [!IMPORTANT]
 > **dhcp4 is pre-1.0 and has not had a security audit.** It may have bugs or missing
