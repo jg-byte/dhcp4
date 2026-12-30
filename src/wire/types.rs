@@ -184,11 +184,7 @@ impl From<Mtu> for u16 {
     }
 }
 
-pub(crate) fn is_valid_ascii_domain_bytes(
-    b: &[u8],
-    max_len: usize,
-    allow_underscore: bool,
-) -> bool {
+fn is_valid_ascii_domain_bytes(b: &[u8], max_len: usize, allow_underscore: bool) -> bool {
     if b.is_empty() || b.len() > max_len {
         return false;
     }
@@ -235,11 +231,14 @@ impl std::error::Error for InvalidDomainName {}
 pub struct DomainName(String);
 
 impl DomainName {
+    pub(super) fn is_valid(bytes: &[u8]) -> bool {
+        is_valid_ascii_domain_bytes(bytes, MAX_DOMAIN_NAME_LEN, true)
+    }
+
     /// Accept a valid domain name.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        is_valid_ascii_domain_bytes(s.as_bytes(), MAX_DOMAIN_NAME_LEN, true)
-            .then(|| Self(s.to_owned()))
+        Self::is_valid(s.as_bytes()).then(|| Self(s.to_owned()))
     }
 
     /// The name as text.
@@ -275,7 +274,7 @@ impl TryFrom<String> for DomainName {
     type Error = InvalidDomainName;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if is_valid_ascii_domain_bytes(value.as_bytes(), MAX_DOMAIN_NAME_LEN, true) {
+        if Self::is_valid(value.as_bytes()) {
             Ok(Self(value))
         } else {
             Err(InvalidDomainName)
@@ -324,11 +323,14 @@ impl core::fmt::Debug for Hostname {
 }
 
 impl Hostname {
+    fn is_valid(bytes: &[u8]) -> bool {
+        is_valid_ascii_domain_bytes(bytes, MAX_HOSTNAME_LEN, false)
+    }
+
     /// Accept a valid host name.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        is_valid_ascii_domain_bytes(s.as_bytes(), MAX_HOSTNAME_LEN, false)
-            .then(|| Self(s.to_owned()))
+        Self::is_valid(s.as_bytes()).then(|| Self(s.to_owned()))
     }
 
     /// The name as text.
@@ -364,7 +366,7 @@ impl TryFrom<String> for Hostname {
     type Error = InvalidHostname;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if is_valid_ascii_domain_bytes(value.as_bytes(), MAX_HOSTNAME_LEN, false) {
+        if Self::is_valid(value.as_bytes()) {
             Ok(Self(value))
         } else {
             Err(InvalidHostname)
@@ -407,14 +409,15 @@ impl std::error::Error for InvalidVendorClass {}
 pub struct VendorClass(String);
 
 impl VendorClass {
+    fn is_valid(bytes: &[u8]) -> bool {
+        (1..=MAX_CLIENT_OPT_LEN).contains(&bytes.len())
+            && bytes.iter().all(|c| (0x20..=0x7e).contains(c))
+    }
+
     /// Accept 1 to 64 printable ASCII characters.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        let b = s.as_bytes();
-        (!b.is_empty()
-            && b.len() <= MAX_CLIENT_OPT_LEN
-            && b.iter().all(|c| (0x20..=0x7e).contains(c)))
-        .then(|| Self(s.to_owned()))
+        Self::is_valid(s.as_bytes()).then(|| Self(s.to_owned()))
     }
 
     /// The vendor class as text.
@@ -450,11 +453,7 @@ impl TryFrom<String> for VendorClass {
     type Error = InvalidVendorClass;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let b = value.as_bytes();
-        if !b.is_empty()
-            && b.len() <= MAX_CLIENT_OPT_LEN
-            && b.iter().all(|c| (0x20..=0x7e).contains(c))
-        {
+        if Self::is_valid(value.as_bytes()) {
             Ok(Self(value))
         } else {
             Err(InvalidVendorClass)
@@ -572,11 +571,20 @@ impl UnicastMac {
     /// Accept an address that belongs to a single device.
     #[must_use]
     pub const fn new(mac: [u8; 6]) -> Option<Self> {
-        if matches!(mac, [0, 0, 0, 0, 0, 0]) || (mac[0] & 1) != 0 {
-            None
-        } else {
-            Some(Self(mac))
+        match Self::checked(mac) {
+            Ok(value) => Some(value),
+            Err(_) => None,
         }
+    }
+
+    const fn checked(mac: [u8; 6]) -> Result<Self, InvalidUnicastMac> {
+        if matches!(mac, [0, 0, 0, 0, 0, 0]) {
+            return Err(InvalidUnicastMac::Zero);
+        }
+        if (mac[0] & 1) != 0 {
+            return Err(InvalidUnicastMac::Multicast);
+        }
+        Ok(Self(mac))
     }
 
     /// The address as bytes.
@@ -590,13 +598,7 @@ impl TryFrom<[u8; 6]> for UnicastMac {
     type Error = InvalidUnicastMac;
 
     fn try_from(mac: [u8; 6]) -> Result<Self, Self::Error> {
-        if matches!(mac, [0, 0, 0, 0, 0, 0]) {
-            return Err(InvalidUnicastMac::Zero);
-        }
-        if (mac[0] & 1) != 0 {
-            return Err(InvalidUnicastMac::Multicast);
-        }
-        Ok(Self(mac))
+        Self::checked(mac)
     }
 }
 

@@ -29,6 +29,36 @@ fn snapshots_age_only_on_the_same_boot() {
     assert!(!empty.rebase);
 }
 
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn text_round_trip_preserves_identity_and_ages_once(
+        id in proptest::collection::vec(proptest::num::u8::ANY, 2..=255),
+        seconds in 1..=604_800u64,
+        elapsed in 0..=604_800u64,
+    ) {
+        let mut record = LeaseRecord {
+            address: "192.0.2.10".parse().unwrap(),
+            state: LeaseState::Bound(LeaseOwner {
+                mac: [2, 0, 0, 0, 0, 1],
+                id: Some(ClientId::from_bytes(&id).unwrap()),
+            }),
+            remaining: Duration::from_secs(seconds),
+        };
+        let mut text = String::from("#boot a 100\n");
+        record.append(&mut text);
+        let now = Duration::from_secs(100 + elapsed);
+        let snapshot = Snapshot::decode(text.as_bytes(), "a", now).unwrap();
+        record.remaining = Duration::from_secs(seconds.saturating_sub(elapsed));
+        assert_eq!(snapshot.records, [record]);
+
+        text.push_str("malformed\n");
+        assert!(Snapshot::decode(text.as_bytes(), "a", now).is_err());
+        let imported = LeaseRecord::parse_snapshot(&text, Duration::from_secs(elapsed));
+        assert!(imported.eq([record]));
+    }
+}
+
 #[test]
 fn damaged_or_ambiguous_snapshots_never_load_partially() {
     for bytes in [

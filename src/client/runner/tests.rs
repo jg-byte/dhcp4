@@ -75,6 +75,30 @@ fn parses_client_args_and_rejects_invalid_inputs() {
     assert!(parse(["eth0", "--deny-cidr", "10.0.0.0/99"]).is_err());
 }
 
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn recovery_records_round_trip_with_optional_fields(
+        index in 1..=i32::MAX as u32,
+        prefix in 8..=32u8,
+        gateway in proptest::bool::ANY,
+        mtu in proptest::option::of(576..=9000u16),
+        metric in 1..=u32::MAX,
+    ) {
+        let record = RecoveryRecord {
+            ifindex: IfIndex::new(index).unwrap(),
+            ip: "192.0.2.10".parse().unwrap(),
+            prefix: PrefixLen::new(prefix).unwrap(),
+            gateway: gateway.then(|| "192.0.2.1".parse().unwrap()),
+            mtu: mtu.map(|m| Mtu::new(m).unwrap()),
+            metric: NonZeroU32::new(metric).unwrap(),
+        };
+        let text = record.encode();
+        assert_eq!(parse_recovery_record(&text).unwrap(), record);
+        assert!(parse_recovery_record(&format!("{text} extra")).is_err());
+    }
+}
+
 #[test]
 fn parses_and_rejects_recovery_records() {
     let full = parse_recovery_record("3 198.51.100.10 24 198.51.100.1 1492 2048\n").unwrap();

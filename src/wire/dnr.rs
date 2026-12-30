@@ -13,9 +13,7 @@ const MAX_TLV_LEN: usize = 255;
 /// Write an RFC 1035 wire-format DNS name into `out`, returning bytes written.
 fn write_dns_name(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let trimmed = raw.strip_suffix(b".").unwrap_or(raw);
-    if !super::is_valid_ascii_domain_bytes(trimmed, super::MAX_DOMAIN_NAME_LEN, true)
-        || trimmed.len() + 2 > out.len()
-    {
+    if !super::DomainName::is_valid(trimmed) || trimmed.len() + 2 > out.len() {
         return None;
     }
     let mut label_start = 0usize;

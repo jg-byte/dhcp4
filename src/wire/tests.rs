@@ -501,6 +501,35 @@ fn string_and_hex_parsers_match_their_grammars_exhaustively() {
     }
 }
 
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn owned_and_borrowed_text_follow_the_same_grammar(
+        text in proptest::prop_oneof!["[A-Za-z0-9_. -]{0,255}", ".{0,70}"],
+    ) {
+        let domain = domain_grammar(&text, 253, true);
+        let host = domain_grammar(&text, 63, false);
+        let vendor = (1..=64).contains(&text.len()) && text.bytes().all(|b| (32..=126).contains(&b));
+        assert_eq!(DomainName::try_from(text.clone()).is_ok(), domain);
+        assert_eq!(Hostname::try_from(text.clone()).is_ok(), host);
+        assert_eq!(VendorClass::try_from(text.clone()).is_ok(), vendor);
+        assert_eq!(text.parse::<DomainName>().is_ok(), domain);
+        assert_eq!(text.parse::<Hostname>().is_ok(), host);
+        assert_eq!(text.parse::<VendorClass>().is_ok(), vendor);
+    }
+
+    #[test]
+    fn mac_text_and_bytes_distinguish_syntax_from_unicast_policy(
+        mac in proptest::array::uniform6(proptest::num::u8::ANY),
+    ) {
+        let text = mac.map(|b| format!("{b:02X}")).join(":");
+        assert_eq!(parse_mac(&text), Ok(mac));
+        let expected = (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac);
+        assert_eq!(UnicastMac::new(mac).map(UnicastMac::get), expected);
+        assert_eq!(text.parse::<UnicastMac>().ok().map(UnicastMac::get), expected);
+    }
+}
+
 #[test]
 fn string_and_hex_parsers_enforce_length_limits() {
     let label = "a".repeat(63);

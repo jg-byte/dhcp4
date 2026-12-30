@@ -39,7 +39,6 @@ pub use options::{
     OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID,
     OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS, ParamReqList, client_prl, has_option,
 };
-pub(crate) use types::is_valid_ascii_domain_bytes;
 pub use types::{
     ClientId, DomainName, Hostname, InvalidClientId, InvalidDomainName, InvalidHostname,
     InvalidMac, InvalidMtu, InvalidUnicastMac, InvalidVendorClass, Mtu, Option82, UnicastMac,
@@ -79,7 +78,7 @@ pub const WAN_MAX_MTU: u16 = 1500;
 
 const MAX_HOSTNAME_LEN: usize = 63;
 const MAX_CLIENT_OPT_LEN: usize = 64;
-pub(crate) const MAX_DOMAIN_NAME_LEN: usize = 253;
+const MAX_DOMAIN_NAME_LEN: usize = 253;
 const MAX_IP_LIST_ENTRIES: usize = 4;
 
 /// `op` of a message from a client.

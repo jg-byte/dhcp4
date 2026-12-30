@@ -70,40 +70,36 @@ struct RecoveryRecord {
     metric: NonZeroU32,
 }
 
+impl RecoveryRecord {
+    fn encode(self) -> String {
+        let gw = self.gateway.map_or_else(|| "-".into(), |ip| ip.to_string());
+        let mtu = self.mtu.map_or_else(|| "-".into(), |m| m.get().to_string());
+        format!(
+            "{} {} {} {gw} {mtu} {}\n",
+            self.ifindex,
+            self.ip,
+            self.prefix.get(),
+            self.metric
+        )
+    }
+}
+
 fn parse_recovery_record(record: &str) -> io::Result<RecoveryRecord> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid WAN recovery record");
     let mut fields = record.split_whitespace();
-    let ifindex: IfIndex = fields
-        .next()
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
-    let ip = fields
-        .next()
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
-    let prefix_raw: u8 = fields
-        .next()
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
-    let prefix = PrefixLen::new(prefix_raw).ok_or_else(invalid)?;
-    let gateway: Option<UnicastIpv4> = match fields.next() {
-        Some("-") => None,
-        Some(s) => Some(s.parse().map_err(|_| invalid())?),
-        None => return Err(invalid()),
+    let mut next = || fields.next().ok_or_else(invalid);
+    let ifindex = next()?.parse().map_err(|_| invalid())?;
+    let ip = next()?.parse().map_err(|_| invalid())?;
+    let prefix = next()?.parse().map_err(|_| invalid())?;
+    let gateway = match next()? {
+        "-" => None,
+        s => Some(s.parse().map_err(|_| invalid())?),
     };
-    let mtu = match fields.next() {
-        Some("-") => None,
-        Some(s) => Some(s.parse().map_err(|_| invalid())?),
-        None => return Err(invalid()),
+    let mtu = match next()? {
+        "-" => None,
+        s => Some(s.parse().map_err(|_| invalid())?),
     };
-    let metric = fields
-        .next()
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
+    let metric = next()?.parse().map_err(|_| invalid())?;
     if fields.next().is_some() {
         return Err(invalid());
     }
@@ -124,19 +120,7 @@ fn parse_recovery_record(record: &str) -> io::Result<RecoveryRecord> {
 struct RecordSyncError(#[source] io::Error);
 
 fn write_recovery_record_atomic(file: &DirFile, record: RecoveryRecord) -> io::Result<()> {
-    let gw = record
-        .gateway
-        .map_or_else(|| "-".into(), |ip| ip.to_string());
-    let mtu = record
-        .mtu
-        .map_or_else(|| "-".into(), |m| m.get().to_string());
-    let content = format!(
-        "{} {} {} {gw} {mtu} {}\n",
-        record.ifindex,
-        record.ip,
-        record.prefix.get(),
-        record.metric
-    );
+    let content = record.encode();
     let temp = file.sibling(TEMP_SUFFIX);
     // A temporary file left by a crash would block the next write.
     file.dir.remove(&temp)?;

@@ -81,6 +81,22 @@ fn roles_display_as_their_canonical_names() {
     assert_eq!(roles("lan0")[0].to_string(), "dhcp.lan0");
 }
 
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn activation_names_preserve_interface_identity(name in "[a-zA-Z0-9._-]{1,15}") {
+        if let Some(iface) = IfaceName::parse(&name) {
+            for role in [SocketRole::Dhcp(iface), SocketRole::Arp(iface), SocketRole::Packet(iface)] {
+                let encoded = role.to_string();
+                assert_eq!(roles(&encoded), [role]);
+                let duplicate = format!("{encoded}:{encoded}");
+                assert!(matches!(parse(PID, Some("4242"), Some("2"), Some(&duplicate)),
+                                 Err(ActivationError::DuplicateRole(_))));
+            }
+        }
+    }
+}
+
 #[test]
 fn malformed_variables_are_refused() {
     use ActivationError::*;
