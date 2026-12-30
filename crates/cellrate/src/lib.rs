@@ -7,6 +7,10 @@
 //! [`Keyed`] retains a fixed number of keys and reuses only idle entries.
 //! All three work without allocation or a system clock.
 //!
+//! Enable `std` for `Shared` groups and independent `Sharded` key tables.
+//! Enable `async-retry` for asynchronous retries with a caller-supplied
+//! wait policy. These features are independent and disabled by default.
+//!
 //! # Choosing a rate
 //!
 //! Set the interval to the time it takes to earn one event. For ten events
@@ -29,7 +33,7 @@
 //! Admission updates the budget immediately. A rejected event leaves it
 //! unchanged, so retrying early does not delay the next available event.
 
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -40,13 +44,27 @@
 mod buckets;
 mod budget;
 mod keyed;
+#[cfg(feature = "std")]
+mod locked;
 #[cfg(kani)]
 mod proofs;
 mod quota;
 mod rejection;
+#[cfg(feature = "async-retry")]
+mod retry;
+#[cfg(feature = "std")]
+mod sharded;
+#[cfg(feature = "std")]
+mod shared;
 
 pub use buckets::Buckets;
 pub use budget::Budget;
 pub use keyed::Keyed;
 pub use quota::Quota;
 pub use rejection::Rejection;
+#[cfg(feature = "async-retry")]
+pub use retry::retry;
+#[cfg(feature = "std")]
+pub use sharded::Sharded;
+#[cfg(feature = "std")]
+pub use shared::Shared;

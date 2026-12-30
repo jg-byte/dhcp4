@@ -6,6 +6,11 @@ publish = false
 license = "GPL-3.0-only"
 description = "Allocation-free GCRA rate limiting with caller-supplied time"
 
+[features]
+default = []
+std = []
+async-retry = []
+
 [dev-dependencies]
 proptest.workspace = true
 
