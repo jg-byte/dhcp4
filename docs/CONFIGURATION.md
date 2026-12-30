@@ -146,6 +146,55 @@ before use.
 The [client policy tests](../tests/client_policy.rs) demonstrate acquisition,
 reboot recovery and rejected installations through the public API.
 
+### Embedded server
+
+Use [`Server`](../src/server/runner/engine.rs) to run the same protocol code as
+`dhcp4d` in your own event loop. Build `ServerOptions` with `new` or `from_json`.
+`Server::new(options)` runs in memory and rejects a configured `leaseDir`.
+`Server::with_store(options, &mut store)` uses the supplied
+[`LeaseStore`](../src/server/store.rs). Startup requires successful reads and
+any commits needed to reconcile expired leases or policy changes.
+The Linux runner handles socket activation, management and the ARP helper.
+
+- Call `on_packet(iface, source, bytes, now)` with the receiving interface,
+  UDP sender and original datagram. The server checks the relay and selects
+  the pool. Supply nondecreasing `MonoTime` values starting at zero.
+- Send `ServerAction::Reply` using the returned interface, target and payload.
+  For `ServerAction::Probe`, check the address on that link and pass the
+  handle to `finish_probe` once. A conflict may produce another probe.
+- Schedule `on_timer(now)` using `timeout(now)` after each event. A zero
+  delay means maintenance is due immediately. Call `cancel_probes(now)`
+  when the probe adapter disconnects.
+- A failed commit pauses DHCP replies on the affected interface. The server
+  retries after five seconds. Inspect `save_error(iface)` and call `flush(now)`
+  before shutdown. Each interface commits independently.
+- Inspect the running server through `pools()` and `hostname(iface, ip, now)`.
+  The [public API tests](../tests/server_engine.rs) show recovery after a
+  failed write and how to complete a probe.
+
+### Lease stores
+
+Give one authoritative server exclusive access to the store. If another
+process could open the same data, enforce that exclusion in your backend.
+Implement `load` to return the
+interface's `Vec<LeaseRecord>`, including client identifiers, retired grants
+and quarantines. Calculate each remaining lifetime at load time. Return an
+empty vector for a new interface and an error for a failed read.
+
+Implement `commit` by consuming one of the two views of `LeaseBatch`.
+
+- For a database, apply `changes()` in one transaction. Upsert and delete by
+  interface and IPv4 address. An absent row is a successful delete.
+- For a snapshot store, atomically replace the interface with `snapshot()`.
+  An empty snapshot clears all its claims.
+
+Return success only after the entire commit is durable. The server publishes
+the new leases to the allocator and inventory only on success. If the outcome
+is uncertain, return an error. The server retries every unconfirmed address.
+Make retries idempotent even if the first write succeeded. Remaining times
+decrease, expired claims become deletes and outstanding ARP probes can add
+conflicts. See the [file backend](../src/server/store/file.rs) for an example.
+
 ### Server pools
 
 In [`PoolConfig`](../src/server.rs), replace `subnet_mask` with `subnet`.

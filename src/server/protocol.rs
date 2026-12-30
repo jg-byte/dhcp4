@@ -4,6 +4,7 @@
 
 use std::net::Ipv4Addr;
 
+use super::transaction::Target;
 use super::{
     Action, Assign, Client, Decision, Lease, LeaseEvent, MonoTime, Origin, PendingOffer, Pool,
     ProbeOutcome, RateLimiter, Reply, ReplyDecision, ReplyTarget,
@@ -126,6 +127,7 @@ impl<L> Pool<L> {
         client: &Client,
         assign: Assign,
         now: MonoTime,
+        target: Target<'_>,
     ) -> Option<Reply> {
         let reserved = self.reserved_ip_for_mac(client.mac);
         if self.cfg.reservations_only && reserved.is_none() {
@@ -162,7 +164,7 @@ impl<L> Pool<L> {
             // RENEWING or REBINDING: extend only a known binding.
             RequestState::RenewOrRebind(ip) => (ip.get(), bound? == ip.get()),
         };
-        if acceptable && self.commit(client, ip, now) {
+        if acceptable && self.bind_to(client, ip, now, target) {
             Some(Reply::LeaseAck(ip))
         } else {
             Some(Reply::Nak)
@@ -180,7 +182,7 @@ impl<L> Pool<L> {
 
     /// A probe retry has already passed rate limiting.
     pub(super) fn step(&mut self, pkt: &Packet, now: MonoTime, assign: Assign) -> Option<Decision> {
-        Admitted::local(self, pkt, now)?.apply(assign)
+        Admitted::local(self, pkt, now)?.apply(assign, Target::Live)
     }
 
     fn encode(&self, d: ReplyDecision, pkt: &Packet) -> (ReplyTarget, [u8; MAX_PACKET_LEN], usize) {
@@ -216,45 +218,71 @@ impl<L> Pool<L> {
     /// An offer another pool made changes nothing here. Nor does one whose
     /// probe no longer holds its address (it expired, or the client took
     /// another address): it is stale.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "taking the offer finishes it, so it cannot be finished twice"
-    )]
     pub fn finish_probe(
         &mut self,
         offer: PendingOffer,
         outcome: ProbeOutcome,
         now: MonoTime,
     ) -> Option<Action> {
-        let PendingOffer {
-            pool,
-            id,
-            addr,
-            packet,
-        } = offer;
-        if pool != self.id {
+        let next = self.resolve_probe(offer, outcome, now, Target::Live)?;
+        self.after_probe(next, now)
+    }
+
+    pub(super) fn resolve_probe(
+        &mut self,
+        offer: PendingOffer,
+        outcome: ProbeOutcome,
+        now: MonoTime,
+        mut target: Target<'_>,
+    ) -> Option<ProbeDecision> {
+        if offer.pool != self.id {
             return None;
         }
-        let idx = self.index_of(addr)?;
-        self.slots[idx].on(LeaseEvent::ProbeFinished { id, outcome }, now)?;
+        let idx = self.index_of(offer.addr)?;
+        let next = self.slots[idx].transition(
+            LeaseEvent::ProbeFinished {
+                id: offer.id,
+                outcome,
+            },
+            now,
+        )?;
         match outcome {
-            ProbeOutcome::NoConflict => {
-                let offer = ReplyDecision {
-                    target: ReplyTarget::Broadcast,
-                    reply: Reply::Offer(addr),
-                    flags: packet.flags,
-                };
-                Some(self.respond(Decision::Reply(offer), &packet))
-            }
             ProbeOutcome::Conflict => {
-                self.dirty = true;
-                let decision = self.step(&packet, now, Assign::AfterProbe)?;
-                Some(self.respond(decision, &packet))
+                target.set(self, idx, &next);
+                Some(ProbeDecision::Retry(offer))
+            }
+            ProbeOutcome::NoConflict => {
+                self.slots[idx].lease = next;
+                Some(ProbeDecision::Offer(offer))
             }
             ProbeOutcome::Failed => {
+                self.slots[idx].lease = next;
                 self.allocation_failed();
                 None
             }
         }
     }
+
+    pub(super) fn after_probe(&mut self, next: ProbeDecision, now: MonoTime) -> Option<Action> {
+        match next {
+            ProbeDecision::Offer(offer) => {
+                let reply = ReplyDecision {
+                    target: ReplyTarget::Broadcast,
+                    reply: Reply::Offer(offer.addr),
+                    flags: offer.packet.flags,
+                };
+                Some(self.respond(Decision::Reply(reply), &offer.packet))
+            }
+            ProbeDecision::Retry(offer) => {
+                let decision = self.step(&offer.packet, now, Assign::AfterProbe)?;
+                Some(self.respond(decision, &offer.packet))
+            }
+        }
+    }
+}
+
+/// A conflict can start a new allocation only after its quarantine commits.
+pub(super) enum ProbeDecision {
+    Offer(PendingOffer),
+    Retry(PendingOffer),
 }

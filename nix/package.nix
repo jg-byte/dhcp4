@@ -59,6 +59,8 @@ let
     "--test"
     "server_relay"
     "--test"
+    "server_engine"
+    "--test"
     "wire_and_lease"
     "--test"
     "lifecycle"

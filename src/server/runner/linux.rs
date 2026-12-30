@@ -13,16 +13,15 @@ pub use startup::{run_with, run_with_lease_store};
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use super::probes::Probe;
-use super::{Lane, Origin};
+use super::{Lane, Server, ServerAction};
 use crate::control::{Probing, Statistics};
 use crate::netlink::IfaceName;
 use crate::netlink::linux::{UDP_RX_BUF_LEN, recv_dhcp_udp};
-use crate::server::{Action, Assign, LeaseStore, MonoTime, RateLimiter, ReplyTarget};
+use crate::server::{LeaseStore, MonoTime, RateLimiter, ReplyTarget};
 use crate::sys::Shutdown;
-use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT, decode_server};
+use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT};
 use helper::Helper;
 use management::Management;
 use poll::Poller;
@@ -51,23 +50,19 @@ fn send(
     }
 }
 
-struct Server<'a, L, S: ?Sized> {
-    lanes: Vec<Lane<L>>,
+struct Runner<'a, L, S: ?Sized> {
+    server: Server<'a, L, S>,
     sockets: &'a [UdpSocket],
-    store: Option<&'a mut S>,
-    lease_buf: String,
     rx: [u8; UDP_RX_BUF_LEN],
     stats: Statistics,
     start: Instant,
 }
 
-impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
-    fn new(lanes: Vec<Lane<L>>, sockets: &'a [UdpSocket], store: Option<&'a mut S>) -> Self {
+impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Runner<'a, L, S> {
+    fn new(server: Server<'a, L, S>, sockets: &'a [UdpSocket]) -> Self {
         Self {
-            lanes,
+            server,
             sockets,
-            store,
-            lease_buf: String::new(),
             rx: [0; UDP_RX_BUF_LEN],
             stats: Statistics::default(),
             start: Instant::now(),
@@ -78,22 +73,8 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
         MonoTime::new(self.start.elapsed())
     }
 
-    fn timeout(&self, helper: Option<&Helper>) -> Option<Duration> {
-        let now = self.now();
-        let maintenance = self
-            .lanes
-            .iter()
-            .filter_map(|lane| lane.maintenance_in(now));
-        maintenance.chain(helper.and_then(|h| h.wait(now))).min()
-    }
-
     fn service(&mut self, ingress: usize, mut helper: Option<&mut Helper>) {
         let socket = &self.sockets[ingress];
-        let assign = if helper.is_some() {
-            Assign::AfterProbe
-        } else {
-            Assign::Directly
-        };
         for _ in 0..MAX_BATCH {
             let received = match recv_dhcp_udp(socket, &mut self.rx, None) {
                 Ok(received) => received,
@@ -105,45 +86,32 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 self.stats.dhcp_malformed += 1;
                 continue;
             };
-            let Ok((pkt, hostname)) = decode_server(bytes) else {
-                self.stats.dhcp_malformed += 1;
-                continue;
-            };
-            // RFC 2131 section 2 places hops in the fourth byte.
-            let origin = Origin {
-                source,
-                hops: bytes[3],
-            };
             let now = MonoTime::new(self.start.elapsed());
-            let lane = &mut self.lanes[ingress];
-            let Some((pool, action)) = lane.handle(
-                (&pkt, hostname),
-                origin,
-                now,
-                assign,
-                self.store.as_deref_mut(),
-                &mut self.lease_buf,
-            ) else {
-                continue;
-            };
-            match action {
-                Action::Reply(target, reply, len) => {
-                    send(socket, &lane.iface, target, &reply[..len], &mut self.stats);
+            match self.server.receive(ingress, source, bytes, now) {
+                Err(_) => self.stats.dhcp_malformed += 1,
+                Ok(None) => (),
+                Ok(Some(ServerAction::Reply(reply))) => {
+                    send(
+                        socket,
+                        &reply.interface(),
+                        reply.target(),
+                        reply.payload(),
+                        &mut self.stats,
+                    );
                 }
-                Action::Probe(offer) => {
+                Ok(Some(ServerAction::Probe(probe))) => {
                     if let Some(helper) = helper.as_deref_mut() {
-                        helper.ask(
-                            &mut self.lanes,
-                            Probe {
-                                lane: ingress,
-                                pool,
-                                offer,
-                                attempt: 1,
-                            },
-                            now,
-                        );
+                        helper.ask(&mut self.server, probe, now);
                     }
                 }
+            }
+        }
+    }
+
+    fn report_errors(&mut self) {
+        for lane in &mut self.server.lanes {
+            if let Some(e) = lane.save_error.take() {
+                eprintln!("dhcp4d: {}: saving leases: {e}", lane.iface);
             }
         }
     }
@@ -159,13 +127,15 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
             let ready = poller.wait(
                 helper.as_ref().and_then(Helper::fd),
                 management.as_ref(),
-                self.timeout(helper.as_ref()),
+                self.server.timeout(self.now()),
             )?;
             if ready.stop {
-                return self.flush();
+                let result = self.server.flush(self.now());
+                self.report_errors();
+                return result;
             }
             if let Some(helper) = &mut helper {
-                helper.service(&mut self.lanes, self.sockets, ready.helper, || {
+                helper.service(&mut self.server, self.sockets, ready.helper, || {
                     MonoTime::new(self.start.elapsed())
                 })?;
             }
@@ -173,46 +143,25 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Server<'a, L, S> {
                 if readable {
                     self.service(ingress, helper.as_mut());
                 }
-                // A helper result can change quarantine state without any DHCP traffic.
-                let now = self.now();
-                let lane = &mut self.lanes[ingress];
-                if let Some(store) = self.store.as_deref_mut() {
-                    lane.snapshot(now, store, &mut self.lease_buf, false);
-                } else if lane.maintenance_in(now) == Some(Duration::ZERO) {
-                    lane.prune(now);
-                    for pool in &mut lane.pools {
-                        pool.take_dirty();
-                    }
-                }
             }
+            // A helper result can change quarantine state without DHCP traffic.
+            self.server.maintain(self.now());
+            self.report_errors();
             if let Some(manager) = &mut management {
                 let probing = helper.as_ref().map_or(Probing::Off, Helper::probing);
-                let stats = self.stats + helper.as_ref().map_or_default(|h| h.stats);
+                let mut stats = self.stats + helper.as_ref().map_or_default(|h| h.stats);
+                stats.probes_failed += self.server.probes_failed;
+                let saving = self.server.persistent();
                 manager.service(
-                    &mut self.lanes,
+                    &mut self.server.lanes,
                     ready,
                     self.start.elapsed(),
                     probing,
-                    self.store.is_some(),
+                    saving,
                     stats,
                 );
             }
         }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        let Some(store) = self.store.as_deref_mut() else {
-            return Ok(());
-        };
-        let mut failed = false;
-        for lane in &mut self.lanes {
-            let now = MonoTime::new(self.start.elapsed());
-            failed |= !lane.snapshot(now, store, &mut self.lease_buf, true);
-        }
-        if failed {
-            return Err(io::Error::other("final DHCP lease snapshot failed"));
-        }
-        Ok(())
     }
 }
 

@@ -24,7 +24,6 @@ mod common;
 use std::net::Ipv4Addr;
 
 use arbitrary::Arbitrary;
-use libfuzzer_sys::fuzz_target;
 use dhcp4::wire::{
     ClientId, DnrOption, DomainName, HEADER_LEN, MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu,
     OP_BOOTREPLY, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE,
@@ -32,6 +31,7 @@ use dhcp4::wire::{
     OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, Option82, ReplyOptions, decode,
     encode_reply,
 };
+use libfuzzer_sys::fuzz_target;
 
 #[derive(Debug, Arbitrary)]
 struct ReplyInput {

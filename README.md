@@ -21,7 +21,9 @@ DHCPv4 client and server for Linux, written in Rust.
 | `dhcp4arp` | Server helper, optional | Checks that an address is unused before `dhcp4d` offers it |
 | `dhcp4ctl` | Server management | Prints status, pools and leases as JSON and can [reload reservations](docs/DEPLOYMENT.md#live-reservation-changes) when enabled |
 
-The crate also provides a [Rust library](src/lib.rs).
+The [Rust library](src/lib.rs) provides a [client session](docs/CONFIGURATION.md#client-sessions)
+and an [embedded server](docs/CONFIGURATION.md#embedded-server). Both work with
+a caller-supplied clock and transport.
 
 ## Privileges
 

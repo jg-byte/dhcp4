@@ -5,6 +5,7 @@
 
 use super::{Access, Admitted, Client, Operation, Remote, RequestState};
 use crate::lease::UnicastIpv4;
+use crate::server::transaction::Target;
 use crate::server::{Decision, Lease, MonoTime, Origin, Pool, Reply, ReplyDecision, ReplyTarget};
 use crate::wire::{DHCP_CLIENT_PORT, Packet};
 
@@ -39,17 +40,18 @@ impl Remote {
         client: &Client,
         now: MonoTime,
         flags: u16,
+        target: Target<'_>,
     ) -> Option<Decision> {
         let (ip, reply) = match self {
             Self::Renew(ActiveBinding(ip)) => {
-                if !pool.commit(client, ip.get(), now) {
+                if !pool.bind_to(client, ip.get(), now, target) {
                     return None;
                 }
                 (ip, Reply::LeaseAck(ip.get()))
             }
             Self::Release(ip) => {
                 // Retired claims can also be released by their holder.
-                pool.release(client, ip.get(), now);
+                pool.release_to(client, ip.get(), now, target);
                 return None;
             }
             Self::Inform(ip) => (ip, Reply::InformAck),

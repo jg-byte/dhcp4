@@ -208,8 +208,7 @@ impl Model {
                 assert_eq!(*frame, build_arp_probe_frame(OWN[link], address));
                 assert!(probe.sent < PROBE_NUM, "more than {PROBE_NUM} frames");
                 assert!(
-                    probe.sent == 0
-                        || now.saturating_duration_since(probe.last) >= PROBE_INTERVAL,
+                    probe.sent == 0 || now.saturating_duration_since(probe.last) >= PROBE_INTERVAL,
                     "a frame before its interval"
                 );
                 if sent {
@@ -246,7 +245,8 @@ impl Model {
 
     fn receive(&mut self, link: usize, frame: &[u8]) {
         let mut done = Vec::new();
-        self.engine.receive(link, frame, |response| done.push(response));
+        self.engine
+            .receive(link, frame, |response| done.push(response));
         let own = OWN.get(link).copied();
         let mut expected: Vec<Token> = self
             .open
@@ -363,7 +363,9 @@ fuzz_target!(|ops: Vec<Op>| {
                 model.receive(usize::from(link % 2), &frame);
             }
             Op::Advance { millis, sent } => {
-                model.now = model.now.saturating_add(Duration::from_millis(u64::from(millis)));
+                model.now = model
+                    .now
+                    .saturating_add(Duration::from_millis(u64::from(millis)));
                 model.advance(sent);
             }
             Op::Fail(link) => model.fail(usize::from(link % 3)),

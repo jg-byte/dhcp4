@@ -20,13 +20,13 @@
 #[path = "common.rs"]
 mod common;
 
-use libfuzzer_sys::fuzz_target;
 use dhcp4::wire::{
     OPT_CLIENT_ID, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD,
     OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
     OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, ParamReqList, decode,
     decode_server, has_option,
 };
+use libfuzzer_sys::fuzz_target;
 
 const STORED: [u8; 13] = [
     OPT_MESSAGE_TYPE,

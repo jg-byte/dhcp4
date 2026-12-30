@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Monotonic-TTL lease table persistence (`MAC IP REMAINING_SECS [HEX_CLIENT_ID]`).
+//! Translate allocator state to durable records and restore grants under current policy.
 
 use std::collections::btree_map::Entry;
 use std::net::Ipv4Addr;
-use std::num::NonZeroU64;
 use std::time::Duration;
 
 use crate::lease::MAX_LEASE_SECS;
-use crate::wire::{ClientId, parse_mac};
 
-use super::clock::whole_secs_rounded_up;
-use super::{Binding, Client, DECLINE_QUARANTINE, Lease, LeaseEvent, Lifetime, MonoTime, Pool};
+use super::transaction::Staged;
+use super::{
+    Client, DECLINE_QUARANTINE, Lease, LeaseChange, LeaseEvent, LeaseRecord, LeaseState, Lifetime,
+    MonoTime, Pool,
+};
 
 /// A saved binding or decline.
 #[derive(Clone, Debug)]
@@ -20,12 +21,30 @@ pub(super) struct Claim {
     pub(super) lifetime: Lifetime,
 }
 
-impl From<&Binding> for Claim {
-    fn from(binding: &Binding) -> Self {
-        Self {
-            client: Some(binding.client),
-            lifetime: binding.lifetime,
+impl Lease {
+    pub(super) fn durable_lifetime(&self) -> Option<Lifetime> {
+        match self {
+            Self::Bound(b) | Self::Retired(b) => Some(b.lifetime),
+            Self::Quarantined(lifetime) => Some(*lifetime),
+            Self::Free | Self::Offered(_) | Self::Probing(_) => None,
         }
+    }
+}
+
+impl LeaseRecord {
+    /// Expired claims are absent from snapshots and become deletes in a batch.
+    pub(super) fn live(
+        address: Ipv4Addr,
+        state: &LeaseState,
+        lifetime: Lifetime,
+        now: MonoTime,
+    ) -> Option<Self> {
+        let remaining = lifetime.remaining(now);
+        (!remaining.is_zero()).then_some(Self {
+            address,
+            state: *state,
+            remaining,
+        })
     }
 }
 
@@ -49,77 +68,124 @@ impl Claim {
                 .as_ref()
                 .is_some_and(|owner| owner.key() == client.key())
     }
-
-    fn parse(line: &str, now: MonoTime, age: Duration) -> Option<(Ipv4Addr, Self)> {
-        let mut fields = line.split_whitespace();
-        let owner = fields.next()?;
-        let ip = fields.next()?.parse().ok()?;
-        let seconds: NonZeroU64 = fields.next()?.parse().ok()?;
-        let client = if owner == "declined" {
-            None
-        } else {
-            let mac = parse_mac(owner).ok()?;
-            let id = match fields.next() {
-                Some(hex) => Some(ClientId::from_hex(hex)?),
-                None => None,
-            };
-            Some(Client { mac, id })
-        };
-        if fields.next().is_some() {
-            return None;
-        }
-        let remaining = Duration::from_secs(seconds.get()).saturating_sub(age);
-        Some((ip, Self::new(client.as_ref(), remaining, now)))
-    }
-
-    fn append(&self, out: &mut String, ip: Ipv4Addr, now: MonoTime) {
-        use std::fmt::Write as _;
-        let remaining = whole_secs_rounded_up(self.lifetime.remaining(now));
-        if remaining == 0 {
-            return;
-        }
-        let Some(client) = &self.client else {
-            let _ = writeln!(out, "declined {ip} {remaining}");
-            return;
-        };
-        let mac = client.mac;
-        let _ = write!(
-            out,
-            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {ip} {remaining}",
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-        );
-        if let Some(id) = &client.id {
-            out.push(' ');
-            for byte in id.as_bytes() {
-                let _ = write!(out, "{byte:02x}");
-            }
-        }
-        out.push('\n');
-    }
 }
 
 impl<L> Pool<L> {
-    /// Append active bindings and quarantines into `out`.
-    pub fn append_leases_into(&self, now: MonoTime, out: &mut String) {
-        // Current bindings must win over older addresses for the same client.
-        for (i, slot) in self.slots.iter().enumerate() {
-            let claim = match &slot.lease {
-                Lease::Bound(b) => Claim::from(b),
-                Lease::Quarantined(lifetime) => Claim {
-                    client: None,
-                    lifetime: *lifetime,
-                },
-                _ => continue,
-            };
-            claim.append(out, self.ip_of(i), now);
-        }
-        for (i, slot) in self.slots.iter().enumerate() {
-            if let Lease::Retired(b) = &slot.lease {
-                Claim::from(b).append(out, self.ip_of(i), now);
+    /// Queue deletions without losing the storage keys needed for a retry.
+    pub(super) fn mark_expired(&mut self, now: MonoTime) {
+        for (index, slot) in self.slots.iter().enumerate() {
+            if slot.lease.durable_lifetime().is_some_and(|t| t.passed(now)) {
+                self.pending.insert(self.ip_of(index));
             }
         }
         for (&ip, claim) in &self.withdrawn {
-            claim.append(out, ip, now);
+            if claim.lifetime.passed(now) {
+                self.pending.insert(ip);
+            }
+        }
+    }
+
+    /// Drop expired claims and find the next durable deadline in the same pass.
+    pub(super) fn prune_expired(&mut self, now: MonoTime) -> Option<Lifetime> {
+        let mut next = None;
+        let mut keep = |lifetime: Lifetime| {
+            let remaining = lifetime.remaining(now);
+            if remaining.is_zero() {
+                return false;
+            }
+            if next.is_none_or(|t: Lifetime| remaining < t.remaining(now)) {
+                next = Some(lifetime);
+            }
+            true
+        };
+        for slot in &mut self.slots {
+            if let Some(lifetime) = slot.lease.durable_lifetime()
+                && !keep(lifetime)
+            {
+                slot.lease = Lease::Free;
+            }
+        }
+        self.withdrawn.retain(|_, claim| keep(claim.lifetime));
+        next
+    }
+
+    fn slot_record(address: Ipv4Addr, lease: &Lease, now: MonoTime) -> Option<LeaseRecord> {
+        let lifetime = lease.durable_lifetime()?;
+        let state = match lease {
+            Lease::Bound(b) => LeaseState::Bound(b.client),
+            Lease::Retired(b) => LeaseState::Retired(b.client),
+            Lease::Quarantined(_) => LeaseState::Quarantined,
+            _ => return None,
+        };
+        LeaseRecord::live(address, &state, lifetime, now)
+    }
+
+    fn withdrawn_record(address: Ipv4Addr, claim: &Claim, now: MonoTime) -> Option<LeaseRecord> {
+        let state = claim
+            .client
+            .map_or(LeaseState::Quarantined, LeaseState::Retired);
+        LeaseRecord::live(address, &state, claim.lifetime, now)
+    }
+
+    pub(super) fn records(&self, now: MonoTime) -> impl Iterator<Item = LeaseRecord> + '_ {
+        self.records_with(now, None)
+    }
+
+    pub(super) fn records_with<'a>(
+        &'a self,
+        now: MonoTime,
+        staged: Option<&'a Staged>,
+    ) -> impl Iterator<Item = LeaseRecord> + 'a {
+        // Legacy files encode precedence through order. Current bindings win
+        // over displaced addresses for the same client even after rollback.
+        let slots = |retired| {
+            (0..self.slots.len()).filter_map(move |i| {
+                let ip = self.ip_of(i);
+                let lease = staged
+                    .and_then(|s| s.get(ip))
+                    .unwrap_or(&self.slots[i].lease);
+                if matches!(lease, Lease::Retired(_)) == retired {
+                    Self::slot_record(ip, lease, now)
+                } else {
+                    None
+                }
+            })
+        };
+        slots(false)
+            .chain(slots(true))
+            .chain(self.withdrawn.iter().filter_map(move |(&ip, claim)| {
+                if staged.is_some_and(|s| s.get(ip).is_some()) {
+                    return None;
+                }
+                Self::withdrawn_record(ip, claim, now)
+            }))
+    }
+
+    pub(super) fn record(&self, ip: Ipv4Addr, now: MonoTime) -> Option<LeaseRecord> {
+        match self.index_of(ip) {
+            Some(i) => Self::slot_record(ip, &self.slots[i].lease, now),
+            None => Self::withdrawn_record(ip, self.withdrawn.get(&ip)?, now),
+        }
+    }
+
+    pub(super) fn changes<'a>(
+        &'a self,
+        now: MonoTime,
+        staged: &'a Staged,
+    ) -> impl Iterator<Item = LeaseChange> + 'a {
+        self.pending.iter().map(move |&ip| {
+            let record = match staged.get(ip) {
+                Some(lease) => Self::slot_record(ip, lease, now),
+                None => self.record(ip, now),
+            };
+            record.map_or(LeaseChange::Delete(ip), LeaseChange::Upsert)
+        })
+    }
+
+    /// Append active bindings and quarantines into `out`.
+    pub fn append_leases_into(&self, now: MonoTime, out: &mut String) {
+        for record in self.records(now) {
+            record.append(out);
         }
     }
 
@@ -141,14 +207,17 @@ impl<L> Pool<L> {
         out
     }
 
+    pub(super) fn can_restore(&self, ip: Ipv4Addr) -> bool {
+        ip != self.cfg.server_id.get() && self.cfg.subnet.cidr().contains_host(ip)
+    }
+
     /// A policy change cannot revoke time already granted to a client.
     pub(super) fn restore_claim(&mut self, ip: Ipv4Addr, claim: Claim, now: MonoTime) -> bool {
-        let server = self.cfg.server_id.get();
-        if ip == server || !self.cfg.subnet.cidr().contains_host(ip) {
+        if !self.can_restore(ip) {
             return false;
         }
         if claim.lifetime.passed(now) {
-            self.dirty = true;
+            self.pending.insert(ip);
             return false;
         }
         // A reservation can be absent at the next startup.
@@ -183,6 +252,14 @@ impl<L> Pool<L> {
             .is_some()
     }
 
+    pub(super) fn restore_record(&mut self, record: &LeaseRecord, now: MonoTime) -> bool {
+        self.restore_claim(
+            record.address,
+            Claim::new(record.state.owner(), record.remaining, now),
+            now,
+        )
+    }
+
     /// Reload persisted `MAC IP REMAINING_SECS` lines into monotonic time at `now`.
     ///
     /// Count bindings and quarantines. Keep outstanding in-subnet claims even
@@ -196,12 +273,8 @@ impl<L> Pool<L> {
     pub fn load_leases_aged(&mut self, text: &str, now: MonoTime, age: Duration) -> usize {
         self.withdrawn
             .retain(|_, claim| !claim.lifetime.passed(now));
-        let mut loaded = 0;
-        for (ip, claim) in text.lines().filter_map(|line| Claim::parse(line, now, age)) {
-            if self.restore_claim(ip, claim, now) {
-                loaded += 1;
-            }
-        }
-        loaded
+        LeaseRecord::parse_snapshot(text, age)
+            .filter(|record| self.restore_record(record, now))
+            .count()
     }
 }
