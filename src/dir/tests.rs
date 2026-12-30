@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::ffi::OsStr;
+use std::io;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{CWD, FileType, Mode, OFlags, openat};
+use rustix::io::Errno;
+
+use super::Dir;
 
 const MODE: u32 = 0o600;
 

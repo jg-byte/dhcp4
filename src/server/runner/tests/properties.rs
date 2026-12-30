@@ -3,6 +3,13 @@
 //! Run the client and server over in-memory datagrams and a logical clock.
 //! Only delivery, relay forwarding and storage are simulated.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+use proptest::prelude::*;
+
 use super::{CommitMode, Lane, MemoryStore, Origin, exchange, secs};
 use crate::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Received, RenewTarget, Session, Timer,
@@ -19,11 +26,6 @@ use crate::wire::{
     ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Packet, decode_client,
     decode_server, encode_discover, encode_release, encode_request,
 };
-use proptest::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
-use std::time::Duration;
 
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);

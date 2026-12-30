@@ -4,10 +4,9 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use super::{Context, answer};
-use crate::control::reload;
 use crate::control::{
     Counts, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response, Saving, States,
-    Statistics,
+    Statistics, reload,
 };
 use crate::netlink::IfaceName;
 use crate::server::runner::Lane;

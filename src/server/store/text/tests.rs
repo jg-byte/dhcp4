@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::time::Duration;
+
 use super::Snapshot;
 use crate::server::LeaseState;
 #[cfg(not(any(kani, miri)))]
 use crate::server::{LeaseOwner, LeaseRecord};
 #[cfg(not(any(kani, miri)))]
 use crate::wire::ClientId;
-use std::time::Duration;
 
 #[test]
 fn snapshots_age_only_on_the_same_boot() {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
 use crate::server::{self, MAX_POOL_SIZE, Pool};
-use std::net::Ipv4Addr;
 
 #[test]
 fn default_range_for_slash_24_and_boundaries() {
@@ -123,10 +123,11 @@ fn rejects_invalid_pool_specs() {
 
 #[cfg(not(any(kani, miri)))]
 mod properties {
-    use crate::config::ServerOptions;
-    use crate::server;
     use proptest::prelude::{any, prop, prop_assert, prop_assert_eq, prop_oneof, proptest};
     use serde_json::json;
+
+    use crate::config::ServerOptions;
+    use crate::server;
 
     const BASE: &str = "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24";
 

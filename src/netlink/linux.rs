@@ -18,11 +18,10 @@ use rustix::net::{
     getsockname, ipproto, recv, recvfrom, send, socket_with,
 };
 
+use super::{CarrierUpdate, IfIndex, IfaceName, parse_link_carrier_event};
 use crate::lease::{PrefixLen, UnicastIpv4};
 use crate::sys;
 use crate::wire::{Mtu, RX_BUF_LEN, UnicastMac};
-
-use super::{CarrierUpdate, IfIndex, IfaceName, parse_link_carrier_event};
 
 const RTMGRP_LINK: u32 = 1;
 /// Room for a whole `RTM_NEWLINK` event, statistics included.

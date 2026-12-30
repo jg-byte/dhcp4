@@ -3,13 +3,19 @@
 //! Exercise the running client's timer, packet and install paths entirely
 //! in memory. The model tracks absolute deadlines, independently of retries.
 
+use std::time::Duration;
+
+use proptest::prelude::*;
+
 use super::tests::{MAC, at, bound, packet};
-use super::*;
+use super::{
+    BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session, Start, Timer,
+    TimerInput, TransactionId,
+};
 use crate::client::tests::sample_lease;
 use crate::client::{MAX_REQUEST_RETRIES, RenewTarget};
-use crate::lease::LeaseTimers;
+use crate::lease::{LeaseTimers, UnicastIpv4};
 use crate::wire::{ClientIdentity, MessageType, decode_server};
-use proptest::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
 enum Event {

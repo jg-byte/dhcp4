@@ -7,10 +7,10 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::super::engine::group;
-use super::{Helper, Management, Runner, Server};
 use rustix::thread::CapabilitySet;
 
+use super::super::engine::group;
+use super::{Helper, Management, Runner, Server};
 use crate::cli::Identity;
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;

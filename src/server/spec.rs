@@ -2,11 +2,12 @@
 
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
-use crate::config::Object;
-use serde::Deserialize;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
+use serde::Deserialize;
+
+use crate::config::Object;
 use crate::lease::{self, Ipv4Cidr, PrefixLen, UnicastIpv4};
 use crate::netlink::IfaceName;
 use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay};

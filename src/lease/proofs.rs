@@ -2,7 +2,13 @@
 
 //! Kani proof harnesses for the `lease` module.
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    MAX_LEASE_SECS, MIN_LEASE_SECS, MIN_RENEW_RETRY_SECS, PrefixLen, UnicastIpv4, compute_timers,
+    mask_to_prefix, renew_backoff_secs, retry_backoff_secs, validate_lease,
+};
+use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 /// For every input: `mask_to_prefix` accepts exactly the contiguous masks of 8 to
 /// 32 bits; `compute_timers` rejects leases below the minimum, clamps those above

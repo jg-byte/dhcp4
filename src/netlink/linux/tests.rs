@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::{Ipv4Addr, UdpSocket};
+use std::time::Duration;
+
+use super::{ArpSocket, UDP_RX_BUF_LEN, recv_dhcp_udp};
+use crate::wire::RX_BUF_LEN;
 
 #[test]
 fn udp_ingress_rejects_truncation_empty_datagrams_and_wrong_source_port() {

@@ -4,17 +4,16 @@
 
 use std::time::Duration;
 
-use super::{Lane, reservations::Reload};
+use super::Lane;
+use super::reservations::Reload;
 use crate::control::reload::{self, ReloadError};
 use crate::control::{
     self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response,
     Saving, Statistics, Status,
 };
 use crate::netlink::IfaceName;
-use crate::server::{
-    AddressState::{Bound, Quarantined},
-    AddressView, MonoTime,
-};
+use crate::server::AddressState::{Bound, Quarantined};
+use crate::server::{AddressView, MonoTime};
 
 /// Only the kernel-authenticated peer can select a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

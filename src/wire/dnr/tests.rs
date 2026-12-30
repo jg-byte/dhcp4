@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{DnrOption, MAX_OPTION_LEN, encode_dnr_option};
 
 #[test]
 fn encodes_valid_rfc9463_dnr_and_rejects_bad_adn() {

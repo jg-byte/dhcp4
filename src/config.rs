@@ -2,14 +2,16 @@
 
 //! Standalone DHCPv4 service settings. Parsing and validation require no network access.
 
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer};
+
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
 use crate::netlink::{DEFAULT_ROUTE_METRIC, IfaceName};
 use crate::server::{LocalRateLimiter, Pool, PoolConfig, PoolError, PoolSpec, RateLimiter};
 use crate::wire::{ClientId, DomainName, Hostname, Mtu, UnicastMac, VendorClass};
-use serde::{Deserialize, Deserializer};
-use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 fn deserialize_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where

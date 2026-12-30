@@ -2,7 +2,8 @@
 
 //! Stage a batch of reservation changes against one instant of server state.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use serde::Deserialize;
 
@@ -10,9 +11,9 @@ use super::{IfaceName, Lane, MonoTime};
 use crate::config::Object;
 use crate::control::reload::{MAX_LEN, Outcome, POOL_COUNT, PoolTarget, ReloadError};
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
-use crate::server::{
-    PoolError, ReservationError, clock::whole_secs_rounded_up, spec::ReservationList,
-};
+use crate::server::clock::whole_secs_rounded_up;
+use crate::server::spec::ReservationList;
+use crate::server::{PoolError, ReservationError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

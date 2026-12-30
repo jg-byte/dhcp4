@@ -7,14 +7,13 @@ mod common;
 
 use std::net::Ipv4Addr;
 
+use common::{LOOPBACKS, base_pool_cfg};
 use dhcp4::lease::{LeaseTimers, PrefixLen, UnicastIpv4, is_usable_unicast_ipv4, validate_lease};
 use dhcp4::netlink::IfaceName;
 use dhcp4::server::Pool;
 use dhcp4::wire::{
     ClientId, DomainName, Hostname, MessageType, Mtu, OP_BOOTREPLY, Packet, VendorClass,
 };
-
-use common::{LOOPBACKS, base_pool_cfg};
 
 /// Every address in 127.0.0.0/8 (not just 127.0.0.1/LOCALHOST) must be rejected
 /// by `UnicastIpv4` and lease validation.

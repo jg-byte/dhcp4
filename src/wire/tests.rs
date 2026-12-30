@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    CLIENT_MAX_MSG_SIZE, CLIENT_PRL_WITH_MTU, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL,
+    DecodeError, DnrOption, DomainName, FLAG_BROADCAST, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET,
+    Hostname, InvalidUnicastMac, MAGIC_COOKIE, MAX_CLIENT_OPT_LEN, MAX_DOMAIN_NAME_LEN,
+    MAX_HOSTNAME_LEN, MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu, OP_BOOTREPLY,
+    OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_END, OPT_HOSTNAME,
+    OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_OVERLOAD,
+    OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
+    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS,
+    ParamReqList, ReplyOptions, UnicastMac, VendorClass, client_prl, decode, decode_client,
+    encode_decline, encode_discover, encode_release, encode_reply, encode_request, has_option,
+    parse_mac, parse_mac_bytes, wan_prl,
+};
 
 #[test]
 fn rejects_truncated_overlong_duplicate_and_overload() {

@@ -7,15 +7,16 @@ mod file;
 mod sqlite;
 mod text;
 
+use std::io;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
 #[cfg(target_os = "linux")]
 pub use file::FileLeaseStore;
 pub use sqlite::SqliteLeaseStore;
 
 use super::LeaseOwner;
 use crate::netlink::IfaceName;
-use std::io;
-use std::net::Ipv4Addr;
-use std::time::Duration;
 
 /// Only timestamps from the same known boot are comparable. A clock
 /// earlier than the rounded save time gives zero elapsed time.

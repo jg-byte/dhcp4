@@ -14,7 +14,11 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use link::LinkWatch;
+use network::Network;
+use poll::{ControlFds, Ready, ReceiveBudget};
 use rustix::thread::CapabilitySet;
+use sockets::Sockets;
 
 use super::{DirFile, Resolver};
 use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop, probe_jitter_ms, recv_conflict};
@@ -35,10 +39,6 @@ use crate::wire::{
     ClientIdentity, ResolverOptions, UnicastMac, decode_client, encode_decline, encode_release,
     wan_prl,
 };
-use link::LinkWatch;
-use network::Network;
-use poll::{ControlFds, Ready, ReceiveBudget};
-use sockets::Sockets;
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);

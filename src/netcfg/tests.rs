@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::num::{NonZeroI32, NonZeroU32};
+
+use super::{DecodeError, Hello, Outcome, Policy, REQUEST_LEN, Refusal, Request};
+use crate::lease::{Ipv4Cidr, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
+use crate::netlink::{IfIndex, Ipv4Assignment};
+use crate::wire::UnicastMac;
 
 fn ip(s: &str) -> UnicastIpv4 {
     s.parse().unwrap()

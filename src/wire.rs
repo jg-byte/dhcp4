@@ -20,9 +20,6 @@ mod types;
 
 use std::net::Ipv4Addr;
 
-use zerocopy::byteorder::big_endian::{U16, U32};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 pub use decoder::{ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
 pub use encoder::{
@@ -44,6 +41,8 @@ pub use types::{
     InvalidMac, InvalidMtu, InvalidUnicastMac, InvalidVendorClass, Mtu, Option82, UnicastMac,
     VendorClass, parse_mac, parse_mac_bytes,
 };
+use zerocopy::byteorder::big_endian::{U16, U32};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Minimum BOOTP header + 4-byte DHCP magic cookie size (RFC 2131 Section 2).
 pub const HEADER_LEN: usize = 240;

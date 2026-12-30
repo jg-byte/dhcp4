@@ -11,8 +11,9 @@ mod gcra;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::MonoTime;
 pub use gcra::{Gcra, PerMacGcra};
+
+use super::MonoTime;
 
 /// Default pacing for the whole pool: a 15 ms emission interval (~66 pkt/s)
 /// with a 64-packet burst.

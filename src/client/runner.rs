@@ -2,15 +2,15 @@
 
 //! dhcp4c persistence and Linux event loop.
 
-use super::session::AppliedLease;
-use crate::lease::{Mtu, PrefixLen, UnicastIpv4};
-use crate::netlink::IfIndex;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use super::session::AppliedLease;
 use crate::dir::Dir;
+use crate::lease::{Mtu, PrefixLen, UnicastIpv4};
+use crate::netlink::IfIndex;
 
 /// A file reached through its directory, which is opened once, so later
 /// access cannot be redirected by changes to the path above the file.

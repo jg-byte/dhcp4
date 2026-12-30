@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use super::{Gcra, MonoTime};
 
 /// Nanoseconds in one second, the bound of `Duration`'s sub-second part.
 const NANOS_PER_SEC: u32 = 1_000_000_000;

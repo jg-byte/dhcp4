@@ -2,9 +2,10 @@
 
 //! Client address space and the address clients use to reach the server.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
+
 use super::PoolConfig;
 use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4};
-use std::net::{Ipv4Addr, SocketAddrV4};
 
 /// A client subnet with a DHCP pool prefix (/8 through /30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

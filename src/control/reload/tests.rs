@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use serde_json::json;
 use std::io;
+
+use serde_json::json;
 
 #[test]
 fn reload_replies_reject_unexpected_fields_and_contradictory_results() {

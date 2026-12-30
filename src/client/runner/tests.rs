@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
-use super::*;
+use super::{
+    AppliedLease, Change, DirFile, RecordSyncError, RecoveryRecord, Resolver,
+    load_or_discard_corrupt_recovery_record, load_recovery_record, parse_recovery_record,
+    update_network, write_recovery_record_atomic,
+};
 use crate::client::session::MtuOverride;
-use crate::lease::LeaseDeadline;
+use crate::lease::{LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
+use crate::netlink::IfIndex;
 use crate::test_support::TempDirGuard;
-
 use crate::wire::UnicastMac;
-use std::path::PathBuf;
 
 /// `path`, reached through its directory.
 fn file(path: &Path) -> DirFile {
@@ -449,8 +455,9 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
 fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
-    use crate::wire::{HEADER_LEN, MAGIC_COOKIE, decode_client};
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::wire::{HEADER_LEN, MAGIC_COOKIE, decode_client};
     let dir = TempDirGuard::new("lease-json");
     let path = dir.0.join("lease.json");
     let mut raw = vec![0; HEADER_LEN];

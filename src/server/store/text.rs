@@ -2,11 +2,12 @@
 
 //! Text codec shared by the file backend and single-pool import/export.
 
+use std::num::NonZeroU64;
+use std::time::Duration;
+
 use super::{LeaseOwner, LeaseRecord, LeaseState};
 use crate::server::clock::whole_secs_rounded_up;
 use crate::wire::{ClientId, parse_mac};
-use std::num::NonZeroU64;
-use std::time::Duration;
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug)]
@@ -21,7 +22,8 @@ impl Snapshot {
     /// whole file before restoring anything. Standalone imports can still
     /// recover individual valid rows with parse_snapshot.
     pub(super) fn decode(bytes: &[u8], boot_id: &str, now: Duration) -> std::io::Result<Self> {
-        use std::io::{Error, ErrorKind::InvalidData};
+        use std::io::Error;
+        use std::io::ErrorKind::InvalidData;
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(InvalidData, e))?;
         if text.trim().is_empty() {
             return Err(Error::new(InvalidData, "empty lease file"));

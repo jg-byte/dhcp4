@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
-use crate::lease::{Ipv4Cidr, PrefixLen};
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+
+use super::{ClientSubnet, MAX_POOL_SIZE, Pool, PoolConfig};
+use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4};
 
 /// An accepted pool has its range in order, inside the subnet, without the network
 /// or broadcast address or the server's own. Covers ranges of up to five addresses

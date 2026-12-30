@@ -3,11 +3,10 @@
 //! How a daemon gives up what it needed to start, before it reads anything
 //! from the network. Started as root, it also switches to its service account.
 
-use std::fs;
-use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown};
 use std::path::Path;
+use std::{fs, io};
 
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::io::Errno;

@@ -37,8 +37,6 @@ pub mod runner;
 mod spec;
 mod store;
 mod transaction;
-pub(crate) use spec::PoolSpec;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -46,9 +44,6 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::lease::{MAX_LEASE_SECS, MIN_LEASE_SECS, UnicastIpv4};
-pub use crate::netlink::{IfaceName, InvalidIfaceName, MAX_IFACE_NAME_LEN, is_valid_iface_name};
-use crate::wire::{ClientId, DnrOption, DomainName, MAX_PACKET_LEN, Mtu, Packet};
 use clock::Lifetime;
 pub use clock::MonoTime;
 use network::AuthorizedRelay;
@@ -58,12 +53,17 @@ pub use rate_limit::{
 };
 pub use reservations::{Reservation, ReservationError};
 pub use runner::{ProbeRequest, ReplyDatagram, Server, ServerAction};
+pub(crate) use spec::PoolSpec;
 pub use spec::{default_pool_range, parse_pool_spec};
 #[cfg(target_os = "linux")]
 pub use store::FileLeaseStore;
 pub use store::{
     BootClock, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore, SqliteLeaseStore,
 };
+
+use crate::lease::{MAX_LEASE_SECS, MIN_LEASE_SECS, UnicastIpv4};
+pub use crate::netlink::{IfaceName, InvalidIfaceName, MAX_IFACE_NAME_LEN, is_valid_iface_name};
+use crate::wire::{ClientId, DnrOption, DomainName, MAX_PACKET_LEN, Mtu, Packet};
 
 /// Maximum dynamic pool size (supports up to a `/20` subnet).
 pub const MAX_POOL_SIZE: usize = 4096;

@@ -2,6 +2,10 @@
 
 //! Per-interface lease state and the Linux event loop.
 
+use std::io;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
 use super::protocol::route;
 use super::transaction::{Staged, Target};
 use crate::netlink::IfaceName;
@@ -10,9 +14,6 @@ use crate::server::{
     LocalRateLimiter, MonoTime, Origin, Pool, RateLimiter,
 };
 use crate::wire::Packet;
-use std::io;
-use std::net::Ipv4Addr;
-use std::time::Duration;
 
 #[cfg(any(target_os = "linux", test))]
 mod control;

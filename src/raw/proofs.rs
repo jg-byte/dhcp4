@@ -2,7 +2,12 @@
 
 //! Kani proof harnesses for the `raw` module.
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    IP_PROTO_UDP, IPV4_FRAG_MASK, IPV4_HEADER_LEN, IPV4_IHL_MASK, IPV4_IHL_WORD_BYTES,
+    IPV4_VERSION, UDP_HEADER_LEN, ipv4_udp_headers, unwrap_ipv4_udp, wrap_ipv4_udp,
+};
 
 /// A 4-byte payload keeps symbolic frames small (32 bytes total) while still
 /// spanning both lanes of the 16-bit checksum.

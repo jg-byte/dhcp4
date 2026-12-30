@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::io;
+use std::time::Duration;
+
+use super::{BootClock, FileLeaseStore, IfaceName, LeaseBatch, LeaseRecord, LeaseStore};
 use crate::test_support::TempDirGuard;
 
 fn commit(store: &mut dyn LeaseStore, iface: &IfaceName, rows: &str) -> io::Result<()> {

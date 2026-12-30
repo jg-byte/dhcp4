@@ -3,8 +3,12 @@
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
-use super::*;
-use crate::wire::{MessageType, OP_BOOTREPLY, Packet};
+use super::{
+    AcquireState, Action, ClientConfig, ClientRequest, LeasePhase, LeaseState, MAX_REBOOT_RETRIES,
+    MAX_REQUEST_RETRIES, Offer, PacerState, RenewTarget, State, TransactionId,
+};
+use crate::lease::{Lease, UnicastIpv4};
+use crate::wire::{ClientId, MessageType, OP_BOOTREPLY, Packet};
 
 pub(super) fn sample_lease() -> Lease {
     use crate::lease::{LeaseTimers, Mtu, PrefixLen};

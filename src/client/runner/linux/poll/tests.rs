@@ -2,9 +2,9 @@
 
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use super::{ControlFds, ReceiveBudget};
-use std::time::{Duration, Instant};
 
 #[test]
 fn exhausted_receive_budget_pauses_only_until_the_next_window() {
