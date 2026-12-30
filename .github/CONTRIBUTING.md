@@ -56,8 +56,10 @@ prerequisites fail these tests instead of skipping them.
 Follow [Google’s Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
 for API design and implementation. Use the Cargo layout. Define APIs in leaf
 modules. Parent modules declare their children and can re-export public items.
-Keep unit tests in the corresponding `tests.rs`. Run `make fmt` for the crate
-and fuzz targets.
+The repository enforces this layout even for short entry points. A module
+with only tests or proofs as children still counts as a leaf. Keep unit
+tests in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz
+targets.
 
 `make check` and the CI lint job run the [ast-grep rules](../scripts/style/rules)
 and their regression tests. Install pnpm to run the pinned CLI locally.

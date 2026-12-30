@@ -12,7 +12,7 @@ use rustix::thread::CapabilitySet;
 use super::options::{self, Options};
 use crate::arp::engine::{Engine, Limits, Link};
 use crate::arp::ipc::{REQUEST_LEN, Request, Response};
-use crate::cli::Identity;
+use crate::cli::{self, Identity};
 use crate::config::ArpHelper;
 use crate::netlink::linux::{ArpSocket, adopt_filtered_arp, adopt_iface_arp};
 use crate::netlink::{IfIndex, IfaceName, linux as netlink_linux};
@@ -196,6 +196,19 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
     }
 }
 
+/// Run `dhcp4arp` from process arguments. With `--check-config`, exit
+/// after validation. Use [`run_with`] to supply options directly.
+///
+/// # Errors
+///
+/// Reports argument, service account and runtime errors.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    match cli::arp_helper_service()? {
+        Some((options, identity)) => run_as(options, identity),
+        None => Ok(()),
+    }
+}
+
 /// Run until `dhcp4d` closes the channel, `SIGTERM` or `SIGINT`, or failure.
 ///
 /// # Errors
@@ -208,7 +221,7 @@ pub fn run_with(options: Options) -> Result<(), Box<dyn Error>> {
 }
 
 /// [`run_with`], first switching to `arpHelper.helperUid` if started as root.
-pub(super) fn run_as(options: Options, identity: Identity) -> Result<(), Box<dyn Error>> {
+fn run_as(options: Options, identity: Identity) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     let configured = options.endpoint.as_ref().map(|helper| helper.helper_uid);
     if let Some(account) = identity.account(configured)? {

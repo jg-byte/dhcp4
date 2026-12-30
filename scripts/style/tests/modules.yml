@@ -21,8 +21,11 @@ id: non-leaf-api
 valid:
   - 'mod a; pub use a::A;'
   - 'pub struct A; mod tests;'
+  - 'mod linux; pub use linux::{run, run_with};'
+  - 'pub fn run() {} #[cfg(test)] mod tests;'
 invalid:
   - 'mod child; pub struct Server;'
+  - '#[cfg(target_os = "linux")] mod linux; pub fn run() { linux::run_as() }'
   - 'mod child; pub fn process() {}'
   - 'mod child; pub type Index = u32;'
 ---

@@ -14,7 +14,7 @@ use super::super::engine;
 use super::helper::Helper;
 use super::management::Management;
 use super::runner::Runner;
-use crate::cli::Identity;
+use crate::cli::{self, Identity};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;
 use crate::netlink::linux as netlink_linux;
@@ -44,6 +44,19 @@ fn boot_id() -> String {
     )
 }
 
+/// Run `dhcp4d` from process arguments. With `--check-config`, exit
+/// after validation. Use [`run_with`] to supply options directly.
+///
+/// # Errors
+///
+/// Reports argument, service account and runtime errors.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    match cli::server_service()? {
+        Some((options, identity)) => run_as(options, identity),
+        None => Ok(()),
+    }
+}
+
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// Other threads, if present, must already block both signals.
 ///
@@ -60,7 +73,7 @@ pub fn run_with<L: RateLimiter>(args: ServerOptions<L>) -> Result<(), Box<dyn Er
 
 /// [`run_with`], first making the listeners `dhcp4d` needs, unless a launcher
 /// does, and switching to the server's account if started as root.
-pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Error>> {
+fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
     let account = identity.account(args.arp_helper.as_ref().map(|helper| helper.server_uid))?;
     let mut listeners = Vec::new();
