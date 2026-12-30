@@ -101,6 +101,9 @@ pub enum ConfigError {
     /// The named setting is not a usable path.
     #[error("invalid {0} path")]
     Path(&'static str),
+    /// Persistent identity options require an explicit opt-out of RFC 7844.
+    #[error("hostname, vendorClass and clientId require the standard client profile")]
+    ClientIdentity,
     /// A backend was selected without a storage directory.
     #[error("leaseBackend requires leaseDir")]
     MissingLeaseDir,
@@ -204,6 +207,18 @@ const fn default_route_metric() -> NonZeroU32 {
     DEFAULT_ROUTE_METRIC
 }
 
+/// Policy for outbound DHCPv4 messages and saved address reuse.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ClientProfile {
+    /// RFC 7844. Start discovery without disclosing a previous address.
+    #[default]
+    Anonymous,
+    /// Allow configured identity options and INIT-REBOOT on trusted networks.
+    Standard,
+}
+
 /// Settings for one DHCPv4 client. Identity options are omitted by default.
 ///
 /// Use [`ClientOptions::from_json`] for a configuration document. It requires
@@ -218,6 +233,9 @@ const fn default_route_metric() -> NonZeroU32 {
 pub struct ClientOptions {
     /// Interface to lease an address for.
     pub iface: IfaceName,
+    /// Use the DHCPv4 anonymity profile unless explicitly overridden.
+    #[serde(default)]
+    pub profile: ClientProfile,
     /// Set the interface MAC before DHCP. Omit to keep its current address.
     pub mac: Option<UnicastMac>,
     /// Host name to send. Omitted by default.
@@ -245,7 +263,8 @@ pub struct ClientOptions {
     /// lower-metric default route wins over the lease's.
     #[serde(default = "default_route_metric")]
     pub route_metric: NonZeroU32,
-    /// File that lets a restarted client recover its lease.
+    /// Restore interface settings after a crash. Only the standard profile
+    /// also uses this file to request the previous address.
     pub state_file: Option<PathBuf>,
     /// File the current lease is published to, as JSON.
     pub lease_file: Option<PathBuf>,
@@ -281,6 +300,7 @@ impl ClientOptions {
     pub fn new(iface: IfaceName) -> Self {
         Self {
             iface,
+            profile: ClientProfile::default(),
             mac: None,
             hostname: None,
             vendor_class: None,
@@ -307,6 +327,11 @@ impl ClientOptions {
 
     /// Check that the options are usable together.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.profile == ClientProfile::Anonymous
+            && (self.hostname.is_some() || self.vendor_class.is_some() || self.client_id.is_some())
+        {
+            return Err(ConfigError::ClientIdentity);
+        }
         check_path(self.state_file.as_deref(), "stateFile")?;
         check_path(self.lease_file.as_deref(), "leaseFile")?;
         if let (Some(state), Some(lease)) = (&self.state_file, &self.lease_file) {

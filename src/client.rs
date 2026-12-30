@@ -17,6 +17,8 @@
 //! use dhcp4::client::ServerReply;
 //! ```
 
+#[cfg(any(target_os = "linux", test))]
+mod messages;
 mod pacer_state;
 mod reply;
 #[cfg(target_os = "linux")]

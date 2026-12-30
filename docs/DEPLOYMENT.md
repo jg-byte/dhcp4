@@ -10,9 +10,13 @@ interface. Linux marks such as `proto dhcp`, metric 1024 and address protocol
 16 can also be set by systemd-networkd. They cannot identify which program
 installed a route.
 
-The client omits hostname, vendor class and client ID by default. It ignores
-static route options. Configure `denyCidrs` for networks that must remain
-separate from the uplink. `stateFile` enables recovery after a restart and
+The [anonymous profile](RFC-7844.md) is the default. It omits host name,
+vendor class and client ID. A restart cleans up saved settings and starts
+fresh discovery. For networks that require identification, select the
+[standard profile](CONFIGURATION.md#client-dhcp4c) explicitly.
+
+Both profiles ignore static route options. Configure `denyCidrs` for networks
+that must remain separate from the uplink. `stateFile` enables crash cleanup.
 `leaseFile` publishes lease metadata, including DNS servers, for other services.
 
 `dhcp4d` separates pools by interface and can serve configured relays. Each
@@ -21,16 +25,22 @@ pool supports MAC reservations, DNS, NTP and encrypted resolver discovery
 
 ### Lease storage
 
-Set `leaseDir` or `--lease-dir DIR` to enable persistence. Use a private local
-directory owned by the server account. The store contains IP addresses, MAC
-addresses and optional client identifiers. Without a directory, bindings
-are lost on restart.
+Set `leaseDir` or `--lease-dir DIR` to preserve leases across server restarts.
+Use a private local directory owned by the server account. Without it,
+a restarted server can reassign an address that a client still holds.
 
 - **SQLite** is the default. The server opens `leases.sqlite3` exclusively.
   Use `dhcp4ctl` for live inventory. Each transaction updates only changed
   addresses on one interface. A second server cannot open the same database.
 - **File** uses `<interface>.leases` text snapshots. Set `"leaseBackend": "file"`
   or `--lease-backend file` to use this format, including existing snapshots.
+
+Both backends keep one record per interface and IP address, with the lease
+state and timing information needed to determine when reuse is safe.
+Active and retired leases include the MAC address and any client identifier
+(option 61) for ownership checks. Quarantine records for declines and
+address conflicts omit both fields. Neither backend stores client host
+names or a lease history.
 
 Keep the formats in separate directories. On Linux both backends lock the
 lease directory for the lifetime of the store, including before the first

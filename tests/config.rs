@@ -112,12 +112,21 @@ fn text_fields_report_their_parser_errors_and_reject_non_strings() {
 
 #[test]
 fn client_file_and_inline_settings_match() {
-    let client = ClientOptions::from_json(br#"{"iface":"eth0","clientId":"0102","vendorClass":"test","mac":"02:00:00:00:00:01","hostname":"gw","acd":true,"acceptMtu":true,"acceptOverload":true,"denyCidrs":["10.0.0.0/8"],"routeMetric":50,"stateFile":"/run/dhcp4c/state","leaseFile":"/run/dhcp4c/lease.json"}"#).unwrap();
+    let file = br#"{
+        "iface": "eth0", "profile": "standard", "mac": "02:00:00:00:00:01",
+        "clientId": "0102", "vendorClass": "test", "hostname": "gw",
+        "acd": true, "acceptMtu": true, "acceptOverload": true,
+        "denyCidrs": ["10.0.0.0/8"], "routeMetric": 50,
+        "stateFile": "/run/dhcp4c/state", "leaseFile": "/run/dhcp4c/lease.json"
+    }"#;
+    let client = ClientOptions::from_json(file).expect("valid standard profile");
     assert_eq!(
         client,
         dhcp4::cli::client([
             "client",
             "eth0",
+            "--profile",
+            "standard",
             "--client-id",
             "0102",
             "--vendor-class",
