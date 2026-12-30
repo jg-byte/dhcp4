@@ -329,6 +329,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
         clippy::needless_pass_by_value,
         reason = "consume the single-use probe handle"
     )]
+    #[must_use]
     pub fn finish_probe(
         &mut self,
         request: ProbeRequest,
@@ -372,7 +373,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
             if link.failed_at.is_some() && outcome == ProbeOutcome::NoConflict {
                 // Release the hold and count the failed allocation. The
                 // adapter already has a valid no-conflict result to report.
-                link.pools[pool].finish_probe(offer, ProbeOutcome::Failed, now);
+                let _ = link.pools[pool].finish_probe(offer, ProbeOutcome::Failed, now);
                 return Ok(None);
             }
             let next = link.pools[pool].resolve_probe(
@@ -463,5 +464,6 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
 }
 
 fn fail<L>(lanes: &mut [Lane<L>], probe: Probe, now: MonoTime) {
-    lanes[probe.lane].pools[probe.pool].finish_probe(probe.offer, ProbeOutcome::Failed, now);
+    let _ =
+        lanes[probe.lane].pools[probe.pool].finish_probe(probe.offer, ProbeOutcome::Failed, now);
 }

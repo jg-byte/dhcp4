@@ -11,7 +11,7 @@ use super::{
     OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_OVERLOAD,
     OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
     OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS,
-    OptionOverload, ParamReqList, ReplyOptions, UnicastMac, VendorClass,
+    OptionOverload, ParamReqList, ReplyOptions, UnicastMac, VendorClass, WanOptions,
 };
 
 #[test]
@@ -691,7 +691,11 @@ fn request_lists_hold_exactly_their_codes() {
 fn wan_requests_only_address_route_timers_and_explicit_options() {
     for mtu in [false, true] {
         for telemetry in [false, true] {
-            let opts = super::wan_prl(mtu, telemetry);
+            let opts = WanOptions {
+                mtu,
+                resolver: telemetry,
+            }
+            .parameter_list();
             assert_eq!(opts.contains(&OPT_MTU), mtu);
             assert_eq!(opts.contains(&OPT_DNS_SERVER), telemetry);
             assert_eq!(opts.contains(&OPT_DOMAIN_NAME), telemetry);

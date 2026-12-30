@@ -29,6 +29,7 @@ pub const DEFAULT_PER_MAC_GCRA: Gcra = Gcra::new(
 /// Implementations run on the event loop and should avoid blocking.
 pub trait RateLimiter {
     /// Whether a request from `mac` arriving at `now` may be answered.
+    #[must_use]
     fn admit(&mut self, mac: [u8; 6], now: MonoTime) -> bool;
 }
 

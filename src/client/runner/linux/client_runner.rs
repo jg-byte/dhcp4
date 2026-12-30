@@ -30,7 +30,7 @@ use crate::netlink::{IfIndex, IfaceName, LinkQuery};
 use crate::privileges;
 use crate::server::activation::{self, Inherited};
 use crate::sys::{self, Renewals, Shutdown};
-use crate::wire::{self, ClientIdentity, OptionOverload, ResolverOptions, UnicastMac};
+use crate::wire::{self, ClientIdentity, OptionOverload, ResolverOptions, UnicastMac, WanOptions};
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
@@ -528,16 +528,7 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             .map_err(|e| format!("reading {} (index {ifindex}): {e}", args.iface))
     };
     let mut network = Network::open(args, ifindex, state_file)?;
-    if let Some(requested) = args.mac
-        && link.address.and_then(UnicastMac::new) != Some(requested)
-    {
-        network
-            .set_mac(requested)
-            .map_err(|e| format!("setting MAC on {}: {e}", args.iface))?;
-    }
-    network
-        .set_link_up()
-        .map_err(|e| format!("bringing {} up: {e}", args.iface))?;
+    network.bring_up(args, link.address.and_then(UnicastMac::new))?;
     let mac = read_link(&mut netlink)?
         .address
         .and_then(UnicastMac::new)
@@ -573,7 +564,11 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             vendor_class: args.vendor_class.as_ref(),
             client_id: args.client_id.as_ref(),
         },
-        prl: wire::wan_prl(args.accept_mtu, args.lease_file.is_some()),
+        prl: WanOptions {
+            mtu: args.accept_mtu,
+            resolver: args.lease_file.is_some(),
+        }
+        .parameter_list(),
         overload: if args.accept_overload {
             OptionOverload::Accept
         } else {

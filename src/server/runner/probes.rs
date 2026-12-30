@@ -63,12 +63,6 @@ impl Default for Probes {
 }
 
 impl Probes {
-    /// How many probes wait on the helper.
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.pending.len()
-    }
-
     /// Whether `probe` may be asked of the helper. Not if too many probes
     /// are waiting, or its DISCOVER has used up its attempts: it fails unasked.
     pub fn admits(&self, probe: &Probe) -> bool {

@@ -47,7 +47,6 @@ pub mod netlink;
 #[cfg(target_os = "linux")]
 mod privileges;
 pub mod raw;
-mod resilience;
 #[cfg(target_os = "linux")]
 pub mod seqpacket;
 pub mod server;

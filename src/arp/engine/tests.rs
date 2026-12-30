@@ -116,8 +116,8 @@ fn a_probe_sends_its_probes_on_schedule_then_ends_clear() {
 fn queued_frames_delay_only_the_busy_links_clear_result() {
     let mut engine = engine(Limits::default());
     let guest = Ipv4Addr::new(198, 51, 100, 100);
-    engine.request(probe(1, "lan", ADDRESS), at(0));
-    engine.request(probe(2, "guest", guest), at(0));
+    assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
+    assert_eq!(engine.request(probe(2, "guest", guest), at(0)), None);
     for n in 0..u64::from(PROBE_NUM) {
         advance(&mut engine, at(n * 400));
     }
@@ -147,7 +147,7 @@ fn another_hosts_arp_for_the_address_is_a_conflict() {
         arp::build_arp_probe_frame(OTHER, ADDRESS),
     ] {
         let mut engine = engine(Limits::default());
-        engine.request(probe(1, "lan", ADDRESS), at(0));
+        assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
         advance(&mut engine, at(0));
         assert_eq!(receive(&mut engine, 1, &frame), []);
         assert_eq!(
@@ -161,7 +161,7 @@ fn another_hosts_arp_for_the_address_is_a_conflict() {
 #[test]
 fn the_helpers_own_and_the_clients_arp_and_other_frames_are_not_conflicts() {
     let mut engine = engine(Limits::default());
-    engine.request(probe(1, "lan", ADDRESS), at(0));
+    assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
     let mut not_arp = arp::build_arp_announce_frame(OTHER, ADDRESS);
     not_arp[12..14].copy_from_slice(&[0x08, 0x00]);
     let other_address = arp::build_arp_announce_frame(OTHER, Ipv4Addr::new(192, 0, 2, 11));
@@ -240,14 +240,17 @@ fn probes_beyond_the_limits_are_unavailable() {
         Some(response(5, Outcome::Unavailable))
     );
     // A probe that ends frees its place.
-    engine.request(Request::Cancel(token(1)), at(0));
+    assert_eq!(
+        engine.request(Request::Cancel(token(1)), at(0)),
+        Some(response(1, Outcome::Cancelled))
+    );
     assert_eq!(engine.request(probe(6, "lan", lan(12)), at(0)), None);
 }
 
 #[test]
 fn cancelling_ends_a_probe_once() {
     let mut engine = engine(Limits::default());
-    engine.request(probe(1, "lan", ADDRESS), at(0));
+    assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
     assert_eq!(
         engine.request(Request::Cancel(token(1)), at(1)),
         Some(response(1, Outcome::Cancelled))
@@ -259,8 +262,11 @@ fn cancelling_ends_a_probe_once() {
 #[test]
 fn a_probe_that_cannot_be_sent_or_heard_is_unavailable() {
     let mut engine = engine(Limits::default());
-    engine.request(probe(1, "lan", ADDRESS), at(0));
-    engine.request(probe(2, "guest", Ipv4Addr::new(198, 51, 100, 100)), at(0));
+    assert_eq!(engine.request(probe(1, "lan", ADDRESS), at(0)), None);
+    assert_eq!(
+        engine.request(probe(2, "guest", Ipv4Addr::new(198, 51, 100, 100)), at(0)),
+        None
+    );
     let mut done = Vec::new();
     engine.advance(at(0), |link, _| link == 1, |r| done.push(r));
     assert_eq!(done, [response(1, Outcome::Unavailable)]);

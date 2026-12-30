@@ -72,6 +72,7 @@ impl<L: RateLimiter> Pool<L> {
     /// Handle a packet with its actual transport sender and relay hop count.
     /// Uses the same admission rules as a single-pool daemon interface.
     /// Remote unicast renewals require a live binding for the sender.
+    #[must_use]
     pub fn handle_from(
         &mut self,
         pkt: &Packet,
@@ -86,6 +87,7 @@ impl<L: RateLimiter> Pool<L> {
 
     /// Handle a directly attached client and return `(target, packet, len)`.
     /// Relayed packets and remote pools require [`Self::handle_from`].
+    #[must_use]
     pub fn handle(
         &mut self,
         pkt: &Packet,
@@ -109,6 +111,7 @@ impl<L: RateLimiter> Pool<L> {
     /// binding gets no ACK for INIT-REBOOT or renewal, so it falls back to
     /// DISCOVER and its address is probed like any other. Use [`Self::handle_from`]
     /// for relayed requests. Their segment is beyond the reach of local probes.
+    #[must_use]
     pub fn handle_probed(&mut self, pkt: &Packet, now: MonoTime) -> Option<Action> {
         let decision = Admitted::local(self, pkt, now)?.decide(Assign::AfterProbe)?;
         Some(self.respond(decision, pkt))
@@ -222,6 +225,7 @@ impl<L> Pool<L> {
     /// An offer another pool made changes nothing here. Nor does one whose
     /// probe no longer holds its address (it expired, or the client took
     /// another address): it is stale.
+    #[must_use]
     pub fn finish_probe(
         &mut self,
         offer: PendingOffer,

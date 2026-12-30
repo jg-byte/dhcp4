@@ -208,12 +208,13 @@ const fn default_route_metric() -> NonZeroU32 {
 ///
 /// Use [`ClientOptions::from_json`] for a configuration document. It requires
 /// named fields and validates the combination of settings after deserialization.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Each flag maps to an independent JSON setting"
 )]
+#[non_exhaustive]
 pub struct ClientOptions {
     /// Interface to lease an address for.
     pub iface: IfaceName,
@@ -342,6 +343,7 @@ pub struct ArpHelper {
 /// Persistent storage used by the daemon when a lease directory is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum LeaseBackend {
     /// A single SQLite database with one row per interface and address.
     #[default]

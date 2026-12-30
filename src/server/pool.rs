@@ -184,6 +184,7 @@ pub enum ReplyTarget {
 
 /// Unsuccessful address allocations over the lifetime of one pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AllocationStats {
     /// Searches that exhausted the dynamic range, included in `failures`.
     pub exhaustions: u64,

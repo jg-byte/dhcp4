@@ -29,11 +29,8 @@ pub(crate) fn recv_dhcp_udp<'a>(
     source_port: Option<u16>,
 ) -> io::Result<Option<(&'a [u8], SocketAddr)>> {
     let (len, source) = socket.recv_from(buffer)?;
-    let admitted = crate::resilience::udp_datagram_allowed(
-        len != 0,
-        len <= RX_BUF_LEN,
-        source_port.is_none_or(|port| source.port() == port),
-    );
+    let admitted =
+        (1..=RX_BUF_LEN).contains(&len) && source_port.is_none_or(|port| source.port() == port);
     Ok(admitted.then(|| (&buffer[..len], source)))
 }
 

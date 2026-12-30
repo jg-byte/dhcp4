@@ -27,7 +27,7 @@ pub use encoder::{
 };
 pub(crate) use options::RawTlvIter;
 #[cfg(any(target_os = "linux", test))]
-pub(crate) use options::wan_prl;
+pub(crate) use options::WanOptions;
 pub use options::{
     CLIENT_PRL_WITH_MTU, DEFAULT_CLIENT_PRL, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME,
     OPT_END, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU,

@@ -83,11 +83,11 @@ fn enforces_reservations_quarantine_and_option_omission() {
     // Forged Decline from another MAC must not quarantine other_mac's offered IP.
     let mut decline = req(pinned_mac, MessageType::Decline, Some(offered));
     decline.server_id = Some(pool.config().server_id.get());
-    pool.handle(&decline, clock::millis(10_080));
+    assert_eq!(pool.handle(&decline, clock::millis(10_080)), None);
     // Legitimate Decline from other_mac quarantines .11 so next discover gets .12.
     assert!(!pool.take_dirty());
     decline.mac = other_mac;
-    pool.handle(&decline, clock::millis(10_100));
+    assert_eq!(pool.handle(&decline, clock::millis(10_100)), None);
     assert!(pool.take_dirty());
     let mut restored = Pool::new(pool.config().clone()).unwrap();
     assert_eq!(

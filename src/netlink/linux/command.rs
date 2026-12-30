@@ -267,6 +267,7 @@ impl NetlinkSocket {
 
 impl<T: Transport> NetlinkSocket<T> {
     /// A command socket that exchanges messages through `transport`.
+    #[must_use]
     pub const fn with_transport(transport: T) -> Self {
         Self::with_clock(transport, sys::boot_time)
     }
