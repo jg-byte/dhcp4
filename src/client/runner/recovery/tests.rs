@@ -4,26 +4,24 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::{
-    AppliedLease, Change, DirFile, RecordSyncError, RecoveryRecord, Resolver,
-    load_or_discard_corrupt_recovery_record, load_recovery_record, parse_recovery_record,
-    update_network, write_recovery_record_atomic,
-};
+use serde_json::Value;
+
+use super::{AppliedLease, Change, DirFile, RecordSyncError, RecoveryRecord, Resolver};
 use crate::client::session::MtuOverride;
+use crate::config::ClientOptions;
 use crate::lease::{LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
-use crate::netlink::IfIndex;
+use crate::netlink::{ConfigError, IfIndex};
 use crate::test_support::TempDirGuard;
-use crate::wire::UnicastMac;
+use crate::wire::{ResolverOptions, UnicastMac};
 
 /// `path`, reached through its directory.
 fn file(path: &Path) -> DirFile {
     DirFile::open(path).unwrap()
 }
 
-fn parse<const N: usize>(
-    args: [&str; N],
-) -> Result<crate::config::ClientOptions, Box<dyn std::error::Error>> {
+fn parse<const N: usize>(args: [&str; N]) -> Result<ClientOptions, Box<dyn std::error::Error>> {
     crate::cli::client(std::iter::once("dhcp4c").chain(args))?
         .ok_or_else(|| "expected service options".into())
 }
@@ -100,14 +98,14 @@ proptest::proptest! {
             metric: NonZeroU32::new(metric).unwrap(),
         };
         let text = record.encode();
-        assert_eq!(parse_recovery_record(&text).unwrap(), record);
-        assert!(parse_recovery_record(&format!("{text} extra")).is_err());
+        assert_eq!(super::parse_recovery_record(&text).unwrap(), record);
+        assert!(super::parse_recovery_record(&format!("{text} extra")).is_err());
     }
 }
 
 #[test]
 fn parses_and_rejects_recovery_records() {
-    let full = parse_recovery_record("3 198.51.100.10 24 198.51.100.1 1492 2048\n").unwrap();
+    let full = super::parse_recovery_record("3 198.51.100.10 24 198.51.100.1 1492 2048\n").unwrap();
     assert_eq!(
         full,
         RecoveryRecord {
@@ -120,7 +118,7 @@ fn parses_and_rejects_recovery_records() {
         }
     );
 
-    let minimal = parse_recovery_record("7 10.0.0.5 32 - - 1024\n").unwrap();
+    let minimal = super::parse_recovery_record("7 10.0.0.5 32 - - 1024\n").unwrap();
     assert_eq!(minimal.gateway, None);
     assert_eq!(minimal.mtu, None);
 
@@ -135,7 +133,10 @@ fn parses_and_rejects_recovery_records() {
         "3 127.0.0.1 24 - - 1024",
         "3 198.51.100.10 33 - - 1024",
     ] {
-        assert!(parse_recovery_record(bad).is_err(), "accepted {bad:?}");
+        assert!(
+            super::parse_recovery_record(bad).is_err(),
+            "accepted {bad:?}"
+        );
     }
 }
 
@@ -156,11 +157,11 @@ fn recovery_record_atomic_write_load_and_init_reboot_handoff() {
         mtu: Mtu::new(1492),
         metric: NonZeroU32::new(2048).unwrap(),
     };
-    write_recovery_record_atomic(&file(&state_path), full).unwrap();
+    super::write_recovery_record_atomic(&file(&state_path), full).unwrap();
     assert!(state_path.exists());
     assert!(!tmp_path.exists());
     assert_eq!(
-        load_recovery_record(&file(&state_path)).unwrap(),
+        super::load_recovery_record(&file(&state_path)).unwrap(),
         Some(full)
     );
 
@@ -170,9 +171,11 @@ fn recovery_record_atomic_write_load_and_init_reboot_handoff() {
         mtu: None,
         ..full
     };
-    write_recovery_record_atomic(&file(&state_path), minimal).unwrap();
+    super::write_recovery_record_atomic(&file(&state_path), minimal).unwrap();
     assert!(!tmp_path.exists());
-    let loaded = load_recovery_record(&file(&state_path)).unwrap().unwrap();
+    let loaded = super::load_recovery_record(&file(&state_path))
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded, minimal);
 
     // Feeding loaded prior IP starts INIT-REBOOT without pinning a server ID.
@@ -199,14 +202,17 @@ fn recovery_record_atomic_write_load_and_init_reboot_handoff() {
 fn recovery_record_missing_and_corrupt_files() {
     let dir = TempDirGuard::new("badstate");
     let state_path = dir.0.join("missing.state");
-    assert_eq!(load_recovery_record(&file(&state_path)).unwrap(), None);
+    assert_eq!(
+        super::load_recovery_record(&file(&state_path)).unwrap(),
+        None
+    );
 
     std::fs::write(&state_path, "truncated\n").unwrap();
-    let err = load_recovery_record(&file(&state_path)).unwrap_err();
+    let err = super::load_recovery_record(&file(&state_path)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
     std::fs::write(&state_path, "5 127.0.0.1 24 - - 1024\n").unwrap();
-    let err = load_recovery_record(&file(&state_path)).unwrap_err();
+    let err = super::load_recovery_record(&file(&state_path)).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
     // Corrupt state files (empty, truncated, or invalid UTF-8) are discarded
@@ -214,7 +220,7 @@ fn recovery_record_missing_and_corrupt_files() {
     for bad in [&b""[..], &b"truncated\n"[..], &b"\xff\xfe"[..]] {
         std::fs::write(&state_path, bad).unwrap();
         assert_eq!(
-            load_or_discard_corrupt_recovery_record(&file(&state_path)).unwrap(),
+            super::load_or_discard_corrupt_recovery_record(&file(&state_path)).unwrap(),
             None
         );
         assert!(!state_path.exists());
@@ -238,13 +244,13 @@ fn recovery_record_missing_and_corrupt_files() {
         mtu: None,
         metric: crate::netlink::DEFAULT_ROUTE_METRIC,
     };
-    assert!(write_recovery_record_atomic(&file(&dir_target), rec).is_err());
+    assert!(super::write_recovery_record_atomic(&file(&dir_target), rec).is_err());
     assert!(!dir_tmp.exists());
 }
 #[test]
 fn unchanged_renewal_refreshes_the_kernel_before_the_recovery_record() {
     let lease = AppliedLease {
-        expires_at: LeaseDeadline::from_boot_time(std::time::Duration::from_secs(120)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(120)).unwrap(),
         ip: "192.0.2.10".parse().unwrap(),
         prefix_len: PrefixLen::new(24).unwrap(),
         gateway: Some("192.0.2.1".parse().unwrap()),
@@ -254,11 +260,11 @@ fn unchanged_renewal_refreshes_the_kernel_before_the_recovery_record() {
         }),
     };
     let renewed = AppliedLease {
-        expires_at: LeaseDeadline::from_boot_time(std::time::Duration::from_secs(240)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(240)).unwrap(),
         ..lease
     };
     let mut changes = Vec::new();
-    let committed = update_network(
+    let committed = super::update_network(
         Some(lease),
         renewed,
         |change| {
@@ -276,7 +282,7 @@ fn unchanged_renewal_refreshes_the_kernel_before_the_recovery_record() {
             Change::Save(renewed, Mtu::new(1500))
         ]
     );
-    let committed = update_network(
+    let committed = super::update_network(
         Some(lease),
         renewed,
         |change| {
@@ -292,7 +298,7 @@ fn unchanged_renewal_refreshes_the_kernel_before_the_recovery_record() {
 #[test]
 fn renewal_stops_at_a_change_that_left_part_of_itself() {
     let old = AppliedLease {
-        expires_at: LeaseDeadline::from_boot_time(std::time::Duration::from_secs(120)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(120)).unwrap(),
         ip: "192.0.2.10".parse().unwrap(),
         prefix_len: PrefixLen::new(24).unwrap(),
         gateway: Some("192.0.2.1".parse().unwrap()),
@@ -303,16 +309,15 @@ fn renewal_stops_at_a_change_that_left_part_of_itself() {
         ..old
     };
     let mut log = Vec::new();
-    let result = update_network(
+    let result = super::update_network(
         Some(old),
         next,
         |change| {
             log.push(change);
             match change {
-                Change::Install(..) => Err(crate::netlink::ConfigError::Partial(io::Error::other(
-                    "undo failed",
-                ))
-                .into()),
+                Change::Install(..) => {
+                    Err(ConfigError::Partial(io::Error::other("undo failed")).into())
+                }
                 _ => Ok(()),
             }
         },
@@ -328,7 +333,7 @@ fn renewal_stops_at_a_change_that_left_part_of_itself() {
 #[test]
 fn renewal_restores_a_visible_but_unsynced_record_or_stops() {
     let old = AppliedLease {
-        expires_at: LeaseDeadline::from_boot_time(std::time::Duration::from_secs(120)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(120)).unwrap(),
         ip: "192.0.2.10".parse().unwrap(),
         prefix_len: PrefixLen::new(24).unwrap(),
         gateway: Some("192.0.2.1".parse().unwrap()),
@@ -341,7 +346,7 @@ fn renewal_restores_a_visible_but_unsynced_record_or_stops() {
     for restore_fails in [false, true] {
         let mut live = Some(old);
         let mut visible = old;
-        let result = update_network(
+        let result = super::update_network(
             Some(old),
             next,
             |change| {
@@ -379,7 +384,7 @@ fn renewal_restores_a_visible_but_unsynced_record_or_stops() {
 #[test]
 fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
     let old = AppliedLease {
-        expires_at: LeaseDeadline::from_boot_time(std::time::Duration::from_secs(120)).unwrap(),
+        expires_at: LeaseDeadline::from_boot_time(Duration::from_secs(120)).unwrap(),
         ip: "192.0.2.10".parse().unwrap(),
         prefix_len: PrefixLen::new(24).unwrap(),
         gateway: Some("192.0.2.1".parse().unwrap()),
@@ -401,7 +406,7 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
         (AppliedLease { mtu: None, ..old }, 1),
     ] {
         let mut log = Vec::new();
-        let committed = update_network(
+        let committed = super::update_network(
             Some(old),
             candidate,
             |change| {
@@ -429,7 +434,7 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
     }
     let mut calls = 0;
     assert!(
-        !update_network(
+        !super::update_network(
             Some(old),
             next,
             |_| {
@@ -442,7 +447,7 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
     );
     assert_eq!(calls, 1);
     assert!(
-        update_network(
+        super::update_network(
             Some(old),
             next,
             |_| Err(io::Error::other("offline")),
@@ -457,7 +462,7 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
 fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::wire::{HEADER_LEN, MAGIC_COOKIE, decode_client};
+    use crate::wire::{self, HEADER_LEN, MAGIC_COOKIE};
     let dir = TempDirGuard::new("lease-json");
     let path = dir.0.join("lease.json");
     let mut raw = vec![0; HEADER_LEN];
@@ -466,10 +471,10 @@ fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
     raw.extend([
         53, 1, 5, 6, 8, 192, 0, 2, 53, 192, 0, 2, 54, 15, 3, b'l', b'a', b'n', 255,
     ]);
-    let (_, options) = decode_client(&raw, false).unwrap();
+    let (_, options) = wire::decode_client(&raw, false).unwrap();
     let mut resolver = Resolver::default();
     resolver.merge(options);
-    resolver.merge(crate::wire::ResolverOptions::default());
+    resolver.merge(ResolverOptions::default());
     for _ in 0..2 {
         resolver
             .publish(
@@ -479,8 +484,7 @@ fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
                 100,
             )
             .unwrap();
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(json["domain"], "lan");
         assert_eq!(
             json["dnsServers"],

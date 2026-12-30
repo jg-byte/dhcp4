@@ -3,7 +3,7 @@
 //! Keep carrier state and monitor recovery together. Any lost down edge
 //! can invalidate a lease, even when the link is back up by the next read.
 
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
 use crate::netlink::linux::{LinkMonitor, NetlinkSocket};
@@ -59,6 +59,8 @@ impl LinkWatch {
     }
 
     pub(super) fn fd(&self) -> Option<BorrowedFd<'_>> {
+        use std::os::fd::AsFd as _;
+
         match &self.monitor {
             Monitor::Watching(monitor) => Some(monitor.as_fd()),
             Monitor::RetryAt(_) => None,

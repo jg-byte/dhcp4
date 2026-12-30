@@ -4,10 +4,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{
-    MAX_LEASE_SECS, MIN_LEASE_SECS, MIN_RENEW_RETRY_SECS, PrefixLen, UnicastIpv4, compute_timers,
-    mask_to_prefix, renew_backoff_secs, retry_backoff_secs, validate_lease,
-};
+use super::{MAX_LEASE_SECS, MIN_LEASE_SECS, MIN_RENEW_RETRY_SECS, PrefixLen, UnicastIpv4};
 use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 /// For every input: `mask_to_prefix` accepts exactly the contiguous masks of 8 to
@@ -21,10 +18,10 @@ fn accepted_lease_is_valid_and_timers_ordered() {
     let prefix_bits = bits.leading_ones();
     let contiguous = prefix_bits + bits.trailing_zeros() == 32;
     assert_eq!(
-        mask_to_prefix(mask).is_some(),
+        super::mask_to_prefix(mask).is_some(),
         contiguous && prefix_bits >= 8
     );
-    if let Some(prefix) = mask_to_prefix(mask) {
+    if let Some(prefix) = super::mask_to_prefix(mask) {
         assert!((8..=32).contains(&prefix));
         let expected = if prefix == 32 {
             u32::MAX
@@ -40,7 +37,7 @@ fn accepted_lease_is_valid_and_timers_ordered() {
     let raw_lease: u32 = kani::any();
     let h1: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
     let h2: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
-    match compute_timers(raw_lease, h1, h2) {
+    match super::compute_timers(raw_lease, h1, h2) {
         None => {
             assert!(raw_lease < MIN_LEASE_SECS);
         }
@@ -53,11 +50,11 @@ fn accepted_lease_is_valid_and_timers_ordered() {
 
     let attempt: u8 = kani::any();
     let jitter: u8 = kani::any();
-    let backoff = retry_backoff_secs(attempt, jitter);
+    let backoff = super::retry_backoff_secs(attempt, jitter);
     assert!((3..=65).contains(&backoff));
 
     let remaining: u64 = kani::any();
-    let renew = renew_backoff_secs(remaining);
+    let renew = super::renew_backoff_secs(remaining);
     assert!(renew >= MIN_RENEW_RETRY_SECS);
     // Independently characterize rounding and the floor without u64 overflow.
     let twice = u128::from(renew) * 2;
@@ -117,7 +114,7 @@ fn validate_lease_enforces_all_invariants_end_to_end() {
         param_req_list: None,
         relay_agent_info: None,
     };
-    let res = validate_lease(&pkt, expected_xid, expected_mac, expected_srv);
+    let res = super::validate_lease(&pkt, expected_xid, expected_mac, expected_srv);
     kani::cover!(res.is_ok(), "a valid RFC 2131 lease is reachable");
     kani::cover!(res.is_err(), "an invalid lease is rejected");
     if let Ok(lease) = res {

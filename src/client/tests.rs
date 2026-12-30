@@ -572,11 +572,11 @@ const CLASS_XID: u32 = 0x1234_5678;
 
 fn class_lease() -> Lease {
     Lease {
-        ip: crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 10)).unwrap(),
+        ip: UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 10)).unwrap(),
         prefix_len: crate::lease::PrefixLen::new(24).unwrap(),
-        gateway: Some(crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap()),
+        gateway: Some(UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap()),
         mtu: crate::lease::Mtu::new(1500),
-        server_id: crate::lease::UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap(),
+        server_id: UnicastIpv4::new(Ipv4Addr::new(198, 51, 100, 1)).unwrap(),
         timers: crate::lease::LeaseTimers::new(3600, None, None).unwrap(),
     }
 }

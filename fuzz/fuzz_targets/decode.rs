@@ -17,14 +17,12 @@
 
 #![no_main]
 
-#[path = "common.rs"]
 mod common;
 
 use dhcp4::wire::{
-    OPT_CLIENT_ID, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD,
+    self, OPT_CLIENT_ID, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_MTU, OPT_OVERLOAD,
     OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
-    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, ParamReqList, decode,
-    decode_server, has_option,
+    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, Option82, ParamReqList,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -62,9 +60,9 @@ fuzz_target!(|data: &[u8]| {
         valid.then_some(data)
     );
 
-    let first = decode(data);
-    assert_eq!(first, decode(data), "decode nondeterministic");
-    let server = decode_server(data);
+    let first = wire::decode(data);
+    assert_eq!(first, wire::decode(data), "decode nondeterministic");
+    let server = wire::decode_server(data);
     assert_eq!(first.as_ref(), server.as_ref().map(|(packet, _)| packet));
     let Ok((pkt, name)) = server else {
         return;
@@ -89,7 +87,7 @@ fuzz_target!(|data: &[u8]| {
         let n = opts.iter().filter(|o| o.code == code).count();
         assert!(n <= 1, "duplicate option {code} accepted");
         assert_eq!(
-            has_option(data, code),
+            wire::has_option(data, code),
             n == 1,
             "has_option disagrees on {code}"
         );

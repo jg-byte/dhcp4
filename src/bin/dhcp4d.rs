@@ -2,7 +2,9 @@
 
 //! Foreground `DHCPv4` server.
 
-fn main() -> std::process::ExitCode {
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     let result = dhcp4::server::runner::run();
     #[cfg(not(target_os = "linux"))]

@@ -33,9 +33,7 @@ use std::time::Duration;
 use arbitrary::Arbitrary;
 use dhcp4::arp::engine::{Allowed, Engine, Limits, Link};
 use dhcp4::arp::ipc::{Outcome, Probe, REQUEST_LEN, Request, Response, Token};
-use dhcp4::arp::{
-    ETH_ARP_FRAME_LEN, PROBE_INTERVAL, PROBE_NUM, build_arp_announce_frame, build_arp_probe_frame,
-};
+use dhcp4::arp::{self, ETH_ARP_FRAME_LEN, PROBE_INTERVAL, PROBE_NUM};
 use dhcp4::netlink::IfaceName;
 use dhcp4::server::MonoTime;
 use libfuzzer_sys::fuzz_target;
@@ -205,7 +203,7 @@ impl Model {
                     .iter_mut()
                     .find(|(_, o)| o.link == link && o.address == address)
                     .expect("a frame for no open probe");
-                assert_eq!(*frame, build_arp_probe_frame(OWN[link], address));
+                assert_eq!(*frame, arp::build_arp_probe_frame(OWN[link], address));
                 assert!(probe.sent < PROBE_NUM, "more than {PROBE_NUM} frames");
                 assert!(
                     probe.sent == 0 || now.saturating_duration_since(probe.last) >= PROBE_INTERVAL,
@@ -321,16 +319,15 @@ fuzz_target!(|ops: Vec<Op>| {
     };
     for op in ops.into_iter().take(MAX_OPS) {
         match op {
-            Op::RawRequest(bytes) => match Request::decode(&bytes) {
-                Ok(request) => {
+            Op::RawRequest(bytes) => {
+                if let Ok(request) = Request::decode(&bytes) {
                     assert_eq!(request.encode()[..], bytes[..], "non-canonical request");
                     match request {
                         Request::Probe(probe) => model.probe(probe),
                         Request::Cancel(token) => model.cancel(token),
                     }
                 }
-                Err(_) => {}
-            },
+            }
             Op::RawResponse(bytes) => {
                 if let Ok(response) = Response::decode(&bytes) {
                     assert_eq!(response.encode()[..], bytes[..], "non-canonical response");
@@ -356,9 +353,9 @@ fuzz_target!(|ops: Vec<Op>| {
                 probe,
             } => {
                 let frame = if probe {
-                    build_arp_probe_frame(host(sender), address(a))
+                    arp::build_arp_probe_frame(host(sender), address(a))
                 } else {
-                    build_arp_announce_frame(host(sender), address(a))
+                    arp::build_arp_announce_frame(host(sender), address(a))
                 };
                 model.receive(usize::from(link % 2), &frame);
             }

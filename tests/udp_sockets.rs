@@ -3,28 +3,27 @@
 //! Live loopback UDP socket end-to-end DORA, renew, spoof rejection, and release test.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::net::SocketAddr;
+
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::Duration;
 
-use common::{at, base_pool_cfg, install, millis, transmit};
-use dhcp4::arp::{build_arp_probe, is_arp_conflict};
+use common::fixtures;
+use dhcp4::arp;
 use dhcp4::client::{
     ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
 };
 use dhcp4::server::Pool;
-use dhcp4::wire::{
-    ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Mtu, ReplyOptions, decode, encode_decline,
-    encode_release, encode_reply,
-};
+use dhcp4::wire::{self, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Mtu, ReplyOptions};
 
 fn bind_loopback_udp() -> (UdpSocket, SocketAddrV4) {
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let v4_addr = match sock.local_addr().unwrap() {
-        std::net::SocketAddr::V4(v4) => v4,
-        std::net::SocketAddr::V6(_) => unreachable!("bound IPv4 socket"),
+        SocketAddr::V4(v4) => v4,
+        SocketAddr::V6(_) => unreachable!("bound IPv4 socket"),
     };
     (sock, v4_addr)
 }
@@ -53,25 +52,26 @@ fn rogue_ack_opts() -> ReplyOptions<'static> {
 fn real_udp_sockets_complete_dora_renew_spoof_rejection_and_release() {
     let (srv_sock, srv_addr) = bind_loopback_udp();
     let (cli_sock, cli_addr) = bind_loopback_udp();
-    let mut pool = Pool::new(base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let mac = [0x02, 0xde, 0xad, 0xbe, 0xef, 0x01];
     let id = ClientIdentity::default();
     let mut rx = [0u8; 1500];
 
     let cfg = ClientConfig::new(mac);
     let mut client = Session::new(cfg, None, InstallPolicy::default());
-    let tx = transmit(&mut client, at(1), 0xaaaa_1111);
+    let tx = fixtures::transmit(&mut client, fixtures::at(1), 0xaaaa_1111);
     assert!(matches!(tx.request, ClientRequest::Discover { .. }));
     let (disc_raw, disc_len) = tx.request.encode(mac, tx.secs, &id, DEFAULT_CLIENT_PRL);
     cli_sock.send_to(&disc_raw[..disc_len], srv_addr).unwrap();
     let (n, _) = srv_sock.recv_from(&mut rx).unwrap();
     let (_, off_raw, off_len) = pool
-        .handle(&decode(&rx[..n]).unwrap(), millis(1_000))
+        .handle(&wire::decode(&rx[..n]).unwrap(), fixtures::millis(1_000))
         .unwrap();
     srv_sock.send_to(&off_raw[..off_len], cli_addr).unwrap();
 
     let (n, _) = cli_sock.recv_from(&mut rx).unwrap();
-    let Received::Send(tx) = client.on_packet(&decode(&rx[..n]).unwrap(), at(1)) else {
+    let Received::Send(tx) = client.on_packet(&wire::decode(&rx[..n]).unwrap(), fixtures::at(1))
+    else {
         panic!("expected Request");
     };
     let ClientRequest::Request { xid, .. } = tx.request else {
@@ -80,7 +80,7 @@ fn real_udp_sockets_complete_dora_renew_spoof_rejection_and_release() {
     let (raw, len) = tx.request.encode(mac, tx.secs, &id, DEFAULT_CLIENT_PRL);
     cli_sock.send_to(&raw[..len], srv_addr).unwrap();
 
-    let (rogue_raw, rogue_len) = encode_reply(
+    let (rogue_raw, rogue_len) = wire::encode_reply(
         xid.get(),
         0,
         mac,
@@ -88,26 +88,33 @@ fn real_udp_sockets_complete_dora_renew_spoof_rejection_and_release() {
         &rogue_ack_opts(),
     );
     assert!(matches!(
-        client.on_packet(&decode(&rogue_raw[..rogue_len]).unwrap(), at(1)),
+        client.on_packet(
+            &wire::decode(&rogue_raw[..rogue_len]).unwrap(),
+            fixtures::at(1)
+        ),
         Received::Wait
     ));
     assert_eq!(client.phase(), Phase::Requesting);
 
     let (n, _) = srv_sock.recv_from(&mut rx).unwrap();
     let (_, ack_raw, ack_len) = pool
-        .handle(&decode(&rx[..n]).unwrap(), millis(2_000))
+        .handle(&wire::decode(&rx[..n]).unwrap(), fixtures::millis(2_000))
         .unwrap();
     srv_sock.send_to(&ack_raw[..ack_len], cli_addr).unwrap();
     let (n, _) = cli_sock.recv_from(&mut rx).unwrap();
-    let lease = install(&mut client, &decode(&rx[..n]).unwrap(), at(2));
+    let lease = fixtures::install(
+        &mut client,
+        &wire::decode(&rx[..n]).unwrap(),
+        fixtures::at(2),
+    );
     assert_eq!(lease.ip.get(), Ipv4Addr::new(10, 0, 40, 11));
     assert_eq!(lease.server_id.get(), Ipv4Addr::new(10, 0, 40, 1));
 
-    let peer_probe = build_arp_probe([0x02, 9, 9, 9, 9, 9], lease.ip.get());
-    assert!(is_arp_conflict(&peer_probe, mac, lease.ip.get()));
+    let peer_probe = arp::build_arp_probe([0x02, 9, 9, 9, 9, 9], lease.ip.get());
+    assert!(arp::is_arp_conflict(&peer_probe, mac, lease.ip.get()));
 
-    let now = at(1 + u64::from(lease.timers.t1_secs()));
-    let tx = transmit(&mut client, now, 0xbbbb_2222);
+    let now = fixtures::at(1 + u64::from(lease.timers.t1_secs()));
+    let tx = fixtures::transmit(&mut client, now, 0xbbbb_2222);
     assert_eq!(client.phase(), Phase::Renewing);
     assert!(matches!(
         tx.request,
@@ -118,7 +125,7 @@ fn real_udp_sockets_complete_dora_renew_spoof_rejection_and_release() {
     assert_eq!(client.reset().unwrap().ip(), lease.ip);
     assert_eq!(client.phase(), Phase::Init);
     assert_eq!(client.live_lease(now), None);
-    let (rel_raw, rel_len) = encode_release(
+    let (rel_raw, rel_len) = wire::encode_release(
         0xcccc_3333,
         mac,
         release.ip.get(),
@@ -128,14 +135,20 @@ fn real_udp_sockets_complete_dora_renew_spoof_rejection_and_release() {
     cli_sock.send_to(&rel_raw[..rel_len], srv_addr).unwrap();
     let (n, _) = srv_sock.recv_from(&mut rx).unwrap();
     assert!(
-        pool.handle(&decode(&rx[..n]).unwrap(), millis(now.0.as_secs() * 1000))
-            .is_none()
+        pool.handle(
+            &wire::decode(&rx[..n]).unwrap(),
+            fixtures::millis(now.0.as_secs() * 1000)
+        )
+        .is_none()
     );
     assert!(pool.take_dirty());
 
     let (dec_raw, dec_len) =
-        encode_decline(0xdddd_4444, mac, lease.ip.get(), lease.server_id.get(), &id);
+        wire::encode_decline(0xdddd_4444, mac, lease.ip.get(), lease.server_id.get(), &id);
     cli_sock.send_to(&dec_raw[..dec_len], srv_addr).unwrap();
     let (n, _) = srv_sock.recv_from(&mut rx).unwrap();
-    assert_eq!(decode(&rx[..n]).unwrap().msg_type, MessageType::Decline);
+    assert_eq!(
+        wire::decode(&rx[..n]).unwrap().msg_type,
+        MessageType::Decline
+    );
 }
