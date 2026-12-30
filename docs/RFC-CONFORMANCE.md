@@ -27,7 +27,7 @@ proof or exhaustive test enforcing it, and what lies outside that check's scope.
   - The client adds an address exclusively and checks the mark before refreshing or deleting it. Linux ignores the mark when matching a replacement or delete.
   - The recovery record keeps the route's metric, so a restart with another `routeMetric` still removes it. At startup the client removes whatever else it marked.
   - Removing an interface's last IPv4 address makes Linux delete every route through that interface, whoever added it.
-  - `veth_dora_carrier_flap_crash_recovery_and_sigterm_release` and `veth_client_removes_only_what_it_marked` in [tests/linux_veth.rs](../tests/linux_veth.rs) cover each case ([netlink.rs](../src/netlink.rs), [netlink/linux.rs](../src/netlink/linux.rs)).
+  - `veth_dora_carrier_flap_crash_recovery_and_sigterm_release` and `veth_client_removes_only_what_it_marked` in [tests/linux_veth.rs](../tests/linux_veth.rs) cover each case ([netlink/message.rs](../src/netlink/message.rs), [netlink/linux/link_monitor.rs](../src/netlink/linux/link_monitor.rs)).
 - **Netlink transactions:** each request is one `&mut` transaction with a deadline fixed when it starts, on a socket connected to the kernel with strict request checking.
   - **Answers:** an answer counts only if the kernel sent it, it is one whole message of the expected type and sequence number, and an error echoes the request's header. A cut-short answer is never read.
   - **Dumps:** a dump must end with a success status and may hold at most `MAX_DUMP_MESSAGES` messages. Any message marked interrupted makes it start again from empty. The kernel filters dumps and the client filters them again. The client's checks of interface, table and protocol decide what it deletes.
@@ -35,7 +35,7 @@ proof or exhaustive test enforcing it, and what lies outside that check's scope.
   - **Unknown outcomes:** the next transaction uses a new socket, so no late answer can match a reused sequence number. Every change is read back, and a failed install removes only what it added.
   - **Compound changes:** these report whether they left the interface unchanged or may have left part of themselves (`ConfigError`). A partial renewal is fatal, and the next start removes everything marked.
   - **Link changes:** a lost link notification means the link may have changed networks, so the lease is revalidated. A failing link monitor is reopened after a growing delay, up to a minute.
-  - See [netlink.rs](../src/netlink.rs) and [netlink/linux/command.rs](../src/netlink/linux/command.rs), with fault injection in [command/tests.rs](../src/netlink/linux/command/tests.rs).
+  - See [netlink/message.rs](../src/netlink/message.rs) and [netlink/linux/command.rs](../src/netlink/linux/command.rs), with fault injection in [command/tests.rs](../src/netlink/linux/command/tests.rs).
 - **Netlink attributes:** an attribute the client reads must have its exact size and appear once; the rest stay unread ([netlink/tests.rs](../src/netlink/tests.rs)).
 - **Static routes ignored (TunnelVision):** Options 33 and 121 never install or override routes; with `requireGateway`, initial and reboot ACKs must supply Option 3, while renewals and rebindings may retain the existing validated gateway ([wire/tests.rs](../src/wire/tests.rs)).
 - **Option 52 (Overload):** rejected by default; opt-in via `acceptOverload`, with a shared duplicate-option check and nested overload forbidden ([wire/decoder.rs](../src/wire/decoder.rs), [RFC 2132 §9.3](https://www.rfc-editor.org/rfc/rfc2132.html#section-9.3)).

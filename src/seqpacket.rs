@@ -11,12 +11,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::net::sockopt::{
-    Timeout, set_socket_timeout, socket_acceptconn, socket_domain, socket_type,
-};
+use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{
-    AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType, accept_with,
-    connect, getpeername, recv, send, socket_with,
+    self, AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
 };
 
 /// A connected message socket: one end of the pair a launcher made for
@@ -52,7 +49,7 @@ impl Channel {
     /// sends one, so it can only mean the other end is gone or misbehaving.
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<Option<Received>> {
         let capacity = buf.len();
-        match recv(&self.fd, buf, RecvFlags::TRUNC) {
+        match net::recv(&self.fd, buf, RecvFlags::TRUNC) {
             Ok((_, 0)) | Err(Errno::CONNRESET) => Ok(Some(Received::Closed)),
             Ok((_, len)) if len > capacity => Ok(Some(Received::Oversized)),
             Ok((_, len)) => Ok(Some(Received::Message(len))),
@@ -89,7 +86,7 @@ impl Channel {
     /// Send `message` whole. `Ok(false)` if the channel is full, so it was not
     /// sent; an error once the other end is gone.
     pub fn send(&self, message: &[u8]) -> io::Result<bool> {
-        match send(&self.fd, message, SendFlags::NOSIGNAL) {
+        match net::send(&self.fd, message, SendFlags::NOSIGNAL) {
             Ok(_) => Ok(true),
             Err(Errno::AGAIN) => Ok(false),
             Err(e) => Err(e.into()),
@@ -103,13 +100,13 @@ fn mismatch(what: &str) -> io::Error {
 
 /// Check that `fd` is an `AF_UNIX` `SOCK_SEQPACKET` socket.
 fn check_unix_messages(fd: &OwnedFd) -> io::Result<()> {
-    match socket_domain(fd) {
+    match sockopt::socket_domain(fd) {
         Ok(AddressFamily::UNIX) => {}
         Ok(_) => return Err(mismatch("not a Unix (AF_UNIX) socket")),
         Err(Errno::NOTSOCK) => return Err(mismatch("not a socket")),
         Err(e) => return Err(e.into()),
     }
-    if socket_type(fd)? != SocketType::SEQPACKET {
+    if sockopt::socket_type(fd)? != SocketType::SEQPACKET {
         return Err(mismatch("not a message (SOCK_SEQPACKET) socket"));
     }
     Ok(())
@@ -124,7 +121,7 @@ fn check_unix_messages(fd: &OwnedFd) -> io::Result<()> {
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_channel(fd: OwnedFd) -> io::Result<Channel> {
     check_unix_messages(&fd)?;
-    match getpeername(&fd) {
+    match net::getpeername(&fd) {
         Ok(_) => {}
         Err(Errno::NOTCONN) => return Err(mismatch("not connected to a peer")),
         Err(e) => return Err(e.into()),
@@ -162,7 +159,7 @@ impl Listener {
     ///
     /// The error from accepting, or from reading the peer's credentials.
     pub fn accept(&self) -> io::Result<Option<Peer>> {
-        let fd = match accept_with(&self.fd, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
+        let fd = match net::accept_with(&self.fd, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
             Ok(fd) => fd,
             Err(Errno::AGAIN | Errno::CONNABORTED | Errno::INTR) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -183,7 +180,7 @@ impl Listener {
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_listener(fd: OwnedFd) -> io::Result<Listener> {
     check_unix_messages(&fd)?;
-    if !socket_acceptconn(&fd)? {
+    if !sockopt::socket_acceptconn(&fd)? {
         return Err(mismatch("not listening for connections"));
     }
     rustix::io::ioctl_fionbio(&fd, true)?;
@@ -237,16 +234,16 @@ fn connect_channel(path: &Path, timeout: Option<Duration>, passcred: bool) -> io
     if timeout.is_none() {
         flags |= SocketFlags::NONBLOCK;
     }
-    let fd = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
+    let fd = net::socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
     if passcred {
         // Enable before connecting so even the first message carries a UID.
         rustix::net::sockopt::set_socket_passcred(&fd, true)?;
     }
     if let Some(timeout) = timeout {
-        set_socket_timeout(&fd, Timeout::Recv, Some(timeout))?;
-        set_socket_timeout(&fd, Timeout::Send, Some(timeout))?;
+        sockopt::set_socket_timeout(&fd, Timeout::Recv, Some(timeout))?;
+        sockopt::set_socket_timeout(&fd, Timeout::Send, Some(timeout))?;
     }
-    connect(&fd, &SocketAddrUnix::new(path)?)?;
+    net::connect(&fd, &SocketAddrUnix::new(path)?)?;
     Ok(Channel { fd })
 }
 

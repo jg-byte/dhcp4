@@ -23,7 +23,7 @@ Please include:
 Security-relevant areas include:
 
 - Wire codec parsing, bounds handling, and option validation (`src/wire/`).
-- Raw IPv4/UDP framing and checksum validation (`src/raw.rs`, `src/sys.rs`).
+- Raw IPv4/UDP framing and checksum validation (`src/raw/frame.rs`, `src/sys.rs`).
 - Client lease/timer enforcement, expiry handling, and netlink configuration.
 - Helper credentials, activated sockets and management data disclosure.
 - Server pool isolation, reservation enforcement, lease persistence paths, and

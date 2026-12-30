@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socket, socketpair};
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use super::{Channel, Received, adopt_channel};
+use super::{Channel, Received};
 
 #[test]
 fn channels_can_move_between_threads() {
@@ -14,16 +17,19 @@ fn channels_can_move_between_threads() {
 }
 
 fn pair(kind: SocketType) -> (OwnedFd, OwnedFd) {
-    socketpair(AddressFamily::UNIX, kind, SocketFlags::CLOEXEC, None).unwrap()
+    net::socketpair(AddressFamily::UNIX, kind, SocketFlags::CLOEXEC, None).unwrap()
 }
 
 fn channels() -> (Channel, Channel) {
     let (a, b) = pair(SocketType::SEQPACKET);
-    (adopt_channel(a).unwrap(), adopt_channel(b).unwrap())
+    (
+        super::adopt_channel(a).unwrap(),
+        super::adopt_channel(b).unwrap(),
+    )
 }
 
 fn refusal(fd: OwnedFd) -> String {
-    let err = adopt_channel(fd).unwrap_err();
+    let err = super::adopt_channel(fd).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
     err.to_string()
 }
@@ -87,20 +93,20 @@ fn a_closed_peer_is_reported() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn only_connected_unix_message_sockets_are_adopted() {
-    let udp = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    let udp = net::socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
     assert_eq!(refusal(udp), "not a Unix (AF_UNIX) socket");
-    let file = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    let file = OwnedFd::from(File::open("/dev/null").unwrap());
     assert_eq!(refusal(file), "not a socket");
     let (stream, _) = pair(SocketType::STREAM);
     assert_eq!(refusal(stream), "not a message (SOCK_SEQPACKET) socket");
     let (datagram, _) = pair(SocketType::DGRAM);
     assert_eq!(refusal(datagram), "not a message (SOCK_SEQPACKET) socket");
-    let lone = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    let lone = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
     assert_eq!(refusal(lone), "not connected to a peer");
 }
 
 /// A listening message socket at a fresh path, and the path.
-fn listening() -> (OwnedFd, std::path::PathBuf) {
+fn listening() -> (OwnedFd, PathBuf) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -108,8 +114,8 @@ fn listening() -> (OwnedFd, std::path::PathBuf) {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let fd = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
-    rustix::net::bind(&fd, &rustix::net::SocketAddrUnix::new(&path).unwrap()).unwrap();
+    let fd = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    rustix::net::bind(&fd, &SocketAddrUnix::new(&path).unwrap()).unwrap();
     rustix::net::listen(&fd, 4).unwrap();
     (fd, path)
 }
@@ -146,7 +152,7 @@ fn listeners_accept_connections_with_their_peers_user() {
         listener.accept().unwrap().is_none(),
         "accept blocked or invented a peer"
     );
-    let client = super::connect_path(&path, std::time::Duration::from_secs(5)).unwrap();
+    let client = super::connect_path(&path, Duration::from_secs(5)).unwrap();
     let peer = listener.accept().unwrap().unwrap();
     assert_eq!(peer.uid, rustix::process::geteuid().as_raw());
     assert!(client.send(b"status").unwrap());
@@ -168,7 +174,7 @@ fn only_listening_unix_message_sockets_are_adopted_as_listeners() {
     assert_eq!(refused(stream), "not a message (SOCK_SEQPACKET) socket");
     let (connected, _) = pair(SocketType::SEQPACKET);
     assert_eq!(refused(connected), "not listening for connections");
-    let udp = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
+    let udp = net::socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
     assert_eq!(refused(udp), "not a Unix (AF_UNIX) socket");
 }
 
@@ -206,7 +212,7 @@ fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
     use std::mem::MaybeUninit;
     use std::os::fd::AsFd;
 
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 
     for count in [1, 16] {
         let (tx, rx) = channels();
@@ -216,7 +222,7 @@ fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
         let fds = vec![offered.as_fd(); count];
         assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
         let msg = [io::IoSlice::new(b"x")];
-        sendmsg(&tx, &msg, &mut control, SendFlags::empty()).unwrap();
+        net::sendmsg(&tx, &msg, &mut control, SendFlags::empty()).unwrap();
         drop(offered);
         let err = rx.recv_with_sender(&mut [0]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

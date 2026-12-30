@@ -16,17 +16,17 @@ use std::error::Error;
 use std::io;
 use std::num::NonZeroI32;
 
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{self, PollFd, PollFlags};
 use rustix::io::Errno;
-use rustix::thread::{CapabilitySet, capabilities};
+use rustix::thread::{self, CapabilitySet};
 
 use super::{Hello, Outcome, Policy, REQUEST_LEN, Request};
 use crate::cli::Identity;
 use crate::config::{ClientOptions, NetHelper};
 use crate::netlink::linux::{LinkMonitor, NetlinkSocket, TransactionError};
 use crate::netlink::{ConfigError, IfIndex, IfaceName, LinkQuery};
-use crate::privileges::{keep_only, listen};
-use crate::seqpacket::{Channel, Listener, Received, adopt_listener_at};
+use crate::privileges;
+use crate::seqpacket::{self, Channel, Listener, Received};
 use crate::server::activation::{self, Inherited, SocketRole};
 use crate::sys::Shutdown;
 
@@ -124,7 +124,7 @@ impl Helper {
             if let Some(channel) = channel {
                 fds.push(PollFd::new(channel, PollFlags::IN));
             }
-            match poll(&mut fds, None) {
+            match event::poll(&mut fds, None) {
                 Err(Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
                 Ok(_) => {}
@@ -279,13 +279,13 @@ impl Helper {
 /// Keep only `CAP_NET_ADMIN`, whatever the launcher granted, so that nothing
 /// else is at hand if this process is ever subverted.
 fn keep_only_net_admin() -> Result<(), Box<dyn Error>> {
-    if !capabilities(None)?
+    if !thread::capabilities(None)?
         .effective
         .contains(CapabilitySet::NET_ADMIN)
     {
         return Err("needs CAP_NET_ADMIN to change the interface".into());
     }
-    keep_only(CapabilitySet::NET_ADMIN)?;
+    privileges::keep_only(CapabilitySet::NET_ADMIN)?;
     Ok(())
 }
 
@@ -333,7 +333,7 @@ fn run_as(options: &ClientOptions, identity: Identity) -> Result<(), Box<dyn Err
         check_uid(net)?;
     }
     if inherited.is_none() {
-        let listener = listen(&net.socket, net.client_uid)
+        let listener = privileges::listen(&net.socket, net.client_uid)
             .map_err(|e| format!("listening at {}: {e}", net.socket.display()))?;
         inherited = Some(vec![(SocketRole::NetHelper, listener)]);
     }
@@ -353,7 +353,8 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
         (Some((role, _)), None) => return Err(format!("{role}: not a dhcp4net socket").into()),
         _ => return Err("needs exactly one inherited socket, netcfg".into()),
     };
-    let listener = adopt_listener_at(fd, &net.socket).map_err(|e| format!("netcfg: {e}"))?;
+    let listener =
+        seqpacket::adopt_listener_at(fd, &net.socket).map_err(|e| format!("netcfg: {e}"))?;
     check_uid(net)?;
     keep_only_net_admin()?;
     let shutdown = Shutdown::new()?;

@@ -3,10 +3,10 @@
 use std::ffi::OsStr;
 use std::io;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 
-use rustix::fs::{CWD, FileType, Mode, OFlags, openat};
+use rustix::fs::{CWD, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::Dir;
@@ -17,7 +17,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("dhcp4-dir-{label}-{}-{n}", std::process::id()));
@@ -43,6 +43,8 @@ fn put(dir: &Dir, file: &str, contents: &[u8]) -> io::Result<()> {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
 fn replaces_files_atomically_with_the_requested_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let root = TempDir::new("replace");
     let dir = Dir::open(&root.0).unwrap();
     assert_eq!(dir.read(name("f")).unwrap(), None);
@@ -81,7 +83,7 @@ fn directory_sync_failure_is_reported_after_publication() {
     let root = TempDir::new("unsynced");
     // An O_PATH descriptor supports openat and renameat but cannot be synced.
     let dir = Dir {
-        fd: openat(
+        fd: rustix::fs::openat(
             CWD,
             &root.0,
             OFlags::PATH | OFlags::DIRECTORY,
