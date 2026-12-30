@@ -12,13 +12,13 @@ use super::{Helper, Management, Runner, Server};
 use rustix::thread::CapabilitySet;
 
 use crate::cli::Identity;
-use crate::config::ServerOptions;
+use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;
 use crate::netlink::linux::{adopt_iface_udp, bind_iface_udp};
 use crate::privileges::{check_writable, listen};
 use crate::seqpacket::{adopt_channel, adopt_listener_at};
 use crate::server::activation::{self, Inherited, SocketRole};
-use crate::server::{FileLeaseStore, LeaseStore, RateLimiter};
+use crate::server::{FileLeaseStore, LeaseStore, RateLimiter, SqliteLeaseStore};
 use crate::sys::Shutdown;
 use crate::wire::DHCP_SERVER_PORT;
 
@@ -44,6 +44,7 @@ fn boot_id() -> String {
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// Other threads, if present, must already block both signals.
 ///
+/// With a lease directory, SQLite is the default persistent store.
 /// With socket activation (`LISTEN_FDS`), every configured interface's
 /// socket is inherited and checked instead of bound, so no capabilities
 /// are needed. Otherwise the calling thread gives up every capability for
@@ -196,11 +197,18 @@ fn run_lanes<L: RateLimiter>(
     }
     // Open storage only after dropping the socket capabilities.
     let mut configured: Box<dyn LeaseStore>;
-    let store = match (store, options.lease_dir) {
+    let store = match (store, options.storage) {
         (Some(custom), _) => Some(custom),
         (None, None) => None,
-        (None, Some(dir)) => {
-            configured = Box::new(FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?);
+        (None, Some((dir, backend))) => {
+            configured = match backend {
+                LeaseBackend::Sqlite => {
+                    Box::new(SqliteLeaseStore::open(&dir, boot_id(), SystemBootClock)?)
+                }
+                LeaseBackend::File => {
+                    Box::new(FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?)
+                }
+            };
             Some(configured.as_mut())
         }
     };

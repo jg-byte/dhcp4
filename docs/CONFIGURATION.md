@@ -43,6 +43,7 @@ yourself, keep the server reachable for unicast renewal and release.
 | --- | --- | --- |
 | `pools` | required | The networks to serve, described below. |
 | `leaseDir` | none | Directory for saved leases. Without it, a restart forgets them. Created if missing when `dhcp4d` starts as root. |
+| `leaseBackend` | `"sqlite"` with `leaseDir` | Choose `"sqlite"` for a local database or `"file"` for per-interface text snapshots. Requires `leaseDir`. See [lease storage](DEPLOYMENT.md#lease-storage). |
 | `arpProbe` | `false` | Checks through [`dhcp4arp`](DEPLOYMENT.md#conflict-probing) that an address is unused before offering it. |
 | `arpHelper` | none | The `socket` that joins `dhcp4d` and `dhcp4arp`, and the user IDs they run as, `serverUid` and `helperUid`. |
 | `control` | `false` | Answers [`dhcp4ctl`](DEPLOYMENT.md#lease-inventory) queries at `/run/dhcp4d/control`, or on a socket passed by a launcher. |
@@ -193,7 +194,8 @@ the new leases to the allocator and inventory only on success. If the outcome
 is uncertain, return an error. The server retries every unconfirmed address.
 Make retries idempotent even if the first write succeeded. Remaining times
 decrease, expired claims become deletes and outstanding ARP probes can add
-conflicts. See the [file backend](../src/server/store/file.rs) for an example.
+conflicts. See the [SQLite backend](../src/server/store/sqlite.rs) and
+[file backend](../src/server/store/file.rs) for examples.
 
 ### Server pools
 

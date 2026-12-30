@@ -54,13 +54,18 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 
 Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
-or install from source with [Rust 1.100.1 or later](Cargo.toml):
+or install from source with [Rust 1.100.1 or later](Cargo.toml) and a C compiler
+for the target platform. Cargo builds the bundled SQLite library.
 
 ```sh
 cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
 ## Configuration
+
+Set [`leaseDir`](docs/DEPLOYMENT.md#lease-storage) to persist server leases in
+SQLite. For existing text snapshots, also set `leaseBackend` to `"file"`.
+Omitting `leaseDir` keeps the server in memory.
 
 | Daemon option | Effect |
 | --- | --- |

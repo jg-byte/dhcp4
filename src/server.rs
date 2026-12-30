@@ -21,7 +21,7 @@
 //!   [`LeaseStore`] before acknowledging the lease.
 #![cfg_attr(
     target_os = "linux",
-    doc = "  The default [`FileLeaseStore`] keeps one file per interface."
+    doc = "  Persistent servers default to [`SqliteLeaseStore`]. [`FileLeaseStore`] keeps one snapshot per interface."
 )]
 
 #[cfg(any(target_os = "linux", test))]
@@ -61,7 +61,9 @@ pub use runner::{ProbeRequest, ReplyDatagram, Server, ServerAction};
 pub use spec::{default_pool_range, parse_pool_spec};
 #[cfg(target_os = "linux")]
 pub use store::FileLeaseStore;
-pub use store::{BootClock, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore};
+pub use store::{
+    BootClock, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore, SqliteLeaseStore,
+};
 
 /// Maximum dynamic pool size (supports up to a `/20` subnet).
 pub const MAX_POOL_SIZE: usize = 4096;

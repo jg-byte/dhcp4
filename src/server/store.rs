@@ -4,10 +4,12 @@
 
 #[cfg(target_os = "linux")]
 mod file;
+mod sqlite;
 mod text;
 
 #[cfg(target_os = "linux")]
 pub use file::FileLeaseStore;
+pub use sqlite::SqliteLeaseStore;
 
 use super::LeaseOwner;
 use crate::netlink::IfaceName;
@@ -17,7 +19,6 @@ use std::time::Duration;
 
 /// Only timestamps from the same known boot are comparable. A clock
 /// earlier than the rounded save time gives zero elapsed time.
-#[cfg(any(target_os = "linux", test))]
 fn age_on_boot(boot_id: &str, now: Duration, saved_boot: &str, saved_at: u64) -> Option<Duration> {
     (!boot_id.is_empty() && boot_id == saved_boot)
         .then(|| now.saturating_sub(Duration::from_secs(saved_at)))

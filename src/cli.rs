@@ -285,9 +285,12 @@ struct ServerInline {
     /// Interface pool (iface,server,cidr,lease and optional settings). Repeat per interface.
     #[arg(long="pool", value_name="SPEC", value_parser=parse_pool_spec, required_unless_present_any=["config","check_config"])]
     pools: Vec<(IfaceName, PoolConfig)>,
-    /// Save lease snapshots in this directory.
+    /// Persist leases in this directory.
     #[arg(long, value_name = "DIR")]
     lease_dir: Option<PathBuf>,
+    /// Storage backend for the lease directory (default sqlite).
+    #[arg(long, value_enum, requires = "lease_dir")]
+    lease_backend: Option<crate::config::LeaseBackend>,
     /// Probe fresh addresses for conflicts through dhcp4arp before offering them.
     #[arg(long)]
     arp_probe: bool,
@@ -569,12 +572,14 @@ pub(crate) fn server_service() -> Result<Option<(ServerOptions, Identity)>, Box<
 impl ServerSettings {
     fn resolve(self) -> Result<Invocation<ServerOptions>, Box<dyn Error>> {
         self.files.resolve(ServerOptions::from_json, || {
-            Ok(
-                ServerOptions::new(self.inline.pools, self.inline.lease_dir)?
-                    .with_arp_probe(self.inline.arp_probe)
-                    .with_control(self.inline.control)
-                    .with_reservation_reload(self.inline.allow_reservation_reload)?,
-            )
+            let mut options = ServerOptions::new(self.inline.pools, self.inline.lease_dir)?;
+            if let Some(backend) = self.inline.lease_backend {
+                options = options.with_lease_backend(backend)?;
+            }
+            Ok(options
+                .with_arp_probe(self.inline.arp_probe)
+                .with_control(self.inline.control)
+                .with_reservation_reload(self.inline.allow_reservation_reload)?)
         })
     }
 }
