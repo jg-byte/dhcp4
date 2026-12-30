@@ -1,26 +1,10 @@
 name: Nix
 
-# Not a required check: GitHub leaves a required check pending when paths skip it.
 on:
-  pull_request:
-    paths:
-      - flake.nix
-      - flake.lock
-      - nix/**
-      - rust-toolchain.toml
-      - Cargo.toml
-      - Cargo.lock
-      - scripts/ci-nix.sh
-      - .github/workflows/nix.yml
-      - .github/actions/rootless/**
   workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: nix-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   nix:
