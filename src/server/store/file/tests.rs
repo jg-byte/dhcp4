@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{BootClock, FileLeaseStore, IfaceName, LeaseBatch, LeaseRecord, LeaseStore};
 use crate::test_support::TempDirGuard;
 
-fn commit(store: &mut dyn LeaseStore, iface: &IfaceName, rows: &str) -> io::Result<()> {
+fn commit(store: &mut impl LeaseStore, iface: &IfaceName, rows: &str) -> io::Result<()> {
     store.commit(
         iface,
         LeaseBatch {

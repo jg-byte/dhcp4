@@ -14,7 +14,7 @@ use crate::wire::{DnrOption, DomainName, Mtu};
 pub const MAX_POOL_SIZE: usize = 4096;
 
 /// Why a lease pool cannot be created.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PoolError {
     /// The lease duration is outside the accepted range.
@@ -47,9 +47,6 @@ pub enum PoolError {
     /// The pool has more addresses than it may.
     #[error("pool and reservations exceed {MAX_POOL_SIZE} hosts")]
     Capacity,
-    /// A reservation needs an individual, nonzero hardware address.
-    #[error("reservation requires a nonzero unicast MAC")]
-    InvalidReservationMac,
     /// Two reservations share an address or a hardware address. Holds the
     /// address.
     #[error("duplicate reservation MAC or IP at {0}")]
@@ -139,7 +136,7 @@ impl PoolConfig {
 
     pub(crate) fn may_assign(&self, address: UnicastIpv4) -> bool {
         self.has_dynamic_slot(address.get())
-            || self.reservations.iter().any(|&(_, ip)| ip == address)
+            || self.reservations.iter().any(|entry| entry.ip == address)
     }
 
     pub(crate) fn check_relay_sources(&self, relays: &[Relay]) -> Result<(), PoolError> {
@@ -210,7 +207,7 @@ impl PoolConfig {
         let outside = self
             .reservations
             .iter()
-            .map(|(_, ip)| ip.get())
+            .map(|entry| entry.ip.get())
             .filter(move |ip| reserved_only || !self.dynamic_range().contains(ip));
         gaps.chain(outside.map(|ip| ip..=ip))
     }

@@ -19,7 +19,9 @@ use dhcp4::client::{
 };
 use dhcp4::config::{ClientOptions, ServerOptions};
 use dhcp4::lease::{Lease, Mtu};
-use dhcp4::server::{DECLINE_QUARANTINE, DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig};
+use dhcp4::server::{
+    DECLINE_QUARANTINE, DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig, Reservation,
+};
 use dhcp4::wire::{
     self, CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions,
 };
@@ -316,7 +318,10 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(mac_res, fixtures::uip(10, 0, 40, 50))],
+        reservations: vec![
+            Reservation::try_new(mac_res, fixtures::uip(10, 0, 40, 50))
+                .expect("valid test reservation"),
+        ],
     };
     let mut pool = Pool::new(cfg).unwrap();
     let id = ClientIdentity::default();

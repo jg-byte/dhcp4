@@ -34,7 +34,7 @@ fn binding(last: u8) -> LeaseRecord {
 }
 
 fn write(
-    store: &mut dyn LeaseStore,
+    store: &mut impl LeaseStore,
     iface: IfaceName,
     changes: impl IntoIterator<Item = LeaseChange>,
 ) -> std::io::Result<()> {
@@ -362,7 +362,10 @@ fn newer_grant_wins_after_a_reservation_moves_and_is_removed() {
     // Both records must change in the same transaction, even if the newer
     // binding arrives before the first maintenance pass.
     let mut moved = cfg.clone();
-    moved.reservations.push((MAC, new_ip.try_into().unwrap()));
+    moved.reservations.push(crate::test_support::reservation(
+        MAC,
+        new_ip.try_into().unwrap(),
+    ));
     let mut lane = Lane::new(iface, vec![Pool::try_new(moved).unwrap()]);
     lane.restore(&mut db).unwrap();
     assert!(lane.pools[0].commit(&owner, new_ip, clock::secs(0)));

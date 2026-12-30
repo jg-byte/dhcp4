@@ -13,7 +13,7 @@ use crate::config::Object;
 use crate::lease::{self, Ipv4Cidr, PrefixLen, UnicastIpv4};
 use crate::netlink::IfaceName;
 use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay};
-use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, Mtu, UnicastMac};
+use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, Mtu};
 
 /// Offset inside large (`span >= 150`) subnets reserved below dynamic DHCP leases
 /// for static infrastructure / gateway / host reservations (e.g. `.1..=.99`).
@@ -115,7 +115,12 @@ impl ReservationList {
     pub(super) fn resolve(&self) -> Result<Vec<Reservation>, InvalidUnicastMac> {
         self.0
             .iter()
-            .map(|Object(entry)| Ok((entry.mac.parse::<UnicastMac>()?.get(), entry.ip)))
+            .map(|Object(entry)| {
+                Ok(Reservation {
+                    mac: entry.mac.parse()?,
+                    ip: entry.ip,
+                })
+            })
             .collect()
     }
 }

@@ -5,7 +5,7 @@ use std::process::Command;
 use std::str::FromStr;
 
 use dhcp4::config::{ClientOptions, ConfigError, LeaseBackend, ServerOptions};
-use dhcp4::server::{self, Pool, PoolError};
+use dhcp4::server::{self, PoolError, Reservation};
 use serde_json::Value;
 
 const CLIENT: &str = env!("CARGO_BIN_EXE_dhcp4c");
@@ -742,21 +742,9 @@ fn reservation_owners_must_be_unicast_in_every_configuration_path() {
         }]});
         assert!(ServerOptions::from_json(json.to_string().as_bytes()).is_err());
         assert!(server::parse_pool_spec(&format!("{spec},reserve={mac}=192.0.2.40")).is_err());
-        let (_, mut cfg) = server::parse_pool_spec(spec).unwrap();
-        let entry = (
-            dhcp4::wire::parse_mac(mac).unwrap(),
-            "192.0.2.40".parse().unwrap(),
-        );
-        let mut pool = Pool::try_new(cfg.clone()).unwrap();
-        cfg.reservations.push(entry);
-        assert!(matches!(
-            dhcp4::server::Pool::try_new(cfg),
-            Err(PoolError::InvalidReservationMac)
-        ));
-        assert!(
-            pool.replace_reservations(vec![entry], dhcp4::server::MonoTime::default())
-                .is_err()
-        );
+        let bytes = dhcp4::wire::parse_mac(mac).unwrap();
+        let ip = "192.0.2.40".parse().unwrap();
+        assert!(Reservation::try_new(bytes, ip).is_err(), "{mac}");
     }
 }
 

@@ -114,9 +114,9 @@ pub enum ServerAction {
 ///
 /// ```
 /// use dhcp4::config::ServerOptions;
-/// use dhcp4::server::{MonoTime, Server, parse_pool_spec};
+/// use dhcp4::server::{self, MonoTime, Server};
 ///
-/// let pool = parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
+/// let pool = server::parse_pool_spec("iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=1h").unwrap();
 /// let options = ServerOptions::try_new([pool], None).unwrap();
 /// let server = Server::try_new(options).unwrap();
 /// assert_eq!(server.pools().count(), 1);

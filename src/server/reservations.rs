@@ -8,13 +8,31 @@ use std::time::Duration;
 
 use super::{AddressState, MAX_POOL_SIZE, MonoTime, Pool, PoolConfig, PoolError};
 use crate::lease::UnicastIpv4;
-use crate::wire::UnicastMac;
+use crate::wire::{InvalidUnicastMac, UnicastMac};
 
 /// A hardware address and the IPv4 address reserved for it.
-pub type Reservation = ([u8; 6], UnicastIpv4);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    /// The unicast hardware address that may claim this address.
+    pub mac: UnicastMac,
+    /// The address to offer to this client.
+    pub ip: UnicastIpv4,
+}
+
+impl Reservation {
+    /// Validate a hardware address received as six octets. The pool checks
+    /// subnet membership and uniqueness when it accepts the reservation list.
+    pub fn try_new(mac: [u8; 6], ip: UnicastIpv4) -> Result<Self, InvalidUnicastMac> {
+        Ok(Self {
+            mac: mac.try_into()?,
+            ip,
+        })
+    }
+}
 
 /// Why a reservation update could not be applied. No client identifiers.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReservationError {
     /// Invalid configuration, checked exactly as at startup.
     #[error(transparent)]
@@ -53,8 +71,8 @@ impl PoolConfig {
         }
         let range = self.dynamic_range();
         let mut index = ReservationIndex::default();
-        for &(mac, ip) in reservations {
-            UnicastMac::new(mac).ok_or(PoolError::InvalidReservationMac)?;
+        for &Reservation { mac, ip } in reservations {
+            let mac = mac.get();
             if ip == self.server_id.address()
                 || self.exclusions.contains(&ip.get())
                 || !self.subnet.cidr().contains_host(ip.get())
@@ -96,7 +114,7 @@ impl<L> Pool<L> {
     /// # Errors
     ///
     /// Invalid, conflicting or out-of-range changes leave the pool unchanged.
-    pub fn replace_reservations(
+    pub fn set_reservations(
         &mut self,
         reservations: Vec<Reservation>,
         now: MonoTime,
@@ -146,13 +164,13 @@ impl<L> Pool<L> {
 
         // Keep allocatable() and inventory cursors in the original slot order.
         let range = self.cfg.dynamic_range();
-        reservations.retain(|(_, ip)| range.contains(&ip.get()));
+        reservations.retain(|entry| range.contains(&entry.ip.get()));
         reservations.extend(
             self.cfg
                 .reservations
                 .iter()
                 .copied()
-                .filter(|(_, ip)| !range.contains(&ip.get())),
+                .filter(|entry| !range.contains(&entry.ip.get())),
         );
         Ok(ReservationPlan {
             reservations,

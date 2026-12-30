@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::{
     Lifetime, LocalRateLimiter, MAX_POOL_SIZE, MAX_RELAY_HOPS, MonoTime, PoolConfig, PoolError,
-    RateLimiter, persistence,
+    RateLimiter, Reservation, persistence,
 };
 use crate::lease::UnicastIpv4;
 use crate::wire::{ClientId, MAX_PACKET_LEN, Packet};
@@ -433,15 +433,15 @@ impl<L: RateLimiter> Pool<L> {
             slots[idx].dynamic = false;
         }
         let mut extra_reserved = Vec::with_capacity(extra_count);
-        for &(m, ip) in &cfg.reservations {
+        for &Reservation { mac, ip } in &cfg.reservations {
             if range.contains(&ip.get()) {
                 let idx = usize::try_from(u32::from(ip.get()) - start)
                     .map_err(|_| PoolError::Capacity)?;
-                slots[idx].reserved_for = Some(m);
+                slots[idx].reserved_for = Some(mac.get());
             } else {
                 extra_reserved.push(ip.get());
                 slots.push(Slot {
-                    reserved_for: Some(m),
+                    reserved_for: Some(mac.get()),
                     ..Slot::FREE
                 });
             }
@@ -567,7 +567,8 @@ impl<L> Pool<L> {
                 .cfg
                 .reservations
                 .iter()
-                .find_map(|&(mac, reserved_ip)| (reserved_ip.get() == ip).then_some(mac));
+                .find(|entry| entry.ip.get() == ip)
+                .map(|entry| entry.mac.get());
             if slot.reserved_for != owner {
                 return false;
             }

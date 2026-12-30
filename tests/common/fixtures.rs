@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dhcp4::client::{BootTime, Received, Session, Timer, TimerInput, TransactionId, Transmission};
 use dhcp4::lease::{Lease, UnicastIpv4};
-use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
+use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay, Reservation};
 use dhcp4::wire::{DnrOption, DomainName, Mtu, Packet};
 
 pub fn at(secs: u64) -> BootTime {
@@ -90,7 +90,10 @@ pub fn base_pool_cfg() -> PoolConfig {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))],
+        reservations: vec![
+            Reservation::try_new([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))
+                .expect("valid test reservation"),
+        ],
     }
 }
 

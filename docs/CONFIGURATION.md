@@ -157,12 +157,17 @@ reboot recovery and rejected installations through the public API.
 ### Embedded server
 
 Use [`Server`](../src/server/runner/engine.rs) to run the same protocol code as
-`dhcp4d` in your own event loop. Build `ServerOptions` with `new` or `from_json`.
+`dhcp4d` in your own event loop. Build `ServerOptions` with `try_new` or `from_json`.
 `Server::try_new(options)` runs in memory and rejects a configured `leaseDir`.
 `Server::try_with_store(options, &mut store)` uses the supplied
 [`LeaseStore`](../src/server/store/lease_store.rs). Startup requires successful reads and
 any commits needed to reconcile expired leases or policy changes.
 The Linux runner handles socket activation, management and the ARP helper.
+
+For static assignments, use `Reservation::try_new(mac_bytes, ip)` or construct a
+`Reservation` from a `UnicastMac` and a `UnicastIpv4`. The MAC must be nonzero and
+unicast. `Pool::set_reservations` validates the whole list against the subnet
+and live claims before applying it.
 
 - Call `on_packet(iface, source, bytes, now)` with the receiving interface,
   UDP sender and original datagram. The server checks the relay and selects

@@ -460,7 +460,10 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
     let ip = reserved.get();
     let mac = client_mac(1);
     lane.pools[0]
-        .replace_reservations(vec![(mac, reserved)], clock::secs(0))
+        .set_reservations(
+            vec![crate::test_support::reservation(mac, reserved)],
+            clock::secs(0),
+        )
         .unwrap();
     let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
     let label = Hostname::parse("office-printer").unwrap();
@@ -1066,7 +1069,10 @@ fn changed_reservation_waits_for_the_previous_lease() {
     server
         .cfg
         .reservations
-        .push((next.mac, server.cfg.pool_start));
+        .push(crate::test_support::reservation(
+            next.mac,
+            server.cfg.pool_start,
+        ));
     server.restart(true);
 
     // Neither a fresh offer, a probe nor an INIT-REBOOT can take the address.
@@ -1105,7 +1111,10 @@ fn moved_reservation_keeps_the_old_ip_until_its_holder_releases_it() {
     server
         .cfg
         .reservations
-        .push((original.mac, server.cfg.pool_end));
+        .push(crate::test_support::reservation(
+            original.mac,
+            server.cfg.pool_end,
+        ));
     server.restart(false);
     let other = Packet {
         mac: client_mac(1),
@@ -1196,7 +1205,10 @@ fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
     server
         .cfg
         .reservations
-        .push((client_mac(1), server.cfg.pool_start));
+        .push(crate::test_support::reservation(
+            client_mac(1),
+            server.cfg.pool_start,
+        ));
     // The displaced lease outlives another device on the same interface.
     writeln!(
         server.store.tables.get_mut(&iface).unwrap().0,

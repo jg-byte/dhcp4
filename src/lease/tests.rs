@@ -4,7 +4,9 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::{InvalidLeaseDuration, Ipv4Cidr, LeaseDeadline, MAX_LEASE_SECS, PrefixLen};
+use super::{
+    InvalidLeaseDuration, Ipv4Cidr, LeaseDeadline, LeaseTimers, MAX_LEASE_SECS, PrefixLen,
+};
 use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 #[test]
@@ -140,13 +142,24 @@ fn parses_lease_durations() {
 
 #[test]
 fn rejects_sub_minute_wire_leases_instead_of_extending_them() {
-    assert_eq!(super::compute_timers(0, None, None), None);
-    assert_eq!(super::compute_timers(1, None, None), None);
-    assert_eq!(super::compute_timers(59, None, None), None);
-    assert_eq!(super::compute_timers(60, None, None), Some((60, 30, 53)));
+    assert_eq!(LeaseTimers::new(0, None, None), None);
+    assert_eq!(LeaseTimers::new(1, None, None), None);
+    assert_eq!(LeaseTimers::new(59, None, None), None);
     assert_eq!(
-        super::compute_timers(u32::MAX, None, None),
-        Some((MAX_LEASE_SECS, MAX_LEASE_SECS / 2, 529_200))
+        LeaseTimers::new(60, None, None),
+        Some(LeaseTimers {
+            lease: 60,
+            t1: 30,
+            t2: 53
+        })
+    );
+    assert_eq!(
+        LeaseTimers::new(u32::MAX, None, None),
+        Some(LeaseTimers {
+            lease: MAX_LEASE_SECS,
+            t1: MAX_LEASE_SECS / 2,
+            t2: 529_200
+        })
     );
 }
 

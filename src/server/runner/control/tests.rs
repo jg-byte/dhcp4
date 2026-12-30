@@ -627,7 +627,7 @@ fn reload_is_atomic_across_pools_and_reports_only_the_blocking_claim() {
         let result = reload(&mut links, &ctx(true), at(1), &invalid);
         assert_eq!(result["error"], error);
         for link in &links {
-            assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+            assert_eq!(link.pools[0].config().reservations[0].mac.get(), OWNER);
         }
     }
     let refused = reload(
@@ -644,20 +644,23 @@ fn reload_is_atomic_across_pools_and_reports_only_the_blocking_claim() {
         })
     );
     for link in &links {
-        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+        assert_eq!(link.pools[0].config().reservations[0].mac.get(), OWNER);
     }
     links[1].failed_at = Some(at(599));
     let blocked = reload(&mut links, &ctx(true), at(600), &change);
     assert_eq!(blocked["error"], "storageUnavailable");
     assert_eq!(blocked["interface"], "lan1");
     for link in &links {
-        assert_eq!(link.pools[0].config().reservations[0].0, OWNER);
+        assert_eq!(link.pools[0].config().reservations[0].mac.get(), OWNER);
     }
     links[1].failed_at = None;
     let applied = reload(&mut links, &ctx(true), at(600), &change);
     assert_eq!(applied, json!({"version":2,"applied":true,"pools":2}));
     assert_eq!(links[0].pools[0].config().reservations, []);
-    assert_eq!(links[1].pools[0].config().reservations[0].0[5], 0xbb);
+    assert_eq!(
+        links[1].pools[0].config().reservations[0].mac.get()[5],
+        0xbb
+    );
 }
 
 #[test]
@@ -699,7 +702,7 @@ fn reload_requires_owner_explicit_enable_and_an_unambiguous_document() {
     ] {
         assert_eq!(reload(&mut links, &ctx(true), at(1), &bad)["error"], reason);
     }
-    assert_eq!(links[0].pools[0].config().reservations[0].0, OWNER);
+    assert_eq!(links[0].pools[0].config().reservations[0].mac.get(), OWNER);
 }
 
 #[test]
