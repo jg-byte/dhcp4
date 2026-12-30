@@ -10,9 +10,14 @@ const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5;
 /// 32-bit FNV-1a prime.
 const FNV_PRIME: u32 = 0x0100_0193;
 
-/// A fixed number of independent budgets selected by hashing a byte string.
-/// Keys that collide share a budget. Use this when bounded memory matters
-/// more than exact per-key isolation.
+/// A fixed array of rate limits indexed by byte keys.
+///
+/// The low bits of a 32-bit FNV-1a hash select the bucket. Different keys
+/// can spend the same budget, so one busy key can cause another to be
+/// throttled. For strict per-key limits, give each key its own [`Budget`].
+///
+/// Memory use depends on `COUNT` alone. Each call hashes the supplied bytes
+/// and updates at most one bucket. Idle buckets recover on their next use.
 #[derive(Clone, Debug)]
 pub struct Buckets<const COUNT: usize> {
     buckets: [Budget; COUNT],
@@ -34,7 +39,8 @@ impl<const COUNT: usize> Buckets<COUNT> {
         }
     }
 
-    /// Charge the budget shared by all keys in this bucket.
+    /// Spend one event in the bucket selected by `key` and return `true`,
+    /// or return `false` without changing it. Time follows [`Budget::allow`].
     #[must_use]
     pub fn allow(&mut self, key: &[u8], now: Duration) -> bool {
         let mut hash = FNV_OFFSET_BASIS;

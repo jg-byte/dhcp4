@@ -8,22 +8,44 @@ use std::time::Duration;
 use crate::gcra::Budget;
 use crate::server::MonoTime;
 
-/// A packet rate limiter with smooth pacing and a bounded burst.
+/// A packet rate limiter using the Generic Cell Rate Algorithm (GCRA).
+///
+/// A burst of two at ten packets per second lets two packets through
+/// immediately. A third must wait 100 ms.
+///
+/// ```
+/// use std::num::NonZeroU32;
+/// use std::time::Duration;
+///
+/// use dhcp4::server::{Gcra, MonoTime};
+///
+/// let interval = Duration::from_millis(100);
+/// let burst = NonZeroU32::new(2).expect("a burst must allow at least one packet");
+/// let mut limiter = Gcra::new(interval, burst).expect("200 ms fits in a duration");
+/// let start = MonoTime::default();
+/// assert!(limiter.allow(start));
+/// assert!(limiter.allow(start));
+/// assert!(!limiter.allow(MonoTime::new(Duration::from_millis(99))));
+/// assert!(limiter.allow(MonoTime::new(interval)));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gcra(pub(super) Budget);
 
 impl Gcra {
-    /// Admit one packet per `emission` with up to `burst` packets at once.
-    /// Return `None` if the burst duration would overflow.
+    /// Restore capacity for one packet per `interval`, up to `burst` packets.
+    /// A zero interval admits every packet. Returns `None` if the full burst
+    /// duration exceeds [`Duration::MAX`].
     #[must_use]
-    pub const fn new(emission: Duration, burst: NonZeroU32) -> Option<Self> {
-        match Budget::new(emission, burst) {
+    pub const fn new(interval: Duration, burst: NonZeroU32) -> Option<Self> {
+        match Budget::new(interval, burst) {
             Some(budget) => Some(Self(budget)),
             None => None,
         }
     }
 
-    /// Charge one packet if the budget permits it at `now`.
+    /// Return `true` and charge one packet if the budget permits it.
+    /// Rejections leave the budget unchanged. Earlier timestamps cannot
+    /// move the limiter's clock back.
     #[must_use]
     pub fn allow(&mut self, now: MonoTime) -> bool {
         self.0.allow(now.since_origin())

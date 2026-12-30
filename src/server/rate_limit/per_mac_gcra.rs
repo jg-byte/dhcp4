@@ -6,8 +6,10 @@ use crate::server::MonoTime;
 
 const MAC_BUCKETS: usize = 64;
 
-/// A fixed set of budgets indexed by MAC address. Colliding senders
-/// share the same budget. Each bucket regains its full burst once idle.
+/// Maps MAC addresses to 64 budgets without storing the addresses.
+///
+/// Senders that hash to the same bucket share its budget. One busy sender
+/// can throttle another. Idle buckets recover without a cleanup task.
 #[derive(Clone, Debug)]
 pub struct PerMacGcra(Buckets<MAC_BUCKETS>);
 

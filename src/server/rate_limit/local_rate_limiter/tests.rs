@@ -7,6 +7,24 @@ use super::{Gcra, LocalRateLimiter};
 use crate::server::clock;
 
 #[test]
+fn a_pool_rejection_still_charges_the_mac_bucket() {
+    use super::RateLimiter;
+
+    let per_mac = Gcra::new(Duration::from_secs(2), NonZeroU32::MIN).expect("two seconds fit");
+    let mut pool = Gcra::new(Duration::from_secs(1), NonZeroU32::MIN).expect("one second fits");
+    assert!(pool.allow(clock::secs(0)));
+
+    let mut limiter = LocalRateLimiter::new(per_mac, pool);
+    let client = [0x02, 0, 0, 0, 0, 1];
+    assert!(!limiter.admit(client, clock::secs(0)), "the pool is empty");
+    assert!(
+        !limiter.admit(client, clock::secs(1)),
+        "only the pool has recovered"
+    );
+    assert!(limiter.admit(client, clock::secs(2)));
+}
+
+#[test]
 fn a_client_rejection_preserves_the_pool_budget() {
     use super::RateLimiter;
 

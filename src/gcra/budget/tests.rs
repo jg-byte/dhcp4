@@ -26,6 +26,14 @@ fn a_full_burst_requires_one_interval_before_the_next_event() {
 }
 
 #[test]
+fn a_zero_interval_admits_every_event() {
+    let mut budget = Budget::new(Duration::ZERO, BURST).expect("a zero interval always fits");
+    for _ in 0..=BURST.get() {
+        assert!(budget.allow(Duration::ZERO));
+    }
+}
+
+#[test]
 fn burst_duration_must_fit_the_clock() {
     assert!(Budget::new(Duration::MAX, NonZeroU32::MIN).is_some());
     assert!(Budget::new(Duration::MAX, BURST).is_none());

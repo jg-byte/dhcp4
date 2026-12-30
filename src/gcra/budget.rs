@@ -3,35 +3,36 @@
 use core::num::NonZeroU32;
 use core::time::Duration;
 
-/// A single budget with smooth pacing and a bounded burst.
+/// A rate limit for one stream of events.
 ///
-/// The theoretical arrival time of the next event is held as `backlog`
-/// after the latest arrival, so the limiter only ever measures time between
-/// arrivals and its arithmetic stays within the bound checked by [`Budget::new`].
+/// Copying a budget creates an independent snapshot of its current state.
+/// Keep using the same instance for events that share a limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     latest: Option<Duration>,
+    // Time from the last admitted event to the next theoretical arrival.
+    // Keeping a relative duration avoids adding intervals to a timestamp.
     backlog: Duration,
-    emission: Duration,
+    interval: Duration,
     tolerance: Duration,
 }
 
 impl Budget {
-    /// A limiter admitting one event per `emission` with at most `burst`
-    /// back-to-back events, or `None` if `burst` emission intervals do not
-    /// fit in a [`Duration`]. A zero interval admits every event.
+    /// Start with room for `burst` events. Each `interval` restores capacity
+    /// for one event, up to the original burst. A zero interval admits every
+    /// event. Returns `None` if `interval * burst` exceeds [`Duration::MAX`].
     #[must_use]
-    pub const fn new(emission: Duration, burst: NonZeroU32) -> Option<Self> {
-        let Some(tolerance) = emission.checked_mul(burst.get() - 1) else {
+    pub const fn new(interval: Duration, burst: NonZeroU32) -> Option<Self> {
+        let Some(tolerance) = interval.checked_mul(burst.get() - 1) else {
             return None;
         };
-        if tolerance.checked_add(emission).is_none() {
+        if tolerance.checked_add(interval).is_none() {
             return None;
         }
         Some(Self {
             latest: None,
             backlog: Duration::ZERO,
-            emission,
+            interval,
             tolerance,
         })
     }
@@ -46,16 +47,19 @@ impl Budget {
         }
     }
 
-    /// Charge one event if the budget permits it. An earlier timestamp
-    /// cannot move the clock back or restore spent capacity.
+    /// Return `true` and spend capacity for one event if it fits.
+    ///
+    /// Supply `now` as elapsed time since a fixed origin. A timestamp earlier
+    /// than the latest admitted event counts as simultaneous with that event.
+    /// A rejected event leaves the budget unchanged.
     #[must_use]
     pub fn allow(&mut self, now: Duration) -> bool {
         let pending = self.pending(now);
         if pending > self.tolerance {
             return false;
         }
-        // At most `tolerance + emission`, which `new` checked fits.
-        self.backlog = pending + self.emission;
+        // The constructor checked that tolerance plus one interval fits.
+        self.backlog = pending + self.interval;
         self.latest = Some(self.latest.map_or(now, |latest| latest.max(now)));
         true
     }
