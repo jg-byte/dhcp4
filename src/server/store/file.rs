@@ -30,7 +30,7 @@ impl<C: BootClock> FileLeaseStore<C> {
     /// disables aging. A second writer or a boot ID containing whitespace
     /// fails to open. Loading malformed or duplicate rows returns an error.
     pub fn open(path: &Path, boot_id: impl Into<String>, boot_time: C) -> io::Result<Self> {
-        let boot_id = boot_id.into();
+        let boot_id: String = boot_id.into();
         if boot_id.contains(char::is_whitespace) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

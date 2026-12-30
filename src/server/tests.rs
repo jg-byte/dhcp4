@@ -508,8 +508,8 @@ fn reserved_ips_stay_reserved_and_only_the_holder_can_decline() {
         cfg.reservations
             .push(test_support::reservation(reserved_mac, reserved_ip));
         let mut pool = Pool::new(cfg).unwrap();
-        let other = other_mac.into();
-        let attacker = attacker_mac.into();
+        let other: Client = other_mac.into();
+        let attacker: Client = attacker_mac.into();
 
         assert!(!pool.commit(&other, reserved_ip.get(), clock::secs(10)));
         let Some(Allocation::Offer(offered)) = pool.allocate_offer(
