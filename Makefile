@@ -33,16 +33,16 @@ fmt check-fmt:
 	cargo fmt --all -- $(RUSTFMT_FLAGS)
 	cargo fmt --manifest-path fuzz/Cargo.toml -- $(RUSTFMT_FLAGS)
 
-# Advisory only. Several API conventions have context-dependent exceptions.
+# Error-level rules fail the scan. Warnings and hints need human review.
 style: STYLE_FILTER = --min-severity warning
 style style-review:
 	$(AST_GREP) scan --config $(STYLE_CONFIG) $(STYLE_FILTER) \
-		--report-style short src tests fuzz/fuzz_targets
+		--report-style short $(wildcard build.rs src crates tests benches examples fuzz/fuzz_targets)
 
 test-style:
 	$(AST_GREP) test --config $(STYLE_CONFIG) --skip-snapshot-tests
 
-check: lint doc
+check: lint doc test-style style-review
 
 lint:
 	cargo clippy --locked --all-targets --all-features -- -D warnings

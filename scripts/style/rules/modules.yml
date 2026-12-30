@@ -36,7 +36,7 @@ files: ['src/**/*.rs', 'crates/*/src/**/*.rs']
 ignores: ['**/tests.rs', '**/tests/**']
 language: Rust
 severity: info
-message: Consider putting the implementation in a leaf module and re-exporting it here.
+message: Consider moving the implementation to a leaf module. Its parent can re-export public items.
 rule:
   kind: source_file
   all:
