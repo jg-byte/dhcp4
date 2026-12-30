@@ -62,10 +62,7 @@ as they age. A successful retry publishes the changes without extending
 their deadlines. Clients must retransmit to receive a reply. If the server
 restarts first, it loads the last transaction that reached durable storage.
 
-The server removes expired records on configured interfaces even when
-the link is idle. Removing an entire interface from the configuration
-stops cleanup for that interface.
-
+Expired bindings and quarantines are removed even on idle links.
 Both backends age leases using elapsed boot time. After a reboot, the first
 load preserves the saved time remaining because downtime is unknown. When
 a boot ID is available, the store records the new time before serving clients.
