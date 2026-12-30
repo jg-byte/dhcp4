@@ -19,6 +19,7 @@ impl MonoTime {
         Self(since_origin)
     }
 
+    #[must_use]
     pub(super) const fn since_origin(self) -> Duration {
         self.0
     }

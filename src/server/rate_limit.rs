@@ -8,9 +8,8 @@
 
 mod gcra;
 mod local_rate_limiter;
+mod per_mac_gcra;
 
-pub use gcra::{Gcra, PerMacGcra};
+pub use gcra::Gcra;
 pub use local_rate_limiter::{DEFAULT_GCRA, DEFAULT_PER_MAC_GCRA, LocalRateLimiter, RateLimiter};
-
-#[cfg(test)]
-mod tests;
+pub use per_mac_gcra::PerMacGcra;

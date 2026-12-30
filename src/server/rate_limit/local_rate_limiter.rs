@@ -62,3 +62,6 @@ impl RateLimiter for LocalRateLimiter {
         self.per_mac.allow(mac, now) && self.pool.allow(now)
     }
 }
+
+#[cfg(test)]
+mod tests;
