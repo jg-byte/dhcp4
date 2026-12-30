@@ -4,12 +4,11 @@
 //! them: its address and default route, installed beside whatever else is
 //! there and removed only where they carry its marks.
 
-use std::fmt;
-use std::io;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
+use std::{fmt, io};
 
 use rustix::event::{Nsecs, PollFd, PollFlags, Secs, Timespec, poll};
 use rustix::io::Errno;

@@ -7,11 +7,10 @@ mod common;
 
 use std::net::Ipv4Addr;
 
+use common::{at, install, transmit};
 use dhcp4::client::{ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session};
 use dhcp4::lease::Ipv4Cidr;
 use dhcp4::wire::{ClientId, MessageType, OP_BOOTREPLY, Packet};
-
-use common::{at, install, transmit};
 
 fn selecting(cfg: ClientConfig<'_>) -> Session<'_> {
     let mut client = Session::new(cfg, None, InstallPolicy::default());

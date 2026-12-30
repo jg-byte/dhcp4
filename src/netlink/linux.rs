@@ -18,11 +18,10 @@ use rustix::net::{
     getsockname, ipproto, recv, recvfrom, send, socket_with,
 };
 
+use super::{CarrierUpdate, IfIndex, IfaceName, parse_link_carrier_event};
 use crate::lease::{PrefixLen, UnicastIpv4};
 use crate::sys;
 use crate::wire::{Mtu, RX_BUF_LEN, UnicastMac};
-
-use super::{CarrierUpdate, IfIndex, IfaceName, parse_link_carrier_event};
 
 const RTMGRP_LINK: u32 = 1;
 /// Room for a whole `RTM_NEWLINK` event, statistics included.
@@ -415,6 +414,17 @@ impl BoundPacketSocket {
     pub fn recv_nonblocking(&self, buf: &mut [u8]) -> io::Result<usize> {
         let (n, _) = recv(&self.fd, buf, RecvFlags::DONTWAIT).map_err(io::Error::from)?;
         Ok(n)
+    }
+
+    /// Discard stale frames without letting a busy link monopolize the caller.
+    pub(crate) fn drain(&self) {
+        const MAX_FRAMES: usize = 1024;
+        // Packet sockets consume a whole frame even when the buffer is shorter.
+        for _ in 0..MAX_FRAMES {
+            if self.recv_nonblocking(&mut [0]).is_err() {
+                break;
+            }
+        }
     }
 
     /// Wait up to `timeout` for a frame. Returns whether one is ready.

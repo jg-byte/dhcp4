@@ -6,13 +6,12 @@ use std::collections::btree_map::Entry;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use crate::lease::MAX_LEASE_SECS;
-
 use super::transaction::Staged;
 use super::{
     Client, DECLINE_QUARANTINE, Lease, LeaseChange, LeaseEvent, LeaseRecord, LeaseState, Lifetime,
     MonoTime, Pool,
 };
+use crate::lease::MAX_LEASE_SECS;
 
 /// A saved binding or decline.
 #[derive(Clone, Debug)]

@@ -20,8 +20,6 @@
 
 mod common;
 
-use common::output::show;
-
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -30,6 +28,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use common::output::show;
 use rustix::mount::{MountFlags, MountPropagationFlags, mount, mount_change};
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -131,10 +130,11 @@ fn enter_netns_or_reexec(test_name: &str) -> bool {
 /// reports their PID as zero but still authenticates the Unix credentials.
 #[test]
 fn peer_and_message_uids_survive_pid_namespaces() {
+    use std::os::fd::AsFd;
+
     use dhcp4::seqpacket::{Received, adopt_listener, connect_path};
     use rustix::net::sockopt::set_socket_passcred;
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
-    use std::os::fd::AsFd;
 
     const CHILD: &str = "DHCP4_PID_NAMESPACE_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -329,11 +329,12 @@ fn wait_for_frame(socket: &dhcp4::netlink::linux::BoundPacketSocket, expected: &
 
 #[test]
 fn delayed_offer_and_delayed_arp_claim_during_selection() {
+    use std::net::Ipv4Addr;
+
     use dhcp4::arp::{build_arp_announce_frame, build_arp_probe_frame};
     use dhcp4::netlink::linux::bind_ifindex_udp;
     use dhcp4::server::Pool;
     use dhcp4::wire::{MessageType, decode};
-    use std::net::Ipv4Addr;
 
     if !enter_netns_or_reexec("delayed_offer_and_delayed_arp_claim_during_selection") {
         return;
@@ -1039,12 +1040,13 @@ fn socket_activated_dhcp4d_serves_without_privileges() {
 /// that receive more than ARP, on another lane, or on a non-Ethernet link.
 #[test]
 fn arp_sockets_are_adopted_only_for_their_lane() {
+    use std::os::fd::OwnedFd;
+
     use dhcp4::netlink::linux::{
         UnboundPacketSocket, adopt_iface_arp, adopt_iface_udp, bind_iface_udp, bound_ifindex,
     };
     use dhcp4::netlink::{IfIndex, IfaceName};
     use rustix::net::{SocketType, eth};
-    use std::os::fd::OwnedFd;
 
     if !enter_netns_or_reexec("arp_sockets_are_adopted_only_for_their_lane") {
         return;
@@ -1217,14 +1219,15 @@ fn setup_probe_bridge() {
 #[test]
 #[ignore = "launcher exec'd by arp_probing_offers_around_an_address_in_use_and_outlives_its_helper"]
 fn arp_probe_launcher() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::fs::PermissionsExt;
+
     use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
     use dhcp4::netlink::{IfIndex, IfaceName};
     use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
     use rustix::net::{
         AddressFamily, SocketAddrUnix, SocketFlags, SocketType, eth, socket, socketpair,
     };
-    use std::os::fd::{AsRawFd, OwnedFd};
-    use std::os::unix::fs::PermissionsExt;
 
     let Ok(args) = std::env::var(ACTIVATION_ARGS_ENV) else {
         return;
@@ -1539,11 +1542,12 @@ fn arp_probing_offers_around_an_address_in_use_and_outlives_its_helper() {
 #[test]
 #[ignore = "launcher exec'd by supervised_arp_helper_can_restart_without_the_server"]
 fn supervised_arp_launcher() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::fs::PermissionsExt;
+
     use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
     use dhcp4::netlink::{IfIndex, IfaceName};
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, eth, socket};
-    use std::os::fd::OwnedFd;
-    use std::os::unix::fs::PermissionsExt;
 
     let Some(dir) = std::env::var_os("DHCP4_ARP_PROFILE").map(PathBuf::from) else {
         return;
@@ -1591,8 +1595,9 @@ fn supervised_arp_launcher() {
 }
 
 fn check_arp_helper_guards(path: &Path, start: &impl Fn(&'static str) -> DaemonGuard) {
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
     use std::os::unix::fs::PermissionsExt;
+
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
 
     let mut unfiltered = start("unfiltered");
     assert!(!unfiltered.wait_exit().success());
@@ -1698,8 +1703,9 @@ fn check_inventory(control: &Path) {
 
 #[test]
 fn supervised_arp_helper_can_restart_without_the_server() {
-    use dhcp4::seqpacket::{Received, connect_path};
     use std::os::unix::fs::PermissionsExt;
+
+    use dhcp4::seqpacket::{Received, connect_path};
 
     if !enter_netns_or_reexec("supervised_arp_helper_can_restart_without_the_server") {
         return;
@@ -1810,8 +1816,9 @@ fn supervised_arp_helper_can_restart_without_the_server() {
 #[test]
 #[ignore = "launcher exec'd by net_helper_makes_the_changes_for_a_client_without_cap_net_admin"]
 fn net_helper_launcher() {
-    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, socket};
     use std::os::unix::fs::PermissionsExt;
+
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, socket};
 
     let Ok(path) = std::env::var(NET_SOCKET_ENV) else {
         return;
@@ -1972,8 +1979,9 @@ fn start_net_helper(socket: &Path, settings: &[&str], log: PathBuf) -> DaemonGua
 /// greeting, and refuses `dhcp4c`'s user what its settings forbid; and that
 /// `dhcp4c` with `settings` refuses a helper of another user than it names.
 fn check_net_helper_refusals(socket: &Path, settings: &[&str]) {
-    use dhcp4::seqpacket::{Received, connect_path};
     use std::os::unix::process::CommandExt;
+
+    use dhcp4::seqpacket::{Received, connect_path};
 
     let stranger = connect_path(socket, POLL_TIMEOUT).unwrap();
     let mut buf = [0; 64];
@@ -2219,11 +2227,12 @@ fn check_net_helper_fails_closed(socket: &Path, settings: &[&str], dir: &Path) {
 #[test]
 #[ignore = "launcher exec'd by dhcp4c_needs_no_capability_with_provided_sockets"]
 fn client_socket_launcher() {
+    use std::os::fd::OwnedFd;
+
     use dhcp4::netlink::linux::{UnboundPacketSocket, bind_iface_udp};
     use dhcp4::netlink::{IfIndex, IfaceName};
     use dhcp4::raw::{ARP_FILTER, DHCP_CLIENT_FILTER};
     use rustix::net::{SocketType, eth};
-    use std::os::fd::OwnedFd;
 
     let Ok(args) = std::env::var(ACTIVATION_ARGS_ENV) else {
         return;

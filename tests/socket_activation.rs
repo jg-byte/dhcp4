@@ -9,14 +9,13 @@
 
 mod common;
 
-use common::output::show;
-
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use common::output::show;
 use dhcp4::netlink::linux::{adopt_iface_arp, adopt_iface_udp, bind_iface_udp, bound_ifindex};
 use dhcp4::netlink::{IfIndex, IfaceName};
 

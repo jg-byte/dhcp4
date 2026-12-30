@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{DnrOption, MAX_OPTION_LEN, encode_dnr_option};
 
 #[test]
 fn encodes_valid_rfc9463_dnr_and_rejects_bad_adn() {
@@ -32,8 +34,8 @@ fn labels_and_the_whole_option_stop_at_their_length_limits() {
     assert!(encode(&"a".repeat(MAX_LABEL_LEN), &[]).is_some());
     assert!(encode(&"a".repeat(MAX_LABEL_LEN + 1), &[]).is_none());
 
-    let room = MAX_TLV_LEN - encode("a", &[]).unwrap().len();
-    let params = [0; MAX_TLV_LEN];
-    assert_eq!(encode("a", &params[..room]).unwrap().len(), MAX_TLV_LEN);
+    let room = MAX_OPTION_LEN - encode("a", &[]).unwrap().len();
+    let params = [0; MAX_OPTION_LEN];
+    assert_eq!(encode("a", &params[..room]).unwrap().len(), MAX_OPTION_LEN);
     assert!(encode("a", &params[..=room]).is_none());
 }

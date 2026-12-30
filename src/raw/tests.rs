@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    ARP_FILTER, DHCP_CLIENT_FILTER, FilterInsn, IP_PROTO_UDP, IPV4_HEADER_LEN, IPV4_IHL_WORD_BYTES,
+    IPV4_VERSION, UDP_HEADER_LEN, internet_checksum, unwrap_ipv4_udp, unwrap_received,
+    wrap_ipv4_udp, wrap_ipv4_udp_into,
+};
 
 #[test]
 fn socket_activation_filters_match_the_native_programs() {

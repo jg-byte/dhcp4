@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use super::{
+    InvalidLeaseDuration, Ipv4Cidr, LeaseDeadline, MAX_LEASE_SECS, PrefixLen, compute_timers,
+    is_usable_unicast_ipv4, mask_to_prefix, parse_lease_duration, renew_backoff_secs,
+    retry_backoff_secs, validate_lease,
+};
+use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 #[test]
 fn kernel_lifetime_spends_probe_and_queue_time_and_rejects_unusable_deadlines() {

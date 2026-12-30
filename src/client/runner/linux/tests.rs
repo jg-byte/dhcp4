@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::time::{Duration, Instant};
+
+use super::{ConflictBackoff, DECLINE_HOLD_OFF};
 
 #[test]
 fn brief_bindings_and_link_changes_do_not_bypass_conflict_backoff() {

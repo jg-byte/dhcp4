@@ -3,12 +3,13 @@
 //! Timer transitions have access to a phase, never to a mutable lease.
 //! The caller supplies randomness only when a new transaction starts.
 
+use std::time::Duration;
+
 use super::{
     AcquireState, ClientRequest, LeasePhase, MAX_REBOOT_RETRIES, MAX_REQUEST_RETRIES, RenewTarget,
     State, TransactionId,
 };
 use crate::lease::Lease;
-use std::time::Duration;
 
 /// External signals for [`Session::on_timer`](super::Session::on_timer).
 /// Both can occur on one wakeup. The default checks only the session's own

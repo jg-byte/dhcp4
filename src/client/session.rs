@@ -554,5 +554,7 @@ impl Pending<'_> {
     }
 }
 
+#[cfg(all(test, not(any(kani, miri))))]
+mod properties;
 #[cfg(test)]
 mod tests;

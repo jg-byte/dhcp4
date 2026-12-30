@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    CLIENT_MAX_MSG_SIZE, CLIENT_PRL_WITH_MTU, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL,
+    DecodeError, DnrOption, DomainName, FLAG_BROADCAST, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET,
+    Hostname, InvalidUnicastMac, MAGIC_COOKIE, MAX_CLIENT_OPT_LEN, MAX_DOMAIN_NAME_LEN,
+    MAX_HOSTNAME_LEN, MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu, OP_BOOTREPLY,
+    OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_END, OPT_HOSTNAME,
+    OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_OVERLOAD,
+    OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
+    OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS,
+    ParamReqList, ReplyOptions, UnicastMac, VendorClass, client_prl, decode, decode_client,
+    encode_decline, encode_discover, encode_release, encode_reply, encode_request, has_option,
+    parse_mac, parse_mac_bytes, wan_prl,
+};
 
 #[test]
 fn rejects_truncated_overlong_duplicate_and_overload() {
@@ -498,6 +512,35 @@ fn string_and_hex_parsers_match_their_grammars_exhaustively() {
                 && s.bytes().all(|c| c.is_ascii_hexdigit());
             assert_eq!(ClientId::from_hex(&s).is_some(), hex, "{s:?}");
         }
+    }
+}
+
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn owned_and_borrowed_text_follow_the_same_grammar(
+        text in proptest::prop_oneof!["[A-Za-z0-9_. -]{0,255}", ".{0,70}"],
+    ) {
+        let domain = domain_grammar(&text, 253, true);
+        let host = domain_grammar(&text, 63, false);
+        let vendor = (1..=64).contains(&text.len()) && text.bytes().all(|b| (32..=126).contains(&b));
+        assert_eq!(DomainName::try_from(text.clone()).is_ok(), domain);
+        assert_eq!(Hostname::try_from(text.clone()).is_ok(), host);
+        assert_eq!(VendorClass::try_from(text.clone()).is_ok(), vendor);
+        assert_eq!(text.parse::<DomainName>().is_ok(), domain);
+        assert_eq!(text.parse::<Hostname>().is_ok(), host);
+        assert_eq!(text.parse::<VendorClass>().is_ok(), vendor);
+    }
+
+    #[test]
+    fn mac_text_and_bytes_distinguish_syntax_from_unicast_policy(
+        mac in proptest::array::uniform6(proptest::num::u8::ANY),
+    ) {
+        let text = mac.map(|b| format!("{b:02X}")).join(":");
+        assert_eq!(parse_mac(&text), Ok(mac));
+        let expected = (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac);
+        assert_eq!(UnicastMac::new(mac).map(UnicastMac::get), expected);
+        assert_eq!(text.parse::<UnicastMac>().ok().map(UnicastMac::get), expected);
     }
 }
 

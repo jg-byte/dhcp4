@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
-
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use super::{MAX_ATTEMPTS, MAX_PENDING, PROBE_TIMEOUT, Probe, Probes};
 use crate::arp::ipc::{Outcome, Token};
 use crate::server::{MonoTime, PendingOffer, PoolId, ProbeId, ProbeOutcome};
+use crate::test_support::client_packet;
 use crate::wire::{MessageType, Packet};
 
 fn at(millis: u64) -> MonoTime {
@@ -24,27 +24,8 @@ fn probe(last: u8, attempt: u8) -> Probe {
             id: ProbeId(NonZeroU64::new(u64::from(last) + 1).unwrap()),
             addr: Ipv4Addr::new(192, 0, 2, last),
             packet: Packet {
-                op: 1,
                 xid: 7,
-                secs: 0,
-                flags: 0,
-                ciaddr: Ipv4Addr::UNSPECIFIED,
-                yiaddr: Ipv4Addr::UNSPECIFIED,
-                siaddr: Ipv4Addr::UNSPECIFIED,
-                giaddr: Ipv4Addr::UNSPECIFIED,
-                mac: [2, 0, 0, 0, 0, last],
-                msg_type: MessageType::Discover,
-                subnet_mask: None,
-                router: None,
-                mtu: None,
-                requested_ip: None,
-                lease_time: None,
-                server_id: None,
-                renewal_time: None,
-                rebinding_time: None,
-                client_id: None,
-                param_req_list: None,
-                relay_agent_info: None,
+                ..client_packet([2, 0, 0, 0, 0, last], MessageType::Discover)
             },
         },
         attempt,

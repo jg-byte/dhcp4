@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{DecodeError, Outcome, Probe, REQUEST_LEN, RESPONSE_LEN, Request, Response, Token};
+use crate::netlink::IfaceName;
 
 fn token(value: u64) -> Token {
     Token::new(value).unwrap()

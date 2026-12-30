@@ -7,6 +7,7 @@ mod common;
 
 use std::net::Ipv4Addr;
 
+use common::{LOOPBACKS, base_pool_cfg, millis, secs, uip};
 use dhcp4::lease::UnicastIpv4;
 use dhcp4::raw::{unwrap_ipv4_udp, wrap_ipv4_udp};
 use dhcp4::server::{Action, Assign, Origin, Pool, ReplyTarget};
@@ -14,8 +15,6 @@ use dhcp4::wire::{
     DHCP_CLIENT_PORT, DHCP_SERVER_PORT, FLAG_BROADCAST, MessageType, OP_BOOTREQUEST, Option82,
     Packet, decode,
 };
-
-use common::{LOOPBACKS, base_pool_cfg, millis, secs, uip};
 
 /// Loopback, multicast, and off-subnet addresses must be rejected across
 /// `giaddr` relay reflection and `DHCPINFORM` `ciaddr` validation.

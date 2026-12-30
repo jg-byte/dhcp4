@@ -20,9 +20,6 @@ mod types;
 
 use std::net::Ipv4Addr;
 
-use zerocopy::byteorder::big_endian::{U16, U32};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 pub use decoder::{ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
 pub use encoder::{
@@ -39,12 +36,13 @@ pub use options::{
     OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID,
     OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS, ParamReqList, client_prl, has_option,
 };
-pub(crate) use types::is_valid_ascii_domain_bytes;
 pub use types::{
     ClientId, DomainName, Hostname, InvalidClientId, InvalidDomainName, InvalidHostname,
     InvalidMac, InvalidMtu, InvalidUnicastMac, InvalidVendorClass, Mtu, Option82, UnicastMac,
     VendorClass, parse_mac, parse_mac_bytes,
 };
+use zerocopy::byteorder::big_endian::{U16, U32};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Minimum BOOTP header + 4-byte DHCP magic cookie size (RFC 2131 Section 2).
 pub const HEADER_LEN: usize = 240;
@@ -79,7 +77,7 @@ pub const WAN_MAX_MTU: u16 = 1500;
 
 const MAX_HOSTNAME_LEN: usize = 63;
 const MAX_CLIENT_OPT_LEN: usize = 64;
-pub(crate) const MAX_DOMAIN_NAME_LEN: usize = 253;
+const MAX_DOMAIN_NAME_LEN: usize = 253;
 const MAX_IP_LIST_ENTRIES: usize = 4;
 
 /// `op` of a message from a client.
@@ -93,8 +91,11 @@ pub const HLEN_ETHERNET: u8 = 6;
 /// Flag that asks the server to broadcast its reply.
 pub const FLAG_BROADCAST: u16 = 0x8000;
 
-/// Maximum single DHCPv4 TLV option payload length (RFC 2132).
-pub const MAX_OPT82_LEN: usize = 255;
+// A single DHCP option carries its payload length in one octet.
+const MAX_OPTION_LEN: usize = u8::MAX as usize;
+
+/// Maximum payload length of one relay agent information option.
+pub const MAX_OPT82_LEN: usize = MAX_OPTION_LEN;
 
 /// RFC 2132 Option 53 DHCP message type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

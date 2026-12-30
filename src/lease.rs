@@ -15,6 +15,11 @@ pub const MIN_LEASE_SECS: u32 = 60;
 /// Maximum accepted lease duration (7 days).
 pub const MAX_LEASE_SECS: u32 = 7 * 86_400;
 
+/// Both textual and programmatic pool settings must be in range.
+/// An incoming DHCP lease can instead be capped at the maximum.
+pub(crate) const CONFIGURED_LEASE_SECS: std::ops::RangeInclusive<u32> =
+    MIN_LEASE_SECS..=MAX_LEASE_SECS;
+
 /// Absolute expiry in the local `CLOCK_BOOTTIME` domain. Waiting for an ACK,
 /// probing for conflicts, and crossing the helper socket all cost lease time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +161,9 @@ impl PrefixLen {
     /// The prefix length of a contiguous subnet mask, if it is from 8 to 32.
     #[must_use]
     pub fn from_mask(mask: Ipv4Addr) -> Option<Self> {
-        mask_to_prefix(mask).and_then(Self::new)
+        let bits = u32::from(mask);
+        let prefix = Self::new(u8::try_from(bits.leading_ones()).ok()?)?;
+        (prefix.to_mask() == mask).then_some(prefix)
     }
 
     /// The subnet mask for this prefix length.
@@ -375,7 +382,7 @@ pub fn parse_lease_duration(s: &str) -> Result<NonZeroU32, InvalidLeaseDuration>
     }
     let val: u32 = digits.parse().map_err(|_| InvalidLeaseDuration)?;
     let secs = val.checked_mul(mult).ok_or(InvalidLeaseDuration)?;
-    if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&secs) {
+    if !CONFIGURED_LEASE_SECS.contains(&secs) {
         return Err(InvalidLeaseDuration);
     }
     NonZeroU32::new(secs).ok_or(InvalidLeaseDuration)
@@ -518,15 +525,7 @@ pub fn is_usable_unicast_ipv4(ip: Ipv4Addr) -> bool {
 /// Convert a contiguous IPv4 subnet mask into a prefix length in `8..=32`.
 #[must_use]
 pub fn mask_to_prefix(mask: Ipv4Addr) -> Option<u8> {
-    if mask.is_unspecified() {
-        return None;
-    }
-    let bits = u32::from(mask);
-    if (!bits).wrapping_add(1).count_ones() != 1 {
-        return None;
-    }
-    let prefix = u8::try_from(bits.leading_ones()).ok()?;
-    (8..=32).contains(&prefix).then_some(prefix)
+    PrefixLen::from_mask(mask).map(PrefixLen::get)
 }
 
 /// Compute strictly ordered `(lease_secs, t1_secs, t2_secs)` with

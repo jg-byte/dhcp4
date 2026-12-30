@@ -54,3 +54,6 @@ pub mod server;
 #[cfg(target_os = "linux")]
 mod sys;
 pub mod wire;
+
+#[cfg(test)]
+mod test_support;

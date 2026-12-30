@@ -2,32 +2,44 @@
 
 //! Standalone DHCPv4 service settings. Parsing and validation require no network access.
 
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer};
+
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
 use crate::netlink::{DEFAULT_ROUTE_METRIC, IfaceName};
 use crate::server::{LocalRateLimiter, Pool, PoolConfig, PoolError, PoolSpec, RateLimiter};
-use crate::wire::{ClientId, DomainName, Hostname, UnicastMac, VendorClass};
-use serde::Deserialize;
-use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use crate::wire::{ClientId, DomainName, Hostname, Mtu, UnicastMac, VendorClass};
 
-// Keep the wire types' FromStr implementations as the single source of validation.
-macro_rules! deserialize_text {
+fn deserialize_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+// Generate only the trait implementations. Each type owns its FromStr rules.
+macro_rules! impl_deserialize_from_str {
     ($($ty:ty),+ $(,)?) => {
         $(
             impl<'de> Deserialize<'de> for $ty {
-                fn deserialize<D: serde::Deserializer<'de>>(
+                fn deserialize<D: Deserializer<'de>>(
                     deserializer: D,
                 ) -> Result<Self, D::Error> {
-                    String::deserialize(deserializer)?
-                        .parse()
-                        .map_err(serde::de::Error::custom)
+                    deserialize_text(deserializer)
                 }
             }
         )+
     };
 }
 
-deserialize_text!(
+impl_deserialize_from_str!(
     IfaceName,
     Ipv4Cidr,
     UnicastIpv4,
@@ -38,12 +50,21 @@ deserialize_text!(
     VendorClass,
 );
 
+// The JSON representation is a number, while the CLI takes text.
+impl<'de> Deserialize<'de> for Mtu {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        u16::deserialize(de)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Serde also accepts positional arrays for structs. Require named fields
 /// for policy documents, including an explicit reservations field to clear.
 pub(crate) struct Object<T>(pub T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         struct Named<T>(std::marker::PhantomData<T>);
         impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
             type Value = T;
@@ -59,6 +80,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
         de.deserialize_map(Named(std::marker::PhantomData))
             .map(Self)
     }
+}
+
+fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Object<T>>::deserialize(de)?.map(|Object(value)| value))
 }
 
 /// Configuration errors occur before the service accesses any network interfaces.
@@ -137,9 +166,13 @@ fn check_helper(
     helper: u32,
     name: &'static str,
 ) -> Result<(), ConfigError> {
+    // Check configs against Linux sockaddr_un.sun_path even on other hosts.
+    const SUN_PATH_LEN: usize = 108;
     check_path(Some(socket), path_field)?;
-    // Linux sockaddr_un.sun_path includes room for the terminating NUL.
-    if !socket.is_absolute() || socket.as_os_str().len() >= 108 || socket.file_name().is_none() {
+    if !socket.is_absolute()
+        || socket.as_os_str().len() >= SUN_PATH_LEN
+        || socket.file_name().is_none()
+    {
         return Err(ConfigError::Path(path_field));
     }
     if service == helper
@@ -171,6 +204,9 @@ const fn default_route_metric() -> NonZeroU32 {
 }
 
 /// Settings for one DHCPv4 client. Identity options are omitted by default.
+///
+/// Use [`ClientOptions::from_json`] for a configuration document. It requires
+/// named fields and validates the combination of settings after deserialization.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
@@ -217,6 +253,7 @@ pub struct ClientOptions {
     pub accept_overload: bool,
     /// Make every netlink change through `dhcp4net`, so `dhcp4c` needs no
     /// `CAP_NET_ADMIN`.
+    #[serde(default, deserialize_with = "optional_object")]
     pub net_helper: Option<NetHelper>,
 }
 
@@ -261,7 +298,7 @@ impl ClientOptions {
 
     /// Parse a JSON document and check all options offline.
     pub fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let options: Self = serde_json::from_slice(bytes)?;
+        let Object(options): Object<Self> = serde_json::from_slice(bytes)?;
         options.validate()?;
         Ok(options)
     }
@@ -320,6 +357,7 @@ struct ServerFile {
     lease_backend: Option<LeaseBackend>,
     #[serde(default)]
     arp_probe: bool,
+    #[serde(default, deserialize_with = "optional_object")]
     arp_helper: Option<ArpHelper>,
     #[serde(default)]
     control: bool,
@@ -564,3 +602,6 @@ impl<L> ServerOptions<L> {
         self.storage.as_ref().map(|(_, choice)| *choice)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,18 +2,21 @@
 
 //! Exercise real on-disk transactions and process restarts with a logical clock.
 
-use super::{CommitMode, TempDirGuard, secs};
+use std::cell::Cell;
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+
+use rusqlite::Connection;
+
+use super::{CommitMode, secs};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::server::{
     AddressState, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
     LeaseStore, Server, ServerAction, SqliteLeaseStore, parse_pool_spec,
 };
+use crate::test_support::TempDirGuard;
 use crate::wire::{ClientId, ClientIdentity, MessageType, decode, encode_discover, encode_request};
-use rusqlite::Connection;
-use std::cell::Cell;
-use std::fs;
-use std::net::{Ipv4Addr, SocketAddrV4};
-use std::time::Duration;
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 7];
 const SPEC: &str =
@@ -233,8 +236,9 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
 #[cfg(target_os = "linux")]
 #[test]
 fn lease_directory_has_one_writer_even_before_the_first_grant() {
-    use crate::server::FileLeaseStore;
     use std::io::ErrorKind;
+
+    use crate::server::FileLeaseStore;
     let dir = TempDirGuard::new("single-writer");
     let files = || FileLeaseStore::open(&dir.0, "boot", || Duration::ZERO);
     let database = || SqliteLeaseStore::open(&dir.0, "boot", || Duration::ZERO);
@@ -278,7 +282,8 @@ fn existing_files_unknown_schemas_and_corrupt_databases_never_start_empty() {
 
 #[test]
 fn moving_a_binding_publishes_both_addresses_together() {
-    use crate::server::{Pool, transaction::Target};
+    use crate::server::Pool;
+    use crate::server::transaction::Target;
     let dir = TempDirGuard::new("sqlite-move");
     let (iface, cfg) = parse_pool_spec(SPEC).unwrap();
     let clock = Cell::new(0);

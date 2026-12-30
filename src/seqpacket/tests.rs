@@ -7,6 +7,12 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, socket, socketpair};
 
 use super::{Channel, Received, adopt_channel};
 
+#[test]
+fn channels_can_move_between_threads() {
+    fn is_send<T: Send>() {}
+    is_send::<Channel>();
+}
+
 fn pair(kind: SocketType) -> (OwnedFd, OwnedFd) {
     socketpair(AddressFamily::UNIX, kind, SocketFlags::CLOEXEC, None).unwrap()
 }
@@ -23,6 +29,7 @@ fn refusal(fd: OwnedFd) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn messages_cross_whole_and_nothing_blocks() {
     let (a, b) = channels();
     let mut buf = [0; 8];
@@ -41,6 +48,7 @@ fn messages_cross_whole_and_nothing_blocks() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn oversized_messages_are_discarded_whole() {
     let (a, b) = channels();
     let mut buf = [0; 4];
@@ -52,6 +60,7 @@ fn oversized_messages_are_discarded_whole() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn a_full_channel_refuses_instead_of_blocking() {
     let (a, _b) = channels();
     let message = [0; 40];
@@ -64,6 +73,7 @@ fn a_full_channel_refuses_instead_of_blocking() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn a_closed_peer_is_reported() {
     let (a, b) = channels();
     assert!(a.send(b"last").unwrap());
@@ -75,6 +85,7 @@ fn a_closed_peer_is_reported() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn only_connected_unix_message_sockets_are_adopted() {
     let udp = socket(AddressFamily::INET, SocketType::DGRAM, None).unwrap();
     assert_eq!(refusal(udp), "not a Unix (AF_UNIX) socket");
@@ -104,6 +115,7 @@ fn listening() -> (OwnedFd, std::path::PathBuf) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn named_helper_channel_requires_the_configured_listener_and_attaches_credentials() {
     let (fd, path) = listening();
     assert!(super::adopt_listener_at(fd, &path.with_extension("wrong")).is_err());
@@ -126,6 +138,7 @@ fn named_helper_channel_requires_the_configured_listener_and_attaches_credential
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn listeners_accept_connections_with_their_peers_user() {
     let (fd, path) = listening();
     let listener = super::adopt_listener(fd).unwrap();
@@ -148,6 +161,7 @@ fn listeners_accept_connections_with_their_peers_user() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn only_listening_unix_message_sockets_are_adopted_as_listeners() {
     let refused = |fd| super::adopt_listener(fd).unwrap_err().to_string();
     let (stream, _) = pair(SocketType::STREAM);
@@ -159,6 +173,7 @@ fn only_listening_unix_message_sockets_are_adopted_as_listeners() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn credentials_are_kernel_supplied_and_preserve_message_boundaries() {
     use std::os::fd::AsFd;
     let (a, b) = channels();
@@ -186,10 +201,12 @@ fn credentials_are_kernel_supplied_and_preserve_message_boundaries() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use std::mem::MaybeUninit;
     use std::os::fd::AsFd;
+
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
     for count in [1, 16] {
         let (tx, rx) = channels();

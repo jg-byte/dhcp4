@@ -2,7 +2,9 @@
 
 //! Kani proof harnesses for the `dnr` module.
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{MAX_OPTION_LEN, write_dnr_option};
 
 /// For names of up to five bytes, one address and no service parameters, the
 /// encoder never panics, and accepted names give exact length fields, the
@@ -25,7 +27,7 @@ fn dnr_encode_respects_rfc9463_lengths_and_never_panics() {
     );
     kani::cover!(res.is_none(), "invalid ADN is rejected");
     if let Some(out_len) = res {
-        assert!(out_len <= MAX_TLV_LEN);
+        assert!(out_len <= MAX_OPTION_LEN);
         assert!(out_len >= 10);
         let data_len = usize::from(u16::from_be_bytes([buf[0], buf[1]]));
         assert_eq!(data_len + 2, out_len);

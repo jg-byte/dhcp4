@@ -27,7 +27,6 @@ pub use session::{
     AppliedLease, BootTime, InstallPolicy, Pending, Phase, Received, Session, Start, Timer,
     Transmission,
 };
-
 pub use timer::TimerInput;
 use timer::{LeaseAge, Tick};
 
@@ -337,8 +336,9 @@ impl ClientRequest {
         identity: &crate::wire::ClientIdentity<'_>,
         prl: &[u8],
     ) -> ([u8; crate::wire::MAX_PACKET_LEN], usize) {
-        use crate::wire::{encode_discover, encode_request};
         use std::net::Ipv4Addr;
+
+        use crate::wire::{encode_discover, encode_request};
 
         let (xid, ciaddr, requested, server) = match self {
             Self::Discover { xid, .. } => {

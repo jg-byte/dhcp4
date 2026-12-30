@@ -112,11 +112,7 @@ fn decode_options<'a>(
                 }
                 let slot = match code {
                     super::OPT_DOMAIN_NAME => {
-                        if !super::is_valid_ascii_domain_bytes(
-                            value,
-                            super::MAX_DOMAIN_NAME_LEN,
-                            true,
-                        ) {
+                        if !super::DomainName::is_valid(value) {
                             return Err(DecodeError::InvalidText(code));
                         }
                         &mut opts.domain

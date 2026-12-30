@@ -2,7 +2,9 @@
 
 Both daemons read one JSON file passed with `--config`. Check it first with
 `--check-config`, which needs no root access and changes nothing. Unknown
-settings are errors. The [examples](../examples/README.md) show complete files.
+settings are errors. Use JSON objects with named fields for settings, helpers,
+pools, relays and reservations. The [examples](../examples/README.md) show
+complete files.
 
 ## Client (`dhcp4c`)
 
@@ -71,6 +73,11 @@ yourself, keep the server reachable for unicast renewal and release.
 | `reservationsOnly` | `false` | Offers and renews leases only for MACs listed in this pool's `reservations`. An empty list disables allocation. MAC addresses can be spoofed. |
 | `relays` | `[]` | DHCP relays allowed to forward requests, each with a `source` and a `gateway`. See [Relays](#relays). |
 | `hops` | `4` | The most relays a request may pass through, up to 16. |
+
+Use JSON arrays for `dns` and `ntp`. In a `--pool` argument, separate
+addresses with semicolons, for example `dns=192.0.2.2;192.0.2.3`. The
+address list in `dnr` uses semicolons in both formats. Each entry must
+contain an address. Omit an unused option.
 
 On each interface, put the directly attached pool first if there is one.
 Every subsequent pool must list relays. Client networks on the same

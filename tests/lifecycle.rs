@@ -9,6 +9,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use common::{at, base_pool_cfg, install, millis, transmit, uip};
 use dhcp4::arp::{build_arp_probe, is_arp_conflict};
 use dhcp4::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
@@ -21,8 +22,6 @@ use dhcp4::wire::{
     CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions, decode,
     encode_decline, encode_discover, encode_release, encode_reply,
 };
-
-use common::{at, base_pool_cfg, install, millis, transmit, uip};
 
 fn drive_dora_with_prl<'cfg>(
     pool: &mut Pool,

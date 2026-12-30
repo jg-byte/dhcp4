@@ -4,17 +4,16 @@
 
 use std::time::Duration;
 
-use super::{Lane, reservations::Reload};
+use super::Lane;
+use super::reservations::Reload;
 use crate::control::reload::{self, ReloadError};
 use crate::control::{
     self, Counts, DecodeError, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response,
     Saving, Statistics, Status,
 };
 use crate::netlink::IfaceName;
-use crate::server::{
-    AddressState::{Bound, Quarantined},
-    AddressView, MonoTime,
-};
+use crate::server::AddressState::{Bound, Quarantined};
+use crate::server::{AddressView, MonoTime};
 
 /// Only the kernel-authenticated peer can select a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,13 +104,21 @@ fn page<T>(items: impl Iterator<Item = (u32, T)>, cursor: u32) -> (Vec<T>, Optio
     (taken, items.next().map(|(n, _)| n))
 }
 
+// Each part must fit the status protocol at build time.
+const PACKAGE_VERSION: [u16; 3] = {
+    let (Ok(major), Ok(minor), Ok(patch)) = (
+        u16::from_str_radix(env!("CARGO_PKG_VERSION_MAJOR"), 10),
+        u16::from_str_radix(env!("CARGO_PKG_VERSION_MINOR"), 10),
+        u16::from_str_radix(env!("CARGO_PKG_VERSION_PATCH"), 10),
+    ) else {
+        panic!("package version does not fit the status protocol")
+    };
+    [major, minor, patch]
+};
+
 fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
-    let mut version = [0; 3];
-    for (part, text) in version.iter_mut().zip(env!("CARGO_PKG_VERSION").split('.')) {
-        *part = text.parse().unwrap_or(0);
-    }
     Status {
-        version,
+        version: PACKAGE_VERSION,
         uptime: ctx.uptime,
         interfaces: u16::try_from(lanes.len()).unwrap_or(u16::MAX),
         pools: u16::try_from(lanes.iter().map(|l| l.pools.len()).sum::<usize>())

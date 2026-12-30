@@ -2,12 +2,13 @@
 
 //! Per-interface text snapshots, atomically replaced after each change.
 
-use super::{BootClock, IfaceName, LeaseBatch, LeaseRecord, LeaseStore, sqlite};
-use crate::dir::Dir;
-use crate::server::clock::whole_secs_rounded_up;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use super::{BootClock, IfaceName, LeaseBatch, LeaseRecord, LeaseStore, sqlite};
+use crate::dir::Dir;
+use crate::server::clock::whole_secs_rounded_up;
 
 /// One `<iface>.leases` file per interface in an exclusively locked directory.
 ///

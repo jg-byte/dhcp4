@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::time::Duration;
+
+use super::{
+    AppliedLease, BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session,
+    Start, State, Timer, TimerInput, Transmission,
+};
 use crate::client::tests::{ack_for, sample_lease};
 use crate::client::{RenewTarget, TransactionId};
-use crate::lease::LeaseTimers;
-use crate::wire::MessageType;
+use crate::lease::{Lease, LeaseTimers, Mtu};
+use crate::wire::{MessageType, Packet};
 
 pub(super) const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 

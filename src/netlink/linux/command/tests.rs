@@ -1,9 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::VecDeque;
+use std::io;
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use std::time::{Duration, Instant};
 
-use super::*;
-use crate::netlink::*;
+use rustix::io::Errno;
+use rustix::net::SocketAddrAny;
+use rustix::net::netlink::SocketAddrNetlink;
+use zerocopy::byteorder::native_endian::{I32, U16, U32};
+use zerocopy::{FromBytes, IntoBytes};
+
+use super::{
+    AddressDump, ConfigError, IfIndex, Ipv4Assignment, Kernel, LinkQuery, MAX_DUMP_ATTEMPTS,
+    NetlinkSocket, TransactionError, Transport, build_get_addr_msg, build_get_link_msg,
+    from_kernel, parse_ack, parse_addr_dump, request_id,
+};
+use crate::lease::{LeaseDeadline, PrefixLen, UnicastIpv4};
+use crate::netlink::{
+    AF_INET, AF_UNSPEC, DEFAULT_ROUTE_METRIC, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP, IFF_LOWER_UP,
+    IFF_UP, IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfInfoMsg, NLM_F_CREATE,
+    NLM_F_DUMP_INTR, NLM_F_REPLACE, NLMSG_DONE, NLMSG_ERROR, NLMSG_ERROR_MIN_LEN, NLMSG_HDR_LEN,
+    RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTA_GATEWAY, RTA_OIF, RTA_PREFSRC, RTA_PRIORITY, RTA_TABLE,
+    RTM_DELADDR, RTM_DELROUTE, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
+    RTM_NEWROUTE, RTN_UNICAST, RtMsg, attributes, finish_nlmsg, push_rta,
+};
+use crate::wire::{Mtu, UnicastMac};
 
 const IFINDEX: u32 = 3;
 const BOOT_TIME: Duration = Duration::from_secs(3600);

@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::clock::{millis, secs};
-use super::*;
-use crate::wire::{
-    FLAG_BROADCAST, MessageType, OP_BOOTREQUEST, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU,
-    OPT_NTP_SERVER, OPT_ROUTER, OPT_V4_DNR, Option82, decode, has_option,
-};
-use std::num::NonZeroU64;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
+
+use super::clock::{millis, secs};
+use super::{
+    Action, AddressState, Allocation, Assign, Binding, Client, DECLINE_QUARANTINE,
+    DEFAULT_RELAY_HOPS, Decision, Lease, LeaseEvent, Lifetime, MAX_POOL_SIZE, MAX_RELAY_HOPS,
+    MonoTime, OFFER_HOLD, Origin, PROBE_HOLD, PendingOffer, Pool, PoolConfig, PoolError, Probe,
+    ProbeId, ProbeOutcome, RateLimiter, Relay, Reply, ReplyDecision, ReplyTarget, ReservationError,
+    Slot, parse_pool_spec, persistence, protocol, rate_limit,
+};
+use crate::lease::{MAX_LEASE_SECS, MIN_LEASE_SECS, UnicastIpv4};
+use crate::netlink::is_valid_iface_name;
+use crate::test_support::client_packet;
+use crate::wire::{
+    DnrOption, DomainName, FLAG_BROADCAST, MessageType, Mtu, OPT_DNS_SERVER, OPT_DOMAIN_NAME,
+    OPT_MTU, OPT_NTP_SERVER, OPT_ROUTER, OPT_V4_DNR, Option82, Packet, decode, has_option,
+};
 
 /// The last point the clock can represent.
 const END_OF_CLOCK: MonoTime = MonoTime::new(Duration::MAX);
@@ -18,27 +29,8 @@ fn uip(a: u8, b: u8, c: u8, d: u8) -> UnicastIpv4 {
 
 fn req(mac: [u8; 6], msg_type: MessageType, requested_ip: Option<Ipv4Addr>) -> Packet {
     Packet {
-        op: OP_BOOTREQUEST,
-        xid: 1,
-        secs: 0,
-        flags: 0,
-        ciaddr: Ipv4Addr::UNSPECIFIED,
-        yiaddr: Ipv4Addr::UNSPECIFIED,
-        siaddr: Ipv4Addr::UNSPECIFIED,
-        giaddr: Ipv4Addr::UNSPECIFIED,
-        mac,
-        msg_type,
-        subnet_mask: None,
-        router: None,
-        mtu: None,
         requested_ip,
-        lease_time: None,
-        server_id: None,
-        renewal_time: None,
-        rebinding_time: None,
-        client_id: None,
-        param_req_list: None,
-        relay_agent_info: None,
+        ..client_packet(mac, msg_type)
     }
 }
 
