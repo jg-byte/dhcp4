@@ -236,17 +236,6 @@ pub mod linux {
         }
     }
 
-    /// Discard every frame queued on `sock`, at most a bounded number, so a
-    /// flood cannot hold the caller here.
-    fn drain(sock: &BoundPacketSocket) {
-        let mut rx = [0u8; 128];
-        for _ in 0..1024 {
-            if sock.recv_nonblocking(&mut rx).is_err() {
-                break;
-            }
-        }
-    }
-
     /// Consume at most one frame, so the event loop can bound ARP processing.
     pub(crate) fn recv_conflict(
         sock: &BoundPacketSocket,
@@ -331,7 +320,7 @@ pub mod linux {
             let owned;
             let sock = if let Some(sock) = provided {
                 // Frames queued since the last probe say nothing about now.
-                drain(sock);
+                sock.drain();
                 sock
             } else {
                 let socket = UnboundPacketSocket::open(SocketType::RAW, eth::ARP)?;

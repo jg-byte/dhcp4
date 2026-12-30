@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+
+use zerocopy::IntoBytes;
+use zerocopy::byteorder::native_endian::{I32, U16, U32};
+
+use super::{
+    AF_INET, AF_UNSPEC, AddressChange, AddressDump, AddressInfo, CarrierUpdate,
+    DEFAULT_ROUTE_METRIC, IFA_CACHEINFO, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP, IFF_LOWER_UP, IFF_UP,
+    IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfIndex, IfInfoMsg, IfaceName, LinkInfo,
+    LinkQuery, LinkReplyError, MAX_DUMP_ENTRIES, MAX_DUMP_MESSAGES, MAX_IFACE_NAME_LEN, NLM_F_ACK,
+    NLM_F_CREATE, NLM_F_DUMP_INTR, NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST, NLMSG_DONE,
+    NLMSG_ERROR, NLMSG_ERROR_MIN_LEN, NLMSG_HDR_LEN, RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTA_GATEWAY,
+    RTA_OIF, RTA_PREFSRC, RTA_PRIORITY, RTA_TABLE, RTM_DELADDR, RTM_DELLINK, RTM_DELROUTE,
+    RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, RTN_UNICAST,
+    RTNH_F_ONLINK, RTPROT_DHCP, RouteDump, RouteInfo, RtMsg, build_addr_msg,
+    build_default_route_msg, build_get_route_msg, build_link_state_msg, build_link_up_msg,
+    build_mac_msg, build_mtu_msg, finish_nlmsg, is_valid_iface_name_bytes, parse_ack,
+    parse_addr_dump, parse_link_carrier_event, parse_link_removed, parse_link_reply,
+    parse_route_dump, push_rta,
+};
+use crate::wire::{Mtu, UnicastMac};
 
 #[test]
 fn mac_change_sets_only_the_ethernet_address() {

@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::io;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
-use super::*;
+use super::{
+    AppliedLease, Change, DirFile, RecordSyncError, RecoveryRecord, Resolver,
+    load_or_discard_corrupt_recovery_record, load_recovery_record, parse_recovery_record,
+    update_network, write_recovery_record_atomic,
+};
 use crate::client::session::MtuOverride;
-use crate::lease::LeaseDeadline;
+use crate::lease::{LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
+use crate::netlink::IfIndex;
 use crate::test_support::TempDirGuard;
-
 use crate::wire::UnicastMac;
-use std::path::PathBuf;
 
 /// `path`, reached through its directory.
 fn file(path: &Path) -> DirFile {
@@ -73,6 +79,30 @@ fn parses_client_args_and_rejects_invalid_inputs() {
     assert!(parse(["eth0", "--mac", "ff:ff:ff:ff:ff:ff"]).is_err());
     assert!(parse(["eth0", "--mac", "01:00:5e:00:00:01"]).is_err());
     assert!(parse(["eth0", "--deny-cidr", "10.0.0.0/99"]).is_err());
+}
+
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn recovery_records_round_trip_with_optional_fields(
+        index in 1..=i32::MAX as u32,
+        prefix in 8..=32u8,
+        gateway in proptest::bool::ANY,
+        mtu in proptest::option::of(576..=9000u16),
+        metric in 1..=u32::MAX,
+    ) {
+        let record = RecoveryRecord {
+            ifindex: IfIndex::new(index).unwrap(),
+            ip: "192.0.2.10".parse().unwrap(),
+            prefix: PrefixLen::new(prefix).unwrap(),
+            gateway: gateway.then(|| "192.0.2.1".parse().unwrap()),
+            mtu: mtu.map(|m| Mtu::new(m).unwrap()),
+            metric: NonZeroU32::new(metric).unwrap(),
+        };
+        let text = record.encode();
+        assert_eq!(parse_recovery_record(&text).unwrap(), record);
+        assert!(parse_recovery_record(&format!("{text} extra")).is_err());
+    }
 }
 
 #[test]
@@ -425,8 +455,9 @@ fn renewal_rolls_back_after_partial_clear_save_install_or_mtu_failure() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
 fn lease_file_is_atomic_read_only_json_and_independent_of_recovery() {
-    use crate::wire::{HEADER_LEN, MAGIC_COOKIE, decode_client};
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::wire::{HEADER_LEN, MAGIC_COOKIE, decode_client};
     let dir = TempDirGuard::new("lease-json");
     let path = dir.0.join("lease.json");
     let mut raw = vec![0; HEADER_LEN];

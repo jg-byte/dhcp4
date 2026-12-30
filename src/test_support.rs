@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::wire::{MessageType, OP_BOOTREQUEST, Packet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::wire::{MessageType, OP_BOOTREQUEST, Packet};
 
 pub(crate) struct TempDirGuard(pub(crate) PathBuf);
 

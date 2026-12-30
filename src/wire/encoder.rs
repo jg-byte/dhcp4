@@ -9,12 +9,12 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use super::{
     BootpHeader, CLIENT_MAX_MSG_SIZE, DnrOption, DomainName, FLAG_BROADCAST, HEADER_LEN,
-    HLEN_ETHERNET, HTYPE_ETHERNET, Hostname, MAGIC_COOKIE, MAX_IP_LIST_ENTRIES, MAX_PACKET_LEN,
-    MIN_PACKET_LEN, MessageType, Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_DNS_SERVER,
-    OPT_DOMAIN_NAME, OPT_END, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE,
-    OPT_MTU, OPT_NTP_SERVER, OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO,
-    OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR,
-    OPT_VENDOR_CLASS, VendorClass,
+    HLEN_ETHERNET, HTYPE_ETHERNET, Hostname, MAGIC_COOKIE, MAX_IP_LIST_ENTRIES, MAX_OPT82_LEN,
+    MAX_PACKET_LEN, MIN_PACKET_LEN, MessageType, Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID,
+    OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_END, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MAX_MSG_SIZE,
+    OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME,
+    OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME, OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID,
+    OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS, VendorClass,
 };
 
 /// Optional client identity options (all `None` by default).
@@ -353,8 +353,15 @@ pub struct ReplyOptions<'a> {
 /// Worst-case size of the options [`encode_reply`] guarantees to emit: header,
 /// MessageType, ServerId, LeaseTime + T1 + T2, SubnetMask, Router, full DNS and
 /// NTP lists, a maximal 255-byte Option 82 echo, and END.
-const GUARANTEED_REPLY_LEN: usize =
-    HEADER_LEN + 3 + 6 + 3 * 6 + 6 + 6 + 2 * (2 + 4 * MAX_IP_LIST_ENTRIES) + (2 + 255) + 1;
+const GUARANTEED_REPLY_LEN: usize = HEADER_LEN
+    + 3
+    + 6
+    + 3 * 6
+    + 6
+    + 6
+    + 2 * (2 + 4 * MAX_IP_LIST_ENTRIES)
+    + (2 + MAX_OPT82_LEN)
+    + 1;
 const _: () = {
     assert!(GUARANTEED_REPLY_LEN <= MAX_PACKET_LEN);
 };
@@ -387,7 +394,7 @@ pub fn encode_reply(
     w.set_giaddr(opts.giaddr);
     let rai = opts
         .relay_agent_info
-        .filter(|r| !r.is_empty() && r.len() <= 255);
+        .filter(|r| !r.is_empty() && r.len() <= MAX_OPT82_LEN);
     w.reserved_tail = rai.map_or(0, |r| 2 + r.len());
     w.push_u8(OPT_MESSAGE_TYPE, opts.msg_type as u8);
     w.push_ip(OPT_SERVER_ID, opts.server_id);

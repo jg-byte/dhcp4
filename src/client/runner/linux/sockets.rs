@@ -207,7 +207,8 @@ impl Sockets {
     /// Discard stale datagrams before switching to UDP. The socket is
     /// nonblocking and a busy peer cannot keep the client in this loop.
     pub(super) fn drain_udp(&self) {
-        for _ in 0..64 {
+        const MAX_DATAGRAMS: usize = 64;
+        for _ in 0..MAX_DATAGRAMS {
             if self.udp.recv_from(&mut [0]).is_err() {
                 break;
             }

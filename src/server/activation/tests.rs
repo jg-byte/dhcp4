@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use super::{ActivationError, SocketRole};
+use crate::netlink::IfaceName;
 
 const PID: u32 = 4242;
 
@@ -10,20 +11,26 @@ fn iface(name: &str) -> IfaceName {
 
 fn roles(fdnames: &str) -> Vec<SocketRole> {
     let count = fdnames.split(':').count().to_string();
-    parse(PID, Some("4242"), Some(&count), Some(fdnames))
+    super::parse(PID, Some("4242"), Some(&count), Some(fdnames))
         .unwrap()
         .unwrap()
 }
 
 #[test]
 fn absent_variables_mean_no_activation() {
-    assert_eq!(parse(PID, None, None, None), Ok(None));
-    assert_eq!(parse(PID, Some("4242"), None, Some("lan0")), Ok(None));
+    assert_eq!(super::parse(PID, None, None, None), Ok(None));
+    assert_eq!(
+        super::parse(PID, Some("4242"), None, Some("lan0")),
+        Ok(None)
+    );
 }
 
 #[test]
 fn sockets_for_another_process_are_ignored() {
-    assert_eq!(parse(PID, Some("1"), Some("1"), Some("lan0")), Ok(None));
+    assert_eq!(
+        super::parse(PID, Some("1"), Some("1"), Some("lan0")),
+        Ok(None)
+    );
 }
 
 #[test]
@@ -79,6 +86,22 @@ fn roles_display_as_their_canonical_names() {
         assert_eq!(roles(name)[0].to_string(), name);
     }
     assert_eq!(roles("lan0")[0].to_string(), "dhcp.lan0");
+}
+
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn activation_names_preserve_interface_identity(name in "[a-zA-Z0-9._-]{1,15}") {
+        if let Some(iface) = IfaceName::parse(&name) {
+            for role in [SocketRole::Dhcp(iface), SocketRole::Arp(iface), SocketRole::Packet(iface)] {
+                let encoded = role.to_string();
+                assert_eq!(roles(&encoded), [role]);
+                let duplicate = format!("{encoded}:{encoded}");
+                assert!(matches!(super::parse(PID, Some("4242"), Some("2"), Some(&duplicate)),
+                                 Err(ActivationError::DuplicateRole(_))));
+            }
+        }
+    }
 }
 
 #[test]
@@ -151,7 +174,7 @@ fn malformed_variables_are_refused() {
     ];
     for ((pid, fds, fdnames), expected) in cases {
         assert_eq!(
-            parse(PID, pid, fds, fdnames),
+            super::parse(PID, pid, fds, fdnames),
             Err(expected),
             "{pid:?} {fds:?} {fdnames:?}"
         );

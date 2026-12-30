@@ -203,9 +203,10 @@ fn credentials_are_kernel_supplied_and_preserve_message_boundaries() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support Unix SOCK_SEQPACKET")]
 fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use std::mem::MaybeUninit;
     use std::os::fd::AsFd;
+
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
     for count in [1, 16] {
         let (tx, rx) = channels();

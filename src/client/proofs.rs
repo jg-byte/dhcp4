@@ -2,7 +2,11 @@
 
 use std::net::Ipv4Addr;
 
-use super::*;
+use super::{
+    Action, ClientRequest, LeasePhase, LeaseState, MAX_REBOOT_RETRIES, MAX_REQUEST_RETRIES, Offer,
+    PacerState, RenewTarget, State,
+};
+use crate::lease::{Lease, renew_backoff_secs};
 
 fn dummy_lease() -> Lease {
     Lease {

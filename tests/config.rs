@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::process::Command;
+
 use dhcp4::config::{ClientOptions, ConfigError, LeaseBackend, ServerOptions};
 use dhcp4::server::{PoolError, parse_pool_spec};
-use std::process::Command;
 
 const CLIENT: &str = env!("CARGO_BIN_EXE_dhcp4c");
 const SERVER: &str = env!("CARGO_BIN_EXE_dhcp4d");
@@ -382,9 +383,10 @@ fn the_arp_helper_takes_dhcp4ds_own_settings_and_probes_only_its_pools() {
 
 #[test]
 fn dhcp4ctl_turns_its_arguments_into_one_request() {
+    use std::net::Ipv4Addr;
+
     use dhcp4::control::{Filter, Query, Request, States};
     use dhcp4::server::AddressState;
-    use std::net::Ipv4Addr;
 
     let ctl =
         |args: &[&str]| dhcp4::cli::ctl(["dhcp4ctl"].iter().chain(args)).map_err(|e| e.to_string());

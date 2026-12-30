@@ -2,15 +2,16 @@
 
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
-use crate::config::Object;
-use crate::wire::Mtu;
-use serde::Deserialize;
 use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
 
-use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4, parse_lease_duration};
+use serde::Deserialize;
+
+use crate::config::Object;
+use crate::lease::{self, Ipv4Cidr, PrefixLen, UnicastIpv4};
 use crate::netlink::IfaceName;
 use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay};
-use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, UnicastMac};
+use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, Mtu, UnicastMac};
 
 /// Offset inside large (`span >= 150`) subnets reserved below dynamic DHCP leases
 /// for static infrastructure / gateway / host reservations (e.g. `.1..=.99`).
@@ -22,7 +23,6 @@ const LARGE_POOL_THRESHOLD: u32 = 150;
 
 fn parse_unicast_ip_list(s: &str) -> Result<Vec<UnicastIpv4>, String> {
     s.split(';')
-        .filter(|v| !v.is_empty())
         .map(|v| v.parse().map_err(|e| format!("bad IP {v:?}: {e}")))
         .collect()
 }
@@ -118,11 +118,22 @@ impl ReservationList {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RelaySpec {
-    source: UnicastIpv4,
-    gateway: UnicastIpv4,
+fn lease_from_json<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<NonZeroU32>, D::Error> {
+    Option::<String>::deserialize(de)?
+        .as_deref()
+        .map(lease::parse_lease_duration)
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+fn dnr_from_json<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<DnrOption>, D::Error> {
+    Option::<String>::deserialize(de)?
+        .as_deref()
+        .map(parse_dnr)
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Default, Deserialize)]
@@ -134,15 +145,17 @@ pub(crate) struct PoolSpec {
     mask: Option<Ipv4Addr>,
     start: Option<UnicastIpv4>,
     end: Option<UnicastIpv4>,
-    lease: Option<String>,
+    #[serde(default, deserialize_with = "lease_from_json")]
+    lease: Option<NonZeroU32>,
     router: Option<UnicastIpv4>,
     #[serde(default)]
     dns: Vec<UnicastIpv4>,
     #[serde(default)]
     ntp: Vec<UnicastIpv4>,
     domain: Option<DomainName>,
-    mtu: Option<u16>,
-    dnr: Option<String>,
+    mtu: Option<Mtu>,
+    #[serde(default, deserialize_with = "dnr_from_json")]
+    dnr: Option<DnrOption>,
     #[serde(default)]
     reservations: ReservationList,
     #[serde(default)]
@@ -152,7 +165,7 @@ pub(crate) struct PoolSpec {
     #[serde(default, rename = "preserveClientName")]
     preserve_client_name: bool,
     #[serde(default)]
-    relays: Vec<RelaySpec>,
+    relays: Vec<Object<Relay>>,
     hops: Option<u8>,
 }
 
@@ -192,13 +205,16 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "mask" => pool.mask = Some(v.parse().map_err(|e| format!("mask: {e}"))?),
             "start" => pool.start = Some(v.parse().map_err(|e| format!("start {v:?}: {e}"))?),
             "end" => pool.end = Some(v.parse().map_err(|e| format!("end {v:?}: {e}"))?),
-            "lease" => pool.lease = Some(v.to_owned()),
+            "lease" => {
+                pool.lease =
+                    Some(lease::parse_lease_duration(v).map_err(|e| format!("lease: {e}"))?);
+            }
             "router" => pool.router = Some(v.parse().map_err(|e| format!("router {v:?}: {e}"))?),
             "dns" => pool.dns = parse_unicast_ip_list(v)?,
             "ntp" => pool.ntp = parse_unicast_ip_list(v)?,
             "domain" => pool.domain = Some(v.parse().map_err(|e| format!("domain {v:?}: {e}"))?),
             "mtu" => pool.mtu = Some(v.parse().map_err(|e| format!("mtu {v:?}: {e}"))?),
-            "dnr" => pool.dnr = Some(v.to_owned()),
+            "dnr" => pool.dnr = Some(parse_dnr(v)?),
             "exclude" => pool
                 .exclusions
                 .push(v.parse().map_err(|e| format!("exclude {v:?}: {e}"))?),
@@ -221,14 +237,14 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             }
             "relay" => {
                 let (source, gateway) = v.split_once('=').ok_or("relay expects SOURCE=GATEWAY")?;
-                pool.relays.push(RelaySpec {
+                pool.relays.push(Object(Relay {
                     source: source
                         .parse()
                         .map_err(|e| format!("relay source {source:?}: {e}"))?,
                     gateway: gateway
                         .parse()
                         .map_err(|e| format!("relay gateway {gateway:?}: {e}"))?,
-                });
+                }));
             }
             "hops" => pool.hops = Some(v.parse().map_err(|e| format!("hops {v:?}: {e}"))?),
             other => return Err(format!("unknown pool key {other:?}")),
@@ -247,8 +263,7 @@ impl PoolSpec {
             .transpose()?;
         let subnet = resolve_subnet(self.cidr, mask_prefix, server_id)?;
         let effective_cidr = subnet.cidr();
-        let lease_secs = parse_lease_duration(self.lease.as_deref().ok_or("pool missing lease")?)
-            .map_err(|e| format!("lease: {e}"))?;
+        let lease_secs = self.lease.ok_or("pool missing lease")?;
         let mut exclusions = std::collections::BTreeSet::new();
         for ip in self.exclusions {
             if !exclusions.insert(ip.get()) {
@@ -259,17 +274,13 @@ impl PoolSpec {
             .reservations
             .resolve()
             .map_err(|e| format!("reserve MAC: {e}"))?;
-        let mtu = self
-            .mtu
-            .map(|v| Mtu::new(v).ok_or("invalid MTU"))
-            .transpose()?;
-        let dnr = self.dnr.as_deref().map(parse_dnr).transpose()?;
+        let relays: Vec<_> = self.relays.into_iter().map(|Object(relay)| relay).collect();
         // A remote server contributes no address to the client subnet.
         // Leave space for the first relay gateway when deriving the range.
         let anchor = if effective_cidr.contains(server_id.get()) {
             server_id
         } else {
-            self.relays
+            relays
                 .first()
                 .ok_or("an off-subnet server requires a relay")?
                 .gateway
@@ -293,16 +304,9 @@ impl PoolSpec {
                 dns_servers: self.dns,
                 ntp_servers: self.ntp,
                 domain_name: self.domain,
-                mtu,
-                dnr,
-                relays: self
-                    .relays
-                    .into_iter()
-                    .map(|r| Relay {
-                        source: r.source,
-                        gateway: r.gateway,
-                    })
-                    .collect(),
+                mtu: self.mtu,
+                dnr: self.dnr,
+                relays,
                 relay_hops: self.hops.unwrap_or(DEFAULT_RELAY_HOPS),
                 preserve_client_name: self.preserve_client_name,
                 reservations_only: self.reservations_only,

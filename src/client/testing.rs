@@ -4,7 +4,11 @@
 //! observe the production timer and reply decisions without installing a
 //! lease or constructing a running session.
 
-use super::*;
+use super::{
+    AcquireState, ClientConfig, ClientRequest, LeaseAge, LeasePhase, LeaseState, Offer, State,
+    Tick, TimerInput, TransactionId,
+};
+use crate::lease::{Lease, UnicastIpv4};
 
 impl State {
     /// The starting state, without a lease.

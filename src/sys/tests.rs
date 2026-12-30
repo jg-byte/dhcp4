@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::io;
+use std::mem::size_of;
+
+use super::{PacketControl, Renewals, Shutdown, recv_packet};
 
 #[test]
 fn checksum_offload_requires_a_complete_packet_and_control_message() {

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::net::Ipv4Addr;
+
+use super::{
+    ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, Observation, build_arp_announce, build_arp_probe,
+    conflicts, is_arp_conflict,
+};
 
 #[test]
 fn detects_arp_reply_and_simultaneous_probe_conflicts() {

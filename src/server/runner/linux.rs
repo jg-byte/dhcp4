@@ -8,12 +8,15 @@ mod management;
 mod poll;
 mod startup;
 
-pub(super) use startup::run_as;
-pub use startup::{run_with, run_with_lease_store};
-
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::time::Instant;
+
+use helper::Helper;
+use management::Management;
+use poll::Poller;
+pub(super) use startup::run_as;
+pub use startup::{run_with, run_with_lease_store};
 
 use super::{Lane, Server, ServerAction};
 use crate::control::{Probing, Statistics};
@@ -22,9 +25,6 @@ use crate::netlink::linux::{UDP_RX_BUF_LEN, recv_dhcp_udp};
 use crate::server::{LeaseStore, MonoTime, RateLimiter, ReplyTarget};
 use crate::sys::Shutdown;
 use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT};
-use helper::Helper;
-use management::Management;
-use poll::Poller;
 
 const MAX_BATCH: usize = 64;
 

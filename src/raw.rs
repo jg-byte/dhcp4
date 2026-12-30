@@ -439,14 +439,7 @@ pub mod linux {
         /// Discard whatever is queued: replies to exchanges already over,
         /// received while the socket was not being read.
         pub fn drain(&self) {
-            // Bounded, so a flood arriving as fast as it is read cannot hold
-            // the client here: what is left is read, and ignored, later.
-            let mut buf = [0u8; 64];
-            for _ in 0..1024 {
-                if self.sock.recv_nonblocking(&mut buf).is_err() {
-                    break;
-                }
-            }
+            self.sock.drain();
         }
 
         /// Receive a frame into `buf` and return its DHCP message, or `None` if

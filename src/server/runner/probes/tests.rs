@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
-
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use super::{MAX_ATTEMPTS, MAX_PENDING, PROBE_TIMEOUT, Probe, Probes};
 use crate::arp::ipc::{Outcome, Token};

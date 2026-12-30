@@ -2,16 +2,19 @@
 
 //! Command-line adapters. Use [`crate::config`] to configure a service directly.
 
+use std::error::Error;
+use std::ffi::OsString;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
 use crate::config::{ClientOptions, ConfigError, NetHelper, ServerOptions};
 use crate::control::{Filter, Query, Request, States};
 use crate::lease::Ipv4Cidr;
 use crate::netlink::IfaceName;
-use crate::server::AddressState;
-use crate::server::{PoolConfig, parse_pool_spec};
+use crate::server::{AddressState, PoolConfig, parse_pool_spec};
 use crate::wire::{ClientId, Hostname, UnicastMac, VendorClass};
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::net::Ipv4Addr;
-use std::{error::Error, ffi::OsString, path::PathBuf};
 
 /// The user a daemon serves as.
 #[derive(Args, Clone, Copy)]

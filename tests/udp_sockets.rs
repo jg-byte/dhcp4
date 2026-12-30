@@ -8,6 +8,7 @@ mod common;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::Duration;
 
+use common::{at, base_pool_cfg, install, millis, transmit};
 use dhcp4::arp::{build_arp_probe, is_arp_conflict};
 use dhcp4::client::{
     ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
@@ -17,8 +18,6 @@ use dhcp4::wire::{
     ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Mtu, ReplyOptions, decode, encode_decline,
     encode_release, encode_reply,
 };
-
-use common::{at, base_pool_cfg, install, millis, transmit};
 
 fn bind_loopback_udp() -> (UdpSocket, SocketAddrV4) {
     let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();

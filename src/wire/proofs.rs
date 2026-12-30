@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use super::Option82;
 
 /// `Option82::from_bytes` accepts exactly the well-formed sub-option lists of
 /// up to eight bytes, and keeps them verbatim.

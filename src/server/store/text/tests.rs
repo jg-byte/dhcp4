@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use std::time::Duration;
+
+use super::Snapshot;
+use crate::server::LeaseState;
+#[cfg(not(any(kani, miri)))]
+use crate::server::{LeaseOwner, LeaseRecord};
+#[cfg(not(any(kani, miri)))]
+use crate::wire::ClientId;
 
 #[test]
 fn snapshots_age_only_on_the_same_boot() {
@@ -27,6 +34,36 @@ fn snapshots_age_only_on_the_same_boot() {
     let empty = Snapshot::decode(b"#boot a 100\n", "b", now).unwrap();
     assert_eq!(empty.records, []);
     assert!(!empty.rebase);
+}
+
+#[cfg(not(any(kani, miri)))]
+proptest::proptest! {
+    #[test]
+    fn text_round_trip_preserves_identity_and_ages_once(
+        id in proptest::collection::vec(proptest::num::u8::ANY, 2..=255),
+        seconds in 1..=604_800u64,
+        elapsed in 0..=604_800u64,
+    ) {
+        let mut record = LeaseRecord {
+            address: "192.0.2.10".parse().unwrap(),
+            state: LeaseState::Bound(LeaseOwner {
+                mac: [2, 0, 0, 0, 0, 1],
+                id: Some(ClientId::from_bytes(&id).unwrap()),
+            }),
+            remaining: Duration::from_secs(seconds),
+        };
+        let mut text = String::from("#boot a 100\n");
+        record.append(&mut text);
+        let now = Duration::from_secs(100 + elapsed);
+        let snapshot = Snapshot::decode(text.as_bytes(), "a", now).unwrap();
+        record.remaining = Duration::from_secs(seconds.saturating_sub(elapsed));
+        assert_eq!(snapshot.records, [record]);
+
+        text.push_str("malformed\n");
+        assert!(Snapshot::decode(text.as_bytes(), "a", now).is_err());
+        let imported = LeaseRecord::parse_snapshot(&text, Duration::from_secs(elapsed));
+        assert!(imported.eq([record]));
+    }
 }
 
 #[test]
