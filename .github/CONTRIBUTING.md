@@ -91,21 +91,24 @@ When adding a rule, include both matching and nonmatching examples in
 
 ## Continuous integration
 
-Every pull request runs the [CI checks](workflows/ci.yml): formatting, Clippy,
-documentation, tests, example configurations, network tests, and the scripts and
-workflows themselves. So does every push to `main` that changes more than
-documentation. The run's summary page lists failed and skipped tests, and failures
-are marked on the changed files. Compiled dependencies are reused between runs.
+Opening, reopening or pushing to a pull request starts one [CI run](workflows/ci.yml).
+A new push, close or merge cancels outstanding checks for that PR. The same
+applies to Dependabot PRs. Other PRs, pushes to `main` and releases run independently.
 
-Pull requests that change the flake, `nix/`, the Rust version or the dependencies
-also run the [Nix build](workflows/nix.yml). Check it before merging: it is not
-part of the required status.
+CI checks formatting, Clippy, documentation, tests, example configurations,
+network behavior, scripts and workflows. These checks also run on pushes to
+`main` that change more than documentation. The run summary lists failed and
+skipped tests. Compiled dependencies are reused between runs.
+
+[Path filters](../scripts/pr-checks.sh) select additional checks. Changes to
+the flake, `nix/`, the Rust version or dependencies run the [Nix build](workflows/nix.yml).
+Its result is separate from the required status.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
-releases. They add Nix, Kani and fuzz target compilation. Pull requests that change the
-Kani or fuzzing containers or scripts run those two too. Container jobs require rootless Podman.
-Only `main` saves the Nix store and verifier image; the Nix build of a pull
-request starts from the store that `main` saved.
+releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
+container check runs when its own image or scripts change. Changes to the full
+workflow run both. Container jobs require rootless Podman. Only `main` saves the
+Nix store and verifier image. Pull requests restore the store from `main`.
 
 [Dependency checks](workflows/deny.yml) run daily and on dependency changes.
 In public repositories, [CodeQL](workflows/codeql.yml) scans Rust and GitHub

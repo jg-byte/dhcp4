@@ -1,10 +1,17 @@
-name: Cache cleanup
+name: Pull request cleanup
 
 on:
-  pull_request:
+  # Use the base workflow even for conflicting PRs. Never check out PR code here.
+  pull_request_target:
     types: [closed]
 
 permissions: {}
+
+# Closing or merging cancels the entire CI run, including reusable workflows.
+# Keep this outside the cache job so it also covers forks and Dependabot.
+concurrency:
+  group: ci-pull_request-${{ github.event.number }}
+  cancel-in-progress: true
 
 jobs:
   delete:
