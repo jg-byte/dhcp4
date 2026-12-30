@@ -32,7 +32,7 @@ rule:
           - inside: { kind: mod_item, stopBy: end }
 ---
 id: non-leaf-api
-files: ['src/**/*.rs']
+files: ['src/**/*.rs', 'crates/*/src/**/*.rs']
 ignores: ['**/tests.rs', '**/tests/**']
 language: Rust
 severity: hint

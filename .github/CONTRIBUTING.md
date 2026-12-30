@@ -39,6 +39,10 @@ make fuzz
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
 
+`make test` includes the optional thread and async adapters for
+[`cellrate`](../crates/cellrate/README.md). The DHCP server uses its default
+`no_std` core. Run `make prove-cellrate` with Z3 to check the rate equations.
+
 `make test` lists what it skipped, shows each failure with the command to run it
 again, and ends with a table. To run one test, use `cargo test NAME`. A test that
 lacks privileges prints `ok` there: add `-- --show-output` to see why it was
@@ -106,7 +110,8 @@ Its result is separate from the required status.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
 releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
-container check runs when its own image or scripts change. Changes to the full
+container check runs when its own image or scripts change. Changes to a
+workspace crate's `src/proofs.rs` also run Kani. Changes to the full
 workflow run both. Container jobs require rootless Podman. Only `main` saves the
 Nix store and verifier image. Pull requests restore the store from `main`.
 

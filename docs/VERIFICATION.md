@@ -70,6 +70,11 @@ updates can fail independently.
 
 ## Reproduction
 
+The [cellrate checks](../crates/cellrate/README.md#verification) cover
+per-key and grouped admission. Run `make prove-cellrate` with Z3 to check
+the arithmetic model. The [Rust properties](../crates/cellrate/tests/properties.rs)
+compare generated histories with an independent token bucket.
+
 [Client properties](../src/client/session/properties.rs) compare generated
 lease histories with a model of the last successful installation and check
 subsecond deadlines. [Client and server properties](../src/server/runner/tests/properties.rs)
