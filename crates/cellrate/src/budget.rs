@@ -157,6 +157,7 @@ impl Budget {
         self.latest = self.latest.max(now);
     }
 
+    #[must_use]
     fn pending(&self, now: Duration) -> Duration {
         self.backlog.saturating_sub(now.saturating_sub(self.latest))
     }

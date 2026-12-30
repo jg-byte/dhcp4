@@ -20,6 +20,7 @@ struct State<T> {
 }
 
 impl<T> Locked<T> {
+    #[must_use]
     pub(super) fn new(value: T) -> Self {
         Self {
             origin: Instant::now(),

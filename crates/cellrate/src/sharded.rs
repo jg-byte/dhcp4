@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::array;
-use std::hash::{BuildHasher, Hash, RandomState};
+use std::hash::{Hash, RandomState};
 use std::num::NonZeroU32;
 #[cfg(feature = "async-retry")]
 use std::time::Duration;
@@ -81,7 +81,10 @@ impl<Key: Hash + Eq, const SHARDS: usize, const SLOTS: usize> Sharded<Key, SHARD
         super::retry::acquire(|| self.try_charge(key.clone(), cost), sleep).await
     }
 
+    #[must_use]
     fn shard(&self, key: &Key) -> &Locked<Keyed<Key, SLOTS>> {
+        use std::hash::BuildHasher;
+
         #[expect(
             clippy::cast_possible_truncation,
             reason = "only a native word of hash bits is needed"

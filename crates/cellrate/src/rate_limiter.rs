@@ -15,7 +15,7 @@ use super::{Budget, InvalidQuota, Quota, Rejection};
 /// ```
 /// use cellrate::RateLimiter;
 ///
-/// let limiter = RateLimiter::per_second(100)?;
+/// let limiter = RateLimiter::try_new_per_second(100)?;
 /// if limiter.allow()? {
 ///     println!("request admitted");
 /// }
@@ -28,13 +28,13 @@ pub struct RateLimiter<const COUNT: usize = 1> {
 
 impl RateLimiter {
     /// Start with a burst of `rate` units and restore up to `rate` per second.
-    /// See [`Quota::per_second`] for rounding and custom bursts.
+    /// See [`Quota::try_new_per_second`] for rounding and custom bursts.
     ///
     /// # Errors
     ///
     /// Returns [`InvalidQuota`] for zero or more than a billion units per second.
-    pub fn per_second(rate: u32) -> Result<Self, InvalidQuota> {
-        Quota::per_second(rate).map(Self::new)
+    pub fn try_new_per_second(rate: u32) -> Result<Self, InvalidQuota> {
+        Quota::try_new_per_second(rate).map(Self::new)
     }
 
     /// Start one shared budget with its full burst.

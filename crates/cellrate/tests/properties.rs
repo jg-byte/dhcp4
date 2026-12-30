@@ -7,8 +7,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use cellrate::{Budget, Keyed, Quota, Rejection};
-use proptest::collection;
-use proptest::prelude::{Strategy, any, prop_oneof, proptest};
+use proptest::prelude::{Strategy, prop_oneof, proptest};
+use proptest::{arbitrary, collection};
 
 const ONE: NonZeroU32 = NonZeroU32::MIN;
 const TICK: Duration = Duration::from_nanos(1);
@@ -21,7 +21,7 @@ struct Rate {
 
 impl Rate {
     fn quota(self) -> Quota {
-        Quota::new(Duration::from_nanos(self.interval.into()), self.burst)
+        Quota::new(Duration::from_nanos(u64::from(self.interval)), self.burst)
             .expect("the product of two u32 values fits in u64 nanoseconds")
     }
 
@@ -146,7 +146,7 @@ proptest! {
 
     #[test]
     fn per_second_uses_the_shortest_safe_interval(units in 1..=1_000_000_000_u32) {
-        let quota = Quota::per_second(units).expect("rate fits nanosecond precision");
+        let quota = Quota::try_new_per_second(units).expect("rate fits nanosecond precision");
         let mut budget = Budget::new(quota);
         let burst = NonZeroU32::new(units).expect("positive rate");
         budget.try_charge(Duration::ZERO, burst).expect("full initial burst");
@@ -230,7 +230,7 @@ proptest! {
 
     #[test]
     fn exact_keys_match_independent_deadlines(
-        requests in collection::vec((0..=4_usize, 0..=5_u64, any::<bool>()), 1..=64),
+        requests in collection::vec((0..=4_usize, 0..=5_u64, arbitrary::any::<bool>()), 1..=64),
     ) {
         const SLOTS: usize = 3;
         let interval = Duration::from_nanos(10);

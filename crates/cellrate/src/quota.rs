@@ -24,13 +24,13 @@ impl Quota {
     /// # Errors
     ///
     /// Rejects zero and rates above one unit per nanosecond.
-    pub fn per_second(rate: u32) -> Result<Self, InvalidQuota> {
+    pub fn try_new_per_second(rate: u32) -> Result<Self, InvalidQuota> {
         let rate = NonZeroU32::new(rate).ok_or(InvalidQuota::ZeroRate)?;
         if rate.get() > NANOS_PER_SECOND {
             return Err(InvalidQuota::RateTooHigh);
         }
         let nanos = NANOS_PER_SECOND.div_ceil(rate.get());
-        Self::new(Duration::from_nanos(nanos.into()), rate).ok_or(InvalidQuota::BurstOverflow)
+        Self::new(Duration::from_nanos(u64::from(nanos)), rate).ok_or(InvalidQuota::BurstOverflow)
     }
 
     /// Change how many units can pass at once without changing the interval.

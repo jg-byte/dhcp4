@@ -80,7 +80,7 @@ fn unexpected_wait(delay: Duration) -> future::Ready<()> {
 fn workers_can_move_pending_requests_between_threads() {
     fn require_send(_: impl Future + Send) {}
 
-    let quota = Quota::per_second(100).expect("valid rate");
+    let quota = Quota::try_new_per_second(100).expect("valid rate");
     let limiter = RateLimiter::new(quota);
     let keys = Sharded::<_, 2, 4>::new(quota);
     require_send(async move {

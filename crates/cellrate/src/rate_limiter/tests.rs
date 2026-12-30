@@ -12,7 +12,7 @@ const INTERVAL: Duration = Duration::from_secs(3600);
 
 #[test]
 fn empty_charges_and_refunds_are_rejected_without_spending() {
-    let limiter = RateLimiter::per_second(10).expect("valid rate");
+    let limiter = RateLimiter::try_new_per_second(10).expect("valid rate");
     assert_eq!(limiter.try_charge(0), Err(Rejection::ZeroCost));
     assert_eq!(limiter.try_refund(0), Err(Rejection::ZeroCost));
     assert_eq!(limiter.try_charge(10), Ok(()));

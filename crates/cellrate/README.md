@@ -13,7 +13,7 @@ up to 100 requests immediately and restores one unit every 10 ms.
 use cellrate::RateLimiter;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let limiter = RateLimiter::per_second(100)?;
+    let limiter = RateLimiter::try_new_per_second(100)?;
     if limiter.allow()? {
         println!("request admitted");
     }
@@ -38,14 +38,14 @@ another 99 over the next 990 ms can all pass. To space requests at least
 use cellrate::{Quota, RateLimiter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let quota = Quota::per_second(100)?.with_burst(1)?;
+    let quota = Quota::try_new_per_second(100)?.with_burst(1)?;
     let limiter = RateLimiter::new(quota);
     assert!(limiter.allow()?);
     Ok(())
 }
 ```
 
-`per_second` accepts 1 through 1,000,000,000 units per second. Fractional
+`try_new_per_second` accepts 1 through 1,000,000,000 units per second. Fractional
 nanosecond intervals round up so the sustained rate cannot exceed the
 requested rate. For a custom interval, use `Quota::new`.
 

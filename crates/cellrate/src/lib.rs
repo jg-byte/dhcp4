@@ -2,7 +2,7 @@
 
 //! Rate limiting with the Generic Cell Rate Algorithm (GCRA).
 //!
-//! Start with `RateLimiter::per_second(100)?` for a thread-safe limit.
+//! Start with `RateLimiter::try_new_per_second(100)?` for a thread-safe limit.
 //! Call `allow()?` on each request. A fresh limiter admits a burst of 100
 //! requests and restores one unit every 10 ms. Use [`Quota::with_burst`] to
 //! adjust the burst independently of the sustained rate.

@@ -81,11 +81,13 @@ pub(super) async fn acquire<Sleep: Future<Output = ()>>(
     // without spinning or tying the caller to an executor.
     const CONTENTION_BACKOFF: Duration = Duration::from_millis(1);
     retry(attempt, |reason| {
-        let timer = match reason {
-            Rejection::RetryAfter(delay) => sleep(delay),
+        let delay = if let Rejection::RetryAfter(delay) = reason {
+            delay
+        } else {
             // Only lock contention reaches the wait policy without a delay.
-            _ => sleep(CONTENTION_BACKOFF),
+            CONTENTION_BACKOFF
         };
+        let timer = sleep(delay);
         async move {
             timer.await;
             ControlFlow::Continue(())
