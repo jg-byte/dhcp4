@@ -165,7 +165,7 @@ fn wrap_unwrap_and_corrupted_checksum_rejection() {
 #[test]
 #[cfg_attr(miri, ignore = "exhaustive enumeration is slow under Miri")]
 fn corrupting_any_header_or_payload_byte_is_rejected() {
-    let payload = [0xDE, 0xAD, 0xBE, 0xEF];
+    let payload = [0xde, 0xad, 0xbe, 0xef];
     let port = 67;
     let frame = super::wrap_ipv4_udp(
         Ipv4Addr::new(192, 168, 1, 2),

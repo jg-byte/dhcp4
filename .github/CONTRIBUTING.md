@@ -17,7 +17,7 @@ Sign your commits. `main` accepts only signed commits.
 Run the following from the repository root before opening a pull request:
 
 ```sh
-cargo fmt --all -- --check
+make check-fmt
 make check
 make test
 make check-examples
@@ -52,6 +52,32 @@ helpers. UID 0 in the test namespace maps to your ordinary host account. Missing
 prerequisites fail these tests instead of skipping them.
 
 ## Code Conventions
+
+Follow [Google’s Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
+for API design and implementation. Use the Cargo layout. Keep module declarations
+and re-exports in parent modules, implementations in leaf modules, and unit tests
+in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz targets.
+
+The optional [ast-grep rules](../scripts/style/rules) run through pnpm with
+a pinned CLI. They review Rust syntax in the crate, integration tests and fuzz
+targets. They leave source files unchanged.
+
+| Command | What it checks |
+| --- | --- |
+| `make check-fmt` | Formatting, import grouping, hex literals and macro matchers |
+| `make check` | Clippy and rustdoc, including needless mutable borrows and redundant clones |
+| `make style` | Warnings about imports, borrows, accessors, constructors and control flow |
+| `make style-review` | Warnings plus review hints about ownership, dispatch, modules and macros |
+| `make test-style` | Examples that should match or be skipped by each ast-grep rule |
+
+Check the callers before changing an API. Syntax alone cannot resolve aliases,
+infer ownership requirements or examine expanded macros. Consider whether a
+public enum can grow, whether a returned collection needs ownership and whether
+a trait has a generic or dynamic caller. Prefer ordinary Rust to macros. Keep
+`macro_rules!` for simple repetition such as the Serde implementations in
+[`config.rs`](../src/config.rs), where each type's `FromStr` handles validation.
+When adding a rule, include both matching and nonmatching examples in
+[`scripts/style/tests`](../scripts/style/tests).
 
 - **`unsafe` isolation**: `unsafe_code = "deny"` is enforced crate-wide except
   in `src/sys.rs`. Keep all new code outside `src/sys.rs` free of `unsafe`, and

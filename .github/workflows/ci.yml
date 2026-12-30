@@ -80,8 +80,8 @@ jobs:
         uses: ./.github/actions/cargo-cache
       - name: Check formatting
         run: |
-          cargo fmt --all -- --check || {
-            echo "::error title=Formatting::Run 'cargo fmt --all' and commit the result."
+          make check-fmt || {
+            echo "::error title=Formatting::Run 'make fmt' and commit the result."
             exit 1
           }
       - name: Run Clippy

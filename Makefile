@@ -2,8 +2,11 @@
 
 MUSL_TARGET ?= $(shell uname -m)-unknown-linux-musl
 NIGHTLY_CARGO ?= cargo +nightly
+AST_GREP = pnpm --package=@ast-grep/cli@0.51.4 dlx ast-grep
+STYLE_CONFIG = scripts/style/sgconfig.yml
+RUSTFMT_FLAGS = --config imports_granularity=Module,group_imports=StdExternalCrate,format_macro_matchers=true,hex_literal_case=Lower
 
-.PHONY: build build-static test test-veth test-musl check lint doc check-configs check-examples kani fuzz miri asan clean
+.PHONY: build build-static test test-veth test-musl fmt check-fmt style style-review test-style check lint doc check-configs check-examples kani fuzz miri asan clean
 
 build:
 	cargo build --locked
@@ -24,6 +27,20 @@ test-veth:
 
 test-musl:
 	cargo test --locked --target $(MUSL_TARGET)
+
+check-fmt: RUSTFMT_FLAGS += --check
+fmt check-fmt:
+	cargo fmt --all -- $(RUSTFMT_FLAGS)
+	cargo fmt --manifest-path fuzz/Cargo.toml -- $(RUSTFMT_FLAGS)
+
+# Advisory only. Several API conventions have context-dependent exceptions.
+style: STYLE_FILTER = --min-severity warning
+style style-review:
+	$(AST_GREP) scan --config $(STYLE_CONFIG) $(STYLE_FILTER) \
+		--report-style short src tests fuzz/fuzz_targets
+
+test-style:
+	$(AST_GREP) test --config $(STYLE_CONFIG) --skip-snapshot-tests
 
 check: lint doc
 

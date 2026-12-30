@@ -41,6 +41,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 mod_module_files = "deny"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
 upper_case_acronyms = "deny"
 undocumented_unsafe_blocks = "deny"
 

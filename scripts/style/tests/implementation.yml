@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-only
+id: iterator-in-loop-header
+valid:
+  - 'fn f() { let active = rows.iter().filter(ok); for row in active {} }'
+  - 'fn f() { for row in rows { use_row(row.map(f)); } }'
+invalid:
+  - 'fn f() { for row in rows.iter().filter(ok) {} }'
+---
+id: iterator-for-each
+valid:
+  - 'fn f() { for x in items { process(x); } }'
+invalid:
+  - 'fn f() { items.iter().for_each(process); }'
+---
+id: check-then-unwrap
+valid:
+  - 'fn f() { if let Some(v) = x { use_it(v); } }'
+  - 'fn f() { if x.is_some() { do_it(y.unwrap()); } }'
+  - 'fn f() { if x.is_ok() { return; } else { use_it(x.unwrap_err()); } }'
+invalid:
+  - 'fn f() { if x.is_some() { do_it(x.unwrap()); } }'
+  - 'fn f() { if r.is_ok() { return r.unwrap(); } }'
+---
+id: catch-unwind
+valid:
+  - 'fn f() { log("catch_unwind"); }'
+invalid:
+  - 'fn f() { std::panic::catch_unwind(run); }'
+  - 'fn f() { catch_unwind(run); }'
+---
+id: poisoned-lock
+valid:
+  - 'fn f() { lock.lock().expect("worker panicked"); }'
+invalid:
+  - 'fn f() { lock.lock().unwrap_or_else(PoisonError::into_inner); }'
+---
+id: explicit-binding-type
+valid:
+  - 'fn f() { let x: u8 = text.parse()?; }'
+  - 'fn f() { use_it(text.parse::<u8>()?); }'
+  - 'fn f() { let request = Apply(text.parse::<Addr>().unwrap()); }'
+  - 'fn f() { let rows = items.collect::<Result<Vec<_>, Error>>()?; }'
+invalid:
+  - 'fn f() { let x = text.parse::<u8>()?; }'
+  - 'fn f() { let items = rows.collect::<Vec<_>>(); }'
