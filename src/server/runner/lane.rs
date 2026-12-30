@@ -96,7 +96,8 @@ impl<'packet> Incoming<'packet> {
     }
 }
 
-/// One persistence transaction per interface. Only the first pool may serve the local link.
+/// One persistence transaction per interface. A lane without pools only
+/// maintains saved leases. Otherwise the first pool may serve the local link.
 pub(super) struct Lane<L = LocalRateLimiter> {
     pub(super) iface: IfaceName,
     pub(super) pools: Vec<Pool<L>>,
@@ -114,6 +115,10 @@ pub(super) struct Lane<L = LocalRateLimiter> {
 }
 
 impl<L> Lane<L> {
+    pub(super) fn serves(&self, iface: IfaceName) -> bool {
+        self.iface == iface && !self.pools.is_empty()
+    }
+
     pub(super) fn new(iface: IfaceName, pools: Vec<Pool<L>>) -> Self {
         Self {
             iface,

@@ -3,6 +3,7 @@
 //! Protocol operations common to embedded servers and dhcp4d. Sockets,
 //! clocks, durable storage and ARP observations are supplied by adapters.
 
+use std::collections::HashSet;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
@@ -171,6 +172,14 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
         mut store: Option<&'store mut S>,
     ) -> io::Result<Self> {
         if let Some(store) = store.as_deref_mut() {
+            // Keep the socket order intact. An interface without pools has
+            // only detached leases and participates in expiry and retries.
+            let mut seen: HashSet<_> = lanes.iter().map(|lane| lane.iface).collect();
+            for iface in store.interfaces()? {
+                if seen.insert(iface) {
+                    lanes.push(Lane::new(iface, Vec::new()));
+                }
+            }
             for lane in &mut lanes {
                 lane.restore(store).map_err(|e| {
                     io::Error::new(e.kind(), format!("{}: loading leases: {e}", lane.iface))
@@ -188,6 +197,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
                     ));
                 }
             }
+            lanes.retain(|lane| !lane.pools.is_empty() || lane.expiry.is_some());
         }
         Ok(Self {
             lanes,
@@ -253,7 +263,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
     where
         L: RateLimiter,
     {
-        let Some(index) = self.lanes.iter().position(|lane| lane.iface == iface) else {
+        let Some(index) = self.lanes.iter().position(|lane| lane.serves(iface)) else {
             return Ok(None);
         };
         self.receive(index, source, bytes, now)

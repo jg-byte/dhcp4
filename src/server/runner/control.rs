@@ -117,10 +117,11 @@ const PACKAGE_VERSION: [u16; 3] = {
 };
 
 fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
+    let interfaces = lanes.iter().filter(|lane| !lane.pools.is_empty()).count();
     Status {
         version: PACKAGE_VERSION,
         uptime: ctx.uptime,
-        interfaces: u16::try_from(lanes.len()).unwrap_or(u16::MAX),
+        interfaces: u16::try_from(interfaces).unwrap_or(u16::MAX),
         pools: u16::try_from(lanes.iter().map(|l| l.pools.len()).sum::<usize>())
             .unwrap_or(u16::MAX),
         probing: ctx.probing,
@@ -194,7 +195,7 @@ fn pool_statistics<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response
 fn query<L>(lanes: &[Lane<L>], query: &Query, ctx: &Context, now: MonoTime) -> Response {
     let found: Vec<_> = match query {
         Query::Address(iface, addr) => {
-            if !lanes.iter().any(|lane| lane.iface == *iface) {
+            if !lanes.iter().any(|lane| lane.serves(*iface)) {
                 return Response::Refused(Refusal::NoSuchInterface);
             }
             addresses(lanes, now)
@@ -236,7 +237,7 @@ fn leases<L>(
     now: MonoTime,
 ) -> Response {
     if let Some(iface) = filter.iface
-        && !lanes.iter().any(|lane| lane.iface == iface)
+        && !lanes.iter().any(|lane| lane.serves(iface))
     {
         return Response::Refused(Refusal::NoSuchInterface);
     }

@@ -189,10 +189,15 @@ and live claims before applying it.
 
 Give one authoritative server exclusive access to the store. If another
 process could open the same data, enforce that exclusion in your backend.
-Implement `load` to return the
-interface's `Vec<LeaseRecord>`, including client identifiers, retired grants
-and quarantines. Calculate each remaining lifetime at load time. Return an
-empty vector for a new interface and an error for a failed read.
+Implement `interfaces` to list every interface with stored records, including
+interfaces removed from the configuration. Startup fails if the list cannot
+be read. The server continues to expire records on removed interfaces without
+accepting packets on them.
+
+Implement `load` to return the interface's `Vec<LeaseRecord>`, including
+client identifiers, retired grants and quarantines. Calculate each remaining
+lifetime at load time. Return an empty vector for a new interface and an
+error for a failed read.
 
 Implement `commit` by consuming one of the two views of `LeaseBatch`.
 

@@ -39,6 +39,11 @@ impl Dir {
         Ok(dir)
     }
 
+    /// Enumerate entries relative to the opened directory, even after a rename.
+    pub(crate) fn entries(&self) -> io::Result<rustix::fs::Dir> {
+        Ok(rustix::fs::Dir::read_from(&self.fd)?)
+    }
+
     /// Open the directory holding `file`, and return it with the file's name.
     pub fn open_parent(file: &Path) -> io::Result<(Self, OsString)> {
         let name = file.file_name().ok_or_else(|| not_a_file_name(file))?;

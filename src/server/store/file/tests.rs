@@ -18,6 +18,26 @@ fn commit(store: &mut impl LeaseStore, iface: &IfaceName, rows: &str) -> io::Res
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
+fn discovery_uses_the_locked_directory_after_a_rename() {
+    use std::fs;
+
+    let root = TempDirGuard::new("discovery");
+    let path = root.0.join("leases");
+    fs::create_dir(&path).unwrap();
+    let mut store = FileLeaseStore::open(&path, "boot", || Duration::ZERO).unwrap();
+    let iface = "lan.2".parse().unwrap();
+    commit(&mut store, &iface, "declined 192.0.2.10 60\n").unwrap();
+    fs::write(path.join(".lan.2.leases.tmp"), []).unwrap();
+    fs::rename(&path, root.0.join("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("other.leases"), []).unwrap();
+
+    assert_eq!(store.interfaces().unwrap(), [iface]);
+    assert_eq!(store.load(&iface).unwrap().len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
 fn restart_without_a_commit_ages_claims_from_the_first_load_on_this_boot() {
     let dir = TempDirGuard::new("reboot");
     let path = dir.0.join("lan.leases");

@@ -462,6 +462,10 @@ struct IncrementalStore {
 }
 
 impl LeaseStore for IncrementalStore {
+    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+        Ok(vec!["lan".parse().unwrap()])
+    }
+
     fn load(&mut self, _: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         Ok(self
             .rows

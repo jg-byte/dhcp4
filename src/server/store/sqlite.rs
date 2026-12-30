@@ -201,6 +201,10 @@ fn decode(row: &Row<'_>, boot_id: &str, now: Duration) -> Result<LeaseRecord, Da
 }
 
 impl<C: BootClock> LeaseStore for SqliteLeaseStore<C> {
+    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+        Ok(self.read_interfaces()?)
+    }
+
     fn load(&mut self, iface: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         Ok(self.read_rows(iface, self.clock.now()?)?)
     }
@@ -216,6 +220,18 @@ impl<C: BootClock> LeaseStore for SqliteLeaseStore<C> {
 }
 
 impl<C> SqliteLeaseStore<C> {
+    fn read_interfaces(&self) -> Result<Vec<IfaceName>, DatabaseError> {
+        let mut select = self.db.prepare("SELECT DISTINCT interface FROM leases")?;
+        let mut rows = select.query([])?;
+        let mut interfaces = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            interfaces
+                .push(IfaceName::parse(&name).ok_or(DatabaseError::Invalid("interface name"))?);
+        }
+        Ok(interfaces)
+    }
+
     fn read_rows(
         &mut self,
         iface: &IfaceName,

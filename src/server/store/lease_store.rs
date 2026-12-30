@@ -90,6 +90,11 @@ impl<'batch> LeaseBatch<'batch> {
 /// transactions, and the clock used to age its persisted rows. It must
 /// prevent independent allocators from concurrently serving the same data.
 pub trait LeaseStore {
+    /// List all interfaces with saved records, including those no longer
+    /// configured. The server calls this once at startup to schedule expiry.
+    /// Empty snapshots may also be listed. Return an error if the listing fails.
+    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>>;
+
     /// Load the last committed claims for this interface, or an empty collection
     /// for a new interface. Age each row only by elapsed time known to have
     /// passed. A read failure aborts startup.

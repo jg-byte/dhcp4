@@ -138,6 +138,10 @@ struct Store {
 }
 
 impl LeaseStore for Store {
+    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+        Ok(self.tables.keys().copied().collect())
+    }
+
     fn load(&mut self, iface: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         if self.fail_read {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -196,6 +200,34 @@ fn startup_requires_confirmation_of_expired_lease_cleanup() {
     assert_eq!(err.kind(), io::ErrorKind::StorageFull);
     assert_eq!(store.tables[&lan()].len(), 1);
     drop(Server::try_with_store(options(), &mut store).unwrap());
+    assert_eq!(store.tables[&lan()], []);
+}
+
+#[test]
+fn removed_interface_cleanup_retries_without_serving_packets() {
+    let guest = "guest".parse().unwrap();
+    let only_guest = || ServerOptions::try_new([(guest, fixtures::base_pool_cfg())], None).unwrap();
+    let mut store = with_binding(10, false);
+    let mut server = Server::try_with_store(only_guest(), &mut store).unwrap();
+    let start = fixtures::secs(0);
+    assert_eq!(server.timeout(start), Some(Duration::from_secs(10)));
+    assert_eq!(server.pools().count(), 1);
+    assert_eq!(server.on_packet(lan(), SOURCE, &[], start), Ok(None));
+
+    let expiry = fixtures::secs(10);
+    server.on_timer(expiry);
+    assert!(server.save_error(lan()).is_some());
+    assert_eq!(server.timeout(expiry), Some(Duration::from_secs(5)));
+    let action = server
+        .on_packet(guest, SOURCE, &discover(), expiry)
+        .unwrap();
+    reply(action, guest, MessageType::Offer);
+
+    let retry = fixtures::secs(15);
+    server.on_timer(retry);
+    assert!(server.save_error(lan()).is_none());
+    assert_eq!(server.timeout(retry), None);
+    drop(server);
     assert_eq!(store.tables[&lan()], []);
 }
 

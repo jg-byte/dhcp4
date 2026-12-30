@@ -59,6 +59,24 @@ impl<C: BootClock> FileLeaseStore<C> {
 }
 
 impl<C: BootClock> LeaseStore for FileLeaseStore<C> {
+    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+        let mut interfaces = Vec::new();
+        for entry in self.dir.entries()? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_bytes().strip_suffix(b".leases") else {
+                continue;
+            };
+            let iface = str::from_utf8(name)
+                .ok()
+                .and_then(IfaceName::parse)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid lease file name")
+                })?;
+            interfaces.push(iface);
+        }
+        Ok(interfaces)
+    }
+
     fn load(&mut self, iface: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         let name = format!("{iface}.leases");
         let Some(bytes) = self
