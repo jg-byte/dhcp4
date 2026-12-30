@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/cellrate"]
+default-members = [".", "crates/cellrate"]
+resolver = "3"
+
 [package]
 name = "dhcp4"
 version = "0.3.0"
@@ -16,6 +21,7 @@ categories = ["network-programming", "os::linux-apis"]
 fuzz-support = []
 
 [dependencies]
+cellrate = { path = "crates/cellrate" }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -33,12 +39,15 @@ proptest = { version = "1.12.0", default-features = false, features = ["std", "h
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1.1.7", features = ["mount"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 nonstandard_style = { level = "deny", priority = -1 }
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 mod_module_files = "deny"
 needless_pass_by_ref_mut = "warn"

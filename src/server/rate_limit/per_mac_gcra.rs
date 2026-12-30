@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use cellrate::Buckets;
+
 use super::Gcra;
-use crate::gcra::Buckets;
 use crate::server::MonoTime;
 
 const MAC_BUCKETS: usize = 64;

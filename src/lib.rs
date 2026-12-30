@@ -39,7 +39,6 @@ pub mod config;
 pub mod control;
 #[cfg(target_os = "linux")]
 pub mod dir;
-mod gcra;
 pub mod lease;
 #[cfg(target_os = "linux")]
 pub mod lockdown;

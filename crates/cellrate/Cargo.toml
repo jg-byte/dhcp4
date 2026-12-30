@@ -1,0 +1,10 @@
+[package]
+name = "cellrate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+description = "Allocation-free GCRA rate limiting with caller-supplied time"
+
+[lints]
+workspace = true

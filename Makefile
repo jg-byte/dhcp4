@@ -37,7 +37,7 @@ fmt check-fmt:
 style: STYLE_FILTER = --min-severity warning
 style style-review:
 	$(AST_GREP) scan --config $(STYLE_CONFIG) $(STYLE_FILTER) \
-		--report-style short src tests fuzz/fuzz_targets
+		--report-style short src crates/cellrate/src tests fuzz/fuzz_targets
 
 test-style:
 	$(AST_GREP) test --config $(STYLE_CONFIG) --skip-snapshot-tests

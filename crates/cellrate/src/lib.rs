@@ -28,6 +28,14 @@
 //! Admission updates the budget immediately. A rejected event leaves it
 //! unchanged, so retrying early does not delay the next available event.
 
+#![no_std]
+#![warn(missing_docs)]
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(any(test, kani)),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 mod buckets;
 mod budget;
 #[cfg(kani)]

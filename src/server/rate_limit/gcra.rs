@@ -5,7 +5,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::gcra::Budget;
+use cellrate::Budget;
+
 use crate::server::MonoTime;
 
 /// A packet rate limiter using the Generic Cell Rate Algorithm (GCRA).
