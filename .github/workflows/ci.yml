@@ -103,9 +103,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Install the musl C compiler for bundled SQLite
+      - name: Install the musl C compiler and Z3
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools z3
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +124,9 @@ jobs:
       - name: Run Clippy for musl
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+      - name: Verify the cellrate model
+        if: ${{ !cancelled() }}
+        run: make prove-cellrate
       - name: Build documentation
         if: ${{ !cancelled() }}
         run: make doc
