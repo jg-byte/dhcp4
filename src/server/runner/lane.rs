@@ -75,14 +75,14 @@ pub(super) enum CommitMode {
 }
 
 /// Keep the sender and relay hops with the packet they describe.
-pub(super) struct Incoming<'a> {
+pub(super) struct Incoming<'packet> {
     pub(super) packet: Packet,
-    pub(super) hostname: Option<&'a str>,
+    pub(super) hostname: Option<&'packet str>,
     pub(super) origin: Origin,
 }
 
-impl<'a> Incoming<'a> {
-    pub(super) fn decode(bytes: &'a [u8], source: SocketAddrV4) -> Result<Self, DecodeError> {
+impl<'packet> Incoming<'packet> {
+    pub(super) fn decode(bytes: &'packet [u8], source: SocketAddrV4) -> Result<Self, DecodeError> {
         let (packet, hostname) = crate::wire::decode_server(bytes)?;
         // RFC 2131 section 2 places hops in the fourth byte of the header.
         Ok(Self {

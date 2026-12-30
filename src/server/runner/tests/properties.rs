@@ -22,7 +22,9 @@ use crate::server::{
     LeaseStore, LocalRateLimiter, MonoTime, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
     clock,
 };
-use crate::wire::{self, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Packet};
+use crate::wire::{
+    self, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, OptionOverload, Packet,
+};
 
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
@@ -75,14 +77,14 @@ enum Outgoing {
     Release(Lease),
 }
 
-struct Network<'s> {
-    server: Server<'s, LocalRateLimiter, MemoryStore>,
+struct Network<'store> {
+    server: Server<'store, LocalRateLimiter, MemoryStore>,
     iface: IfaceName,
 }
 
-impl<'s> Network<'s> {
+impl<'store> Network<'store> {
     fn new(
-        store: &'s mut MemoryStore,
+        store: &'store mut MemoryStore,
         server: Ipv4Addr,
         prefix: u8,
         lifetime: u32,
@@ -95,11 +97,11 @@ impl<'s> Network<'s> {
         .unwrap();
         let mut pools = vec![(iface, other)];
         pools.insert(index, (iface, remote_config(server, prefix, lifetime, "")));
-        let options = ServerOptions::new(pools, None)
+        let options = ServerOptions::try_new(pools, None)
             .unwrap()
             .with_arp_probe(true);
         Self {
-            server: Server::with_store(options, store).unwrap(),
+            server: Server::try_with_store(options, store).unwrap(),
             iface,
         }
     }
@@ -148,7 +150,7 @@ impl<'s> Network<'s> {
         };
         assert_eq!(datagram.interface(), self.iface);
         assert_eq!(datagram.target(), expected);
-        let (reply, _) = wire::decode_client(datagram.payload(), false).unwrap();
+        let (reply, _) = wire::decode_client(datagram.payload(), OptionOverload::Reject).unwrap();
         assert_eq!(reply.giaddr, incoming.giaddr);
         assert_eq!(reply.client_id.as_ref(), cfg.client_id);
         Some(reply)

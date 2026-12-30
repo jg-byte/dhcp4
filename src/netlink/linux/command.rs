@@ -267,6 +267,7 @@ impl NetlinkSocket {
 
 impl<T: Transport> NetlinkSocket<T> {
     /// A command socket that exchanges messages through `transport`.
+    #[must_use]
     pub const fn with_transport(transport: T) -> Self {
         Self::with_clock(transport, sys::boot_time)
     }
@@ -965,10 +966,18 @@ impl<T: Transport> NetlinkSocket<T> {
             }
         };
         let routes = self.routes(ifindex).map_err(|e| fail(changed, e.into()))?;
-        for _ in routes.iter().filter(|r| r.is_owned(metric)) {
+        let owned_routes = routes.iter().filter(|r| r.is_owned(metric));
+        for _ in owned_routes {
             // Through any gateway, so the onlink flag cannot keep it.
             let removed = self.delete(|seq| {
-                netlink::build_default_route_msg(None, ifindex.get(), None, false, metric, seq)
+                netlink::build_default_route_msg(
+                    None,
+                    ifindex.get(),
+                    None,
+                    /* onlink */ false,
+                    metric,
+                    seq,
+                )
             });
             match removed {
                 // Whether an unknown one went, the dump below tells.
@@ -989,7 +998,8 @@ impl<T: Transport> NetlinkSocket<T> {
         let addresses = self
             .addresses(ifindex)
             .map_err(|e| fail(changed, e.into()))?;
-        for address in addresses.iter().filter(|a| a.is_owned()) {
+        let owned_addresses = addresses.iter().filter(|a| a.is_owned());
+        for address in owned_addresses {
             match self.delete_owned_address(ifindex, address.ip, address.prefix_len) {
                 Ok(()) => changed = true,
                 Err(e) => {

@@ -4,6 +4,7 @@
 
 use std::error::Error;
 use std::io;
+use std::net::UdpSocket;
 use std::path::Path;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;
 use crate::netlink::linux as netlink_linux;
 use crate::server::activation::{self, Inherited, SocketRole};
-use crate::server::runner::Server;
+use crate::server::runner::{Lane, Server};
 use crate::server::{BootClock, FileLeaseStore, LeaseStore, RateLimiter, SqliteLeaseStore};
 use crate::sys::Shutdown;
 use crate::wire::DHCP_SERVER_PORT;
@@ -54,7 +55,7 @@ fn boot_id() -> String {
 pub fn run_with<L: RateLimiter>(args: ServerOptions<L>) -> Result<(), Box<dyn Error>> {
     // First, before anything else opens a descriptor that could land on fd 3.
     let inherited = activation::inherited()?;
-    run_lanes(args, inherited, Vec::new(), None)
+    run_lanes(args, inherited, Vec::new())
 }
 
 /// [`run_with`], first making the listeners `dhcp4d` needs, unless a launcher
@@ -98,124 +99,147 @@ pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Err
                 .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
         }
     }
-    run_lanes(args, inherited, listeners, None)
+    run_lanes(args, inherited, listeners)
 }
 
 /// Leases name the network's devices: only the server may read them.
 const LEASE_DIR_MODE: u32 = 0o700;
 
 /// [`run_with`], using the supplied store for all persistence.
-pub fn run_with_lease_store<L: RateLimiter>(
+pub fn run_with_lease_store<L: RateLimiter, S: LeaseStore + ?Sized>(
     args: ServerOptions<L>,
-    store: &mut dyn LeaseStore,
+    store: &mut S,
 ) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
-    run_lanes(args, inherited, Vec::new(), Some(store))
+    BoundServer::bind(args, inherited, Vec::new())?.serve(Some(store))
 }
 
-/// `listeners` are the Unix sockets this process made itself, if it inherited
-/// no sockets.
 fn run_lanes<L: RateLimiter>(
-    options: ServerOptions<L>,
+    mut options: ServerOptions<L>,
     inherited: Option<Vec<Inherited>>,
     listeners: Vec<Inherited>,
-    store: Option<&mut dyn LeaseStore>,
 ) -> Result<(), Box<dyn Error>> {
-    let features = options.features();
-    let pools = options.pools;
-    let activated = inherited.is_some();
-    let mut provided = inherited.unwrap_or(listeners);
-    let shutdown = Shutdown::new()?;
-    let lanes = engine::group(pools);
-    for (role, _) in &provided {
-        match role {
-            SocketRole::Dhcp(iface) if lanes.iter().any(|lane| lane.iface == *iface) => {}
-            SocketRole::Dhcp(iface) => {
-                return Err(
-                    format!("{iface}: inherited socket for an unconfigured interface").into(),
-                );
-            }
-            SocketRole::Arp(_) | SocketRole::Packet(_) | SocketRole::NetHelper => {
-                return Err(format!(
-                    "{role}: belongs to a helper (dhcp4arp, dhcp4net), not dhcp4d"
-                )
-                .into());
-            }
-            SocketRole::ArpIpc if features.arp_probe => {}
-            SocketRole::ArpIpc => {
-                return Err(format!(
-                    "{role}: inherited ARP helper channel, but ARP probing is not enabled"
-                )
-                .into());
-            }
-            SocketRole::Control if features.control => {}
-            SocketRole::Control => {
-                return Err(format!(
-                    "{role}: inherited management listener, but management is not enabled"
-                )
-                .into());
-            }
+    let storage = options.storage.take();
+    let server = BoundServer::bind(options, inherited, listeners)?;
+    // Bind sockets and drop capabilities before opening either lease store.
+    match storage {
+        None => server.serve::<dyn LeaseStore>(None),
+        Some((dir, LeaseBackend::Sqlite)) => {
+            let mut store = SqliteLeaseStore::open(&dir, boot_id(), SystemBootClock)?;
+            server.serve(Some(&mut store))
+        }
+        Some((dir, LeaseBackend::File)) => {
+            let mut store = FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?;
+            server.serve(Some(&mut store))
         }
     }
-    let mut take = |wanted| {
-        let at = provided.iter().position(|(role, _)| *role == wanted)?;
-        Some(provided.swap_remove(at).1)
-    };
-    let helper = if features.arp_probe {
-        let fd = take(SocketRole::ArpIpc)
-            .ok_or("ARP probing needs the ARP helper's channel, inherited as arp-ipc")?;
-        Some(if let Some(endpoint) = options.arp_helper {
-            if rustix::process::getuid().as_raw() != endpoint.server_uid {
-                return Err("dhcp4d must run as arpHelper.serverUid".into());
+}
+
+/// The sockets and pools are in the same interface order. No leases have
+/// been loaded and no packets can be processed until serving starts.
+struct BoundServer<L> {
+    lanes: Vec<Lane<L>>,
+    sockets: Vec<UdpSocket>,
+    helper: Option<Helper>,
+    management: Option<Management>,
+    shutdown: Shutdown,
+}
+
+impl<L: RateLimiter> BoundServer<L> {
+    fn bind(
+        options: ServerOptions<L>,
+        inherited: Option<Vec<Inherited>>,
+        listeners: Vec<Inherited>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let features = options.features();
+        let pools = options.pools;
+        let activated = inherited.is_some();
+        let mut provided = inherited.unwrap_or(listeners);
+        let shutdown = Shutdown::try_new()?;
+        let lanes = engine::group(pools);
+        for (role, _) in &provided {
+            match role {
+                SocketRole::Dhcp(iface) if lanes.iter().any(|lane| lane.iface == *iface) => {}
+                SocketRole::Dhcp(iface) => {
+                    return Err(
+                        format!("{iface}: inherited socket for an unconfigured interface").into(),
+                    );
+                }
+                SocketRole::Arp(_) | SocketRole::Packet(_) | SocketRole::NetHelper => {
+                    return Err(format!(
+                        "{role}: belongs to a helper (dhcp4arp, dhcp4net), not dhcp4d"
+                    )
+                    .into());
+                }
+                SocketRole::ArpIpc if features.arp_probe => {}
+                SocketRole::ArpIpc => {
+                    return Err(format!(
+                        "{role}: inherited ARP helper channel, but ARP probing is not enabled"
+                    )
+                    .into());
+                }
+                SocketRole::Control if features.control => {}
+                SocketRole::Control => {
+                    return Err(format!(
+                        "{role}: inherited management listener, but management is not enabled"
+                    )
+                    .into());
+                }
             }
-            let listener = seqpacket::adopt_listener_at(fd, &endpoint.socket)
-                .map_err(|e| format!("arp-ipc: {e}"))?;
-            Helper::listening(listener, endpoint.helper_uid)
-        } else {
-            let channel = seqpacket::adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?;
-            Helper::new(channel)
-        })
-    } else {
-        None
-    };
-    let management = Management::open(features, take(SocketRole::Control))?;
-    let mut sockets = Vec::with_capacity(lanes.len());
-    for lane in &lanes {
-        let iface = lane.iface;
-        let socket = if activated {
-            let fd = take(SocketRole::Dhcp(iface))
-                .ok_or_else(|| format!("{iface}: no inherited socket in LISTEN_FDNAMES"))?;
-            netlink_linux::adopt_iface_udp(fd, &iface, DHCP_SERVER_PORT)
-                .map_err(|e| format!("{iface}: inherited socket: {e}"))?
-        } else {
-            netlink_linux::bind_iface_udp(&iface, DHCP_SERVER_PORT, None)
-                .map_err(|e| format!("{iface}: bind :{DHCP_SERVER_PORT}: {e}"))?
+        }
+        let mut take = |wanted| {
+            let at = provided.iter().position(|(role, _)| *role == wanted)?;
+            Some(provided.swap_remove(at).1)
         };
-        socket.set_nonblocking(true)?;
-        sockets.push(socket);
-    }
-    if !activated {
-        crate::privileges::keep_only(CapabilitySet::empty())
-            .map_err(|e| format!("dropping capabilities: {e}"))?;
-    }
-    // Open storage only after dropping the socket capabilities.
-    let mut configured: Box<dyn LeaseStore>;
-    let store = match (store, options.storage) {
-        (Some(custom), _) => Some(custom),
-        (None, None) => None,
-        (None, Some((dir, backend))) => {
-            configured = match backend {
-                LeaseBackend::Sqlite => {
-                    Box::new(SqliteLeaseStore::open(&dir, boot_id(), SystemBootClock)?)
+        let helper = if features.arp_probe {
+            let fd = take(SocketRole::ArpIpc)
+                .ok_or("ARP probing needs the ARP helper's channel, inherited as arp-ipc")?;
+            Some(if let Some(endpoint) = options.arp_helper {
+                if rustix::process::getuid().as_raw() != endpoint.server_uid {
+                    return Err("dhcp4d must run as arpHelper.serverUid".into());
                 }
-                LeaseBackend::File => {
-                    Box::new(FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?)
-                }
+                let listener = seqpacket::adopt_listener_at(fd, &endpoint.socket)
+                    .map_err(|e| format!("arp-ipc: {e}"))?;
+                Helper::listening(listener, endpoint.helper_uid)
+            } else {
+                let channel = seqpacket::adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?;
+                Helper::new(channel)
+            })
+        } else {
+            None
+        };
+        let management = Management::open(features, take(SocketRole::Control))?;
+        let mut sockets = Vec::with_capacity(lanes.len());
+        for lane in &lanes {
+            let iface = lane.iface;
+            let socket = if activated {
+                let fd = take(SocketRole::Dhcp(iface))
+                    .ok_or_else(|| format!("{iface}: no inherited socket in LISTEN_FDNAMES"))?;
+                netlink_linux::adopt_iface_udp(fd, &iface, DHCP_SERVER_PORT)
+                    .map_err(|e| format!("{iface}: inherited socket: {e}"))?
+            } else {
+                netlink_linux::bind_iface_udp(&iface, DHCP_SERVER_PORT, None)
+                    .map_err(|e| format!("{iface}: bind :{DHCP_SERVER_PORT}: {e}"))?
             };
-            Some(configured.as_mut())
+            socket.set_nonblocking(true)?;
+            sockets.push(socket);
         }
-    };
-    let server = Server::start(lanes, features.arp_probe, store)?;
-    Runner::new(server, &sockets).run(helper, management, &shutdown)?;
-    Ok(())
+        if !activated {
+            crate::privileges::keep_only(CapabilitySet::empty())
+                .map_err(|e| format!("dropping capabilities: {e}"))?;
+        }
+        Ok(Self {
+            lanes,
+            sockets,
+            helper,
+            management,
+            shutdown,
+        })
+    }
+
+    fn serve<S: LeaseStore + ?Sized>(self, store: Option<&mut S>) -> Result<(), Box<dyn Error>> {
+        let server = Server::start(self.lanes, self.helper.is_some(), store)?;
+        Runner::new(server, &self.sockets).run(self.helper, self.management, &self.shutdown)?;
+        Ok(())
+    }
 }

@@ -31,7 +31,8 @@ impl Snapshot {
         let mut age = None;
         let mut rows = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (i, line) in text.lines().enumerate() {
+        let lines = text.lines().enumerate();
+        for (i, line) in lines {
             let invalid = || Error::new(InvalidData, format!("invalid lease file line {}", i + 1));
             if i == 0
                 && let Some(header) = line.strip_prefix("#boot ")

@@ -72,7 +72,8 @@ impl Claim {
 impl<L> Pool<L> {
     /// Queue deletions without losing the storage keys needed for a retry.
     pub(super) fn mark_expired(&mut self, now: MonoTime) {
-        for (index, slot) in self.slots.iter().enumerate() {
+        let slots = self.slots.iter().enumerate();
+        for (index, slot) in slots {
             if slot.lease.durable_lifetime().is_some_and(|t| t.passed(now)) {
                 self.pending.insert(self.ip_of(index));
             }

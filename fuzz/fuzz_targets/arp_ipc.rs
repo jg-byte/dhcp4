@@ -317,7 +317,8 @@ fuzz_target!(|ops: Vec<Op>| {
         open: HashMap::new(),
         now: Duration::ZERO,
     };
-    for op in ops.into_iter().take(MAX_OPS) {
+    let operations = ops.into_iter().take(MAX_OPS);
+    for op in operations {
         match op {
             Op::RawRequest(bytes) => {
                 if let Ok(request) = Request::decode(&bytes) {

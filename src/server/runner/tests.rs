@@ -460,7 +460,10 @@ fn names_follow_only_acknowledged_bindings_and_never_enter_snapshots() {
     let ip = reserved.get();
     let mac = client_mac(1);
     lane.pools[0]
-        .replace_reservations(vec![(mac, reserved)], clock::secs(0))
+        .set_reservations(
+            vec![crate::test_support::reservation(mac, reserved)],
+            clock::secs(0),
+        )
         .unwrap();
     let id = ClientId::from_bytes(&[1, 2, 3]).unwrap();
     let label = Hostname::parse("office-printer").unwrap();
@@ -988,7 +991,8 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
                 (3, _) => {
                     server.restart(random(2) == 0);
                     restarts += 1;
-                    for (holder, lease) in held.iter().enumerate() {
+                    let held_addresses = held.iter().enumerate();
+                    for (holder, lease) in held_addresses {
                         if let Some((ip, until)) = *lease {
                             let left = until.saturating_sub(t);
                             server.assert_durable((ip, client_mac(holder), left), &context);
@@ -1002,7 +1006,8 @@ fn acknowledged_leases_survive_failed_saves_and_restarts() {
             match answer.map(|a| (a.msg_type, a.yiaddr)) {
                 Some((MessageType::Ack, ip)) => {
                     acks += 1;
-                    for (other, theirs) in held.iter().enumerate() {
+                    let held_addresses = held.iter().enumerate();
+                    for (other, theirs) in held_addresses {
                         assert!(
                             other == c || theirs.is_none_or(|(theirs, _)| theirs != ip),
                             "{context}: {ip} acknowledged to clients {c} and {other}"
@@ -1064,7 +1069,10 @@ fn changed_reservation_waits_for_the_previous_lease() {
     server
         .cfg
         .reservations
-        .push((next.mac, server.cfg.pool_start));
+        .push(crate::test_support::reservation(
+            next.mac,
+            server.cfg.pool_start,
+        ));
     server.restart(true);
 
     // Neither a fresh offer, a probe nor an INIT-REBOOT can take the address.
@@ -1103,7 +1111,10 @@ fn moved_reservation_keeps_the_old_ip_until_its_holder_releases_it() {
     server
         .cfg
         .reservations
-        .push((original.mac, server.cfg.pool_end));
+        .push(crate::test_support::reservation(
+            original.mac,
+            server.cfg.pool_end,
+        ));
     server.restart(false);
     let other = Packet {
         mac: client_mac(1),
@@ -1194,7 +1205,10 @@ fn idle_expiry_prunes_the_snapshot_without_shortening_other_grants() {
     server
         .cfg
         .reservations
-        .push((client_mac(1), server.cfg.pool_start));
+        .push(crate::test_support::reservation(
+            client_mac(1),
+            server.cfg.pool_start,
+        ));
     // The displaced lease outlives another device on the same interface.
     writeln!(
         server.store.tables.get_mut(&iface).unwrap().0,

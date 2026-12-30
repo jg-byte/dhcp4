@@ -19,13 +19,13 @@ use super::{
 
 /// Optional client identity options (all `None` by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ClientIdentity<'a> {
+pub struct ClientIdentity<'config> {
     /// Host name (Option 12).
-    pub hostname: Option<&'a Hostname>,
+    pub hostname: Option<&'config Hostname>,
     /// Vendor class (Option 60).
-    pub vendor_class: Option<&'a VendorClass>,
+    pub vendor_class: Option<&'config VendorClass>,
     /// Client identifier (Option 61).
-    pub client_id: Option<&'a ClientId>,
+    pub client_id: Option<&'config ClientId>,
 }
 
 /// Fixed-size buffer writer so encoding never allocates or panics.
@@ -321,9 +321,9 @@ pub fn encode_decline(
 
 /// Server reply options encoded into `DHCPOFFER` / `DHCPACK` / `DHCPNAK`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReplyOptions<'a> {
+pub struct ReplyOptions<'reply> {
     /// Client identifier to return to the client (Option 61).
-    pub client_id: Option<&'a ClientId>,
+    pub client_id: Option<&'reply ClientId>,
     /// Message type (Option 53).
     pub msg_type: MessageType,
     /// The server's address (Option 54).
@@ -333,19 +333,19 @@ pub struct ReplyOptions<'a> {
     /// Default gateway (Option 3).
     pub router: Option<Ipv4Addr>,
     /// DNS servers (Option 6).
-    pub dns_servers: &'a [Ipv4Addr],
+    pub dns_servers: &'reply [Ipv4Addr],
     /// NTP servers (Option 42).
-    pub ntp_servers: &'a [Ipv4Addr],
+    pub ntp_servers: &'reply [Ipv4Addr],
     /// Domain name (Option 15).
-    pub domain_name: Option<&'a DomainName>,
+    pub domain_name: Option<&'reply DomainName>,
     /// Interface MTU (Option 26).
     pub mtu: Option<Mtu>,
     /// Lease duration in seconds (Option 51).
     pub lease_time: Option<u32>,
     /// Optional RFC 9463 Option 162 (DNR encrypted DNS) encoded payload.
-    pub dnr: Option<&'a DnrOption>,
+    pub dnr: Option<&'reply DnrOption>,
     /// Optional RFC 3046 Option 82 payload to echo verbatim (placed last before END).
-    pub relay_agent_info: Option<&'a [u8]>,
+    pub relay_agent_info: Option<&'reply [u8]>,
     /// RFC 2131 Section 4.1 relay agent IP (`giaddr`) copied verbatim from the client request.
     pub giaddr: Ipv4Addr,
 }

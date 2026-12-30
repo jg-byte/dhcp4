@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::{
     Lifetime, LocalRateLimiter, MAX_POOL_SIZE, MAX_RELAY_HOPS, MonoTime, PoolConfig, PoolError,
-    RateLimiter, persistence,
+    RateLimiter, Reservation, persistence,
 };
 use crate::lease::UnicastIpv4;
 use crate::wire::{ClientId, MAX_PACKET_LEN, Packet};
@@ -52,9 +52,9 @@ impl Client {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) enum ClientKey<'a> {
+pub(super) enum ClientKey<'identity> {
     Hardware([u8; 6]),
-    Identifier(&'a ClientId),
+    Identifier(&'identity ClientId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +119,12 @@ pub(super) enum Lease {
 /// An input to a slot's state machine ([`Slot::on`]), carrying what its
 /// transition needs: the client it comes from, and for a binding its lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LeaseEvent<'a> {
+pub(super) enum LeaseEvent<'request> {
     /// Offer the address to the client.
-    Offer(&'a Client),
+    Offer(&'request Client),
     /// Hold the free address for the client while probe `id` runs.
     Probe {
-        client: &'a Client,
+        client: &'request Client,
         id: ProbeId,
     },
     /// Probe `id` ended with `outcome`.
@@ -132,16 +132,16 @@ pub(super) enum LeaseEvent<'a> {
         id: ProbeId,
         outcome: ProbeOutcome,
     },
-    Bind(&'a Client, Lifetime),
+    Bind(&'request Client, Lifetime),
     Restore {
-        client: &'a Client,
+        client: &'request Client,
         lifetime: Lifetime,
         eligible: bool,
     },
-    Release(&'a Client),
-    Decline(&'a Client),
+    Release(&'request Client),
+    Decline(&'request Client),
     /// The client took another address.
-    Supersede(&'a Client),
+    Supersede(&'request Client),
 }
 
 /// How a client's DISCOVER is answered.
@@ -184,6 +184,7 @@ pub enum ReplyTarget {
 
 /// Unsuccessful address allocations over the lifetime of one pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AllocationStats {
     /// Searches that exhausted the dynamic range, included in `failures`.
     pub exhaustions: u64,
@@ -404,7 +405,8 @@ impl<L: RateLimiter> Pool<L> {
         if !(1..=MAX_RELAY_HOPS).contains(&cfg.relay_hops) {
             return Err(PoolError::RelayHops);
         }
-        for (i, relay) in cfg.relays.iter().enumerate() {
+        let relays = cfg.relays.iter().enumerate();
+        for (i, relay) in relays {
             let gateway = relay.gateway;
             if !subnet.contains_host(gateway.get()) || gateway == cfg.server_id.address() {
                 return Err(PoolError::Host("relay gateway", gateway));
@@ -432,15 +434,15 @@ impl<L: RateLimiter> Pool<L> {
             slots[idx].dynamic = false;
         }
         let mut extra_reserved = Vec::with_capacity(extra_count);
-        for &(m, ip) in &cfg.reservations {
+        for &Reservation { mac, ip } in &cfg.reservations {
             if range.contains(&ip.get()) {
                 let idx = usize::try_from(u32::from(ip.get()) - start)
                     .map_err(|_| PoolError::Capacity)?;
-                slots[idx].reserved_for = Some(m);
+                slots[idx].reserved_for = Some(mac.get());
             } else {
                 extra_reserved.push(ip.get());
                 slots.push(Slot {
-                    reserved_for: Some(m),
+                    reserved_for: Some(mac.get()),
                     ..Slot::FREE
                 });
             }
@@ -546,7 +548,8 @@ impl<L> Pool<L> {
             return false;
         }
 
-        for (index, slot) in self.slots.iter().enumerate() {
+        let slots = self.slots.iter().enumerate();
+        for (index, slot) in slots {
             let ip = self.ip_of(index);
             if (slot.assignable()
                 && (ip == self.cfg.server_id.get()
@@ -565,7 +568,8 @@ impl<L> Pool<L> {
                 .cfg
                 .reservations
                 .iter()
-                .find_map(|&(mac, reserved_ip)| (reserved_ip.get() == ip).then_some(mac));
+                .find(|entry| entry.ip.get() == ip)
+                .map(|entry| entry.mac.get());
             if slot.reserved_for != owner {
                 return false;
             }

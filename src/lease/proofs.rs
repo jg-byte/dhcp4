@@ -4,11 +4,13 @@
 
 use std::net::Ipv4Addr;
 
-use super::{MAX_LEASE_SECS, MIN_LEASE_SECS, MIN_RENEW_RETRY_SECS, PrefixLen, UnicastIpv4};
+use super::{
+    LeaseTimers, MAX_LEASE_SECS, MIN_LEASE_SECS, MIN_RENEW_RETRY_SECS, PrefixLen, UnicastIpv4,
+};
 use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 /// For every input: `mask_to_prefix` accepts exactly the contiguous masks of 8 to
-/// 32 bits; `compute_timers` rejects leases below the minimum, clamps those above
+/// 32 bits; `LeaseTimers::new` rejects leases below the minimum, clamps those above
 /// the maximum and keeps the timers in order; and retry delays stay in range and
 /// round as documented. Unit tests check that the server's T1 and T2 are used.
 #[kani::proof]
@@ -37,11 +39,11 @@ fn accepted_lease_is_valid_and_timers_ordered() {
     let raw_lease: u32 = kani::any();
     let h1: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
     let h2: Option<u32> = if kani::any() { Some(kani::any()) } else { None };
-    match super::compute_timers(raw_lease, h1, h2) {
+    match LeaseTimers::new(raw_lease, h1, h2) {
         None => {
             assert!(raw_lease < MIN_LEASE_SECS);
         }
-        Some((lease, t1, t2)) => {
+        Some(LeaseTimers { lease, t1, t2 }) => {
             assert!(raw_lease >= MIN_LEASE_SECS);
             assert_eq!(lease, raw_lease.min(MAX_LEASE_SECS));
             assert!(t1 > 0 && t1 < t2 && t2 < lease);

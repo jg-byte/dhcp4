@@ -38,9 +38,9 @@ impl Staged {
 }
 
 /// Standalone pools and memory-only servers publish immediately.
-pub(super) enum Target<'a> {
+pub(super) enum Target<'transaction> {
     Live,
-    Transaction(&'a mut Staged),
+    Transaction(&'transaction mut Staged),
 }
 
 impl Target<'_> {

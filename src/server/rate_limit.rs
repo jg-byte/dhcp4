@@ -3,7 +3,7 @@
 //! Request admission for DHCPv4 pools.
 //!
 //! Supply a [`RateLimiter`] to [`Pool::try_with_rate_limiter`](super::Pool::try_with_rate_limiter)
-//! or a factory to [`ServerOptions::with_rate_limiters`](crate::config::ServerOptions::with_rate_limiters).
+//! or a factory to [`ServerOptions::try_with_rate_limiters`](crate::config::ServerOptions::try_with_rate_limiters).
 //! The default policy keeps one fixed-size set of budgets per pool.
 
 mod gcra;

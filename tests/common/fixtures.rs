@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dhcp4::client::{BootTime, Received, Session, Timer, TimerInput, TransactionId, Transmission};
 use dhcp4::lease::{Lease, UnicastIpv4};
-use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
+use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay, Reservation};
 use dhcp4::wire::{DnrOption, DomainName, Mtu, Packet};
 
 pub fn at(secs: u64) -> BootTime {
@@ -90,7 +90,10 @@ pub fn base_pool_cfg() -> PoolConfig {
         preserve_client_name: false,
         exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))],
+        reservations: vec![
+            Reservation::try_new([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))
+                .expect("valid test reservation"),
+        ],
     }
 }
 
@@ -104,7 +107,8 @@ pub fn exec_activated(
 ) -> std::io::Error {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    for (i, (_, fd)) in sockets.iter().enumerate() {
+    let descriptors = sockets.iter().enumerate();
+    for (i, (_, fd)) in descriptors {
         let expected = 3 + i32::try_from(i).unwrap();
         assert_eq!(
             fd.as_raw_fd(),

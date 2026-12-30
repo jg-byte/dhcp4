@@ -486,6 +486,7 @@ impl Refusal {
 
 /// Why a message is not one this protocol defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The message is too short or too long.
     #[error("wrong length")]
@@ -683,7 +684,8 @@ impl Response {
         let (kind, count, next, withheld) = match self {
             Self::Status(status) => {
                 let mut body = [0; STATUS_LEN];
-                for (i, part) in status.version.iter().enumerate() {
+                let version_bytes = status.version.iter().enumerate();
+                for (i, part) in version_bytes {
                     body[2 * i..2 * i + 2].copy_from_slice(&part.to_be_bytes());
                 }
                 body[8..16].copy_from_slice(&status.uptime.as_secs().to_be_bytes());
@@ -735,7 +737,8 @@ impl Response {
                     record[21] = u8::from(pool.relay);
                     record[24..28].copy_from_slice(&pool.start.octets());
                     record[28..32].copy_from_slice(&pool.end.octets());
-                    for (i, count) in pool.counts.fields().iter().enumerate() {
+                    let count_fields = pool.counts.fields().into_iter().enumerate();
+                    for (i, count) in count_fields {
                         record[32 + 2 * i..34 + 2 * i].copy_from_slice(&count.to_be_bytes());
                     }
                     out.extend_from_slice(&record);
@@ -813,7 +816,8 @@ impl Response {
                     return Err(DecodeError::Length);
                 }
                 let mut fields = [0; 12];
-                for (field, chunk) in fields.iter_mut().zip(body.as_chunks::<8>().0) {
+                let encoded_fields = fields.iter_mut().zip(body.as_chunks::<8>().0);
+                for (field, chunk) in encoded_fields {
                     *field = u64::from_be_bytes(*chunk);
                 }
                 Self::Statistics(Statistics::from_fields(fields))
@@ -885,7 +889,8 @@ fn decode_pool_statistics(r: &[u8]) -> Option<PoolStatistics> {
 
 fn decode_pool(r: &[u8]) -> Option<Pool> {
     let mut counts = [0; 6];
-    for (i, count) in counts.iter_mut().enumerate() {
+    let counters = counts.iter_mut().enumerate();
+    for (i, count) in counters {
         *count = get_u16(&r[32 + 2 * i..]);
     }
     Some(Pool {

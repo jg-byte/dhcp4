@@ -22,11 +22,12 @@ impl Options {
     /// # Errors
     ///
     /// No interface, one named twice, or one with no address.
-    pub fn new(links: Vec<(IfaceName, Allowed)>) -> Result<Self, String> {
+    pub fn try_new(links: Vec<(IfaceName, Allowed)>) -> Result<Self, String> {
         if links.is_empty() {
             return Err("no interface to probe on".into());
         }
-        for (i, (iface, allowed)) in links.iter().enumerate() {
+        let indexed_links = links.iter().enumerate();
+        for (i, (iface, allowed)) in indexed_links {
             if links[..i].iter().any(|(other, _)| other == iface) {
                 return Err(format!("{iface}: allowed more than once"));
             }
@@ -63,7 +64,7 @@ impl Options {
                 ));
             }
         }
-        let mut options = Self::new(links)?;
+        let mut options = Self::try_new(links)?;
         options.endpoint = server.arp_helper().cloned();
         Ok(options)
     }

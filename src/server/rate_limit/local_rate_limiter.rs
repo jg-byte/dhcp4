@@ -8,14 +8,19 @@ use crate::server::MonoTime;
 
 /// Default pacing for the whole pool: a 15 ms emission interval (~66 pkt/s)
 /// with a 64-packet burst.
-pub const DEFAULT_GCRA: Gcra = Gcra::new(Duration::from_millis(15), NonZeroU32::new(64).unwrap())
-    .expect("the default burst fits in a Duration");
+pub const DEFAULT_GCRA: Gcra = Gcra::new(
+    Duration::from_millis(15),
+    NonZeroU32::new(64).expect("the pool burst is nonzero"),
+)
+.expect("the default burst fits in a Duration");
 
 /// Default interval for each MAC bucket is 250 ms (4 packets per second)
 /// with an initial burst of 8 packets.
-pub const DEFAULT_PER_MAC_GCRA: Gcra =
-    Gcra::new(Duration::from_millis(250), NonZeroU32::new(8).unwrap())
-        .expect("the default burst fits in a Duration");
+pub const DEFAULT_PER_MAC_GCRA: Gcra = Gcra::new(
+    Duration::from_millis(250),
+    NonZeroU32::new(8).expect("the per-MAC burst is nonzero"),
+)
+.expect("the default burst fits in a Duration");
 
 /// Decides whether a request may be answered, charging its sender's budget.
 ///
@@ -24,6 +29,7 @@ pub const DEFAULT_PER_MAC_GCRA: Gcra =
 /// Implementations run on the event loop and should avoid blocking.
 pub trait RateLimiter {
     /// Whether a request from `mac` arriving at `now` may be answered.
+    #[must_use]
     fn admit(&mut self, mac: [u8; 6], now: MonoTime) -> bool;
 }
 

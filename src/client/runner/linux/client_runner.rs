@@ -30,7 +30,7 @@ use crate::netlink::{IfIndex, IfaceName, LinkQuery};
 use crate::privileges;
 use crate::server::activation::{self, Inherited};
 use crate::sys::{self, Renewals, Shutdown};
-use crate::wire::{self, ClientIdentity, ResolverOptions, UnicastMac};
+use crate::wire::{self, ClientIdentity, OptionOverload, ResolverOptions, UnicastMac, WanOptions};
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
@@ -79,13 +79,13 @@ impl ConflictBackoff {
     }
 }
 
-struct ClientRunner<'a> {
-    iface: &'a IfaceName,
+struct ClientRunner<'config> {
+    iface: &'config IfaceName,
     ifindex: IfIndex,
     mac: [u8; 6],
-    id: ClientIdentity<'a>,
+    id: ClientIdentity<'config>,
     prl: &'static [u8],
-    accept_overload: bool,
+    overload: OptionOverload,
     lease_file: Option<DirFile>,
     resolver: Resolver,
     network: Network,
@@ -94,7 +94,7 @@ struct ClientRunner<'a> {
     renewals: Renewals,
     last_renewal: Option<Instant>,
     sockets: Sockets,
-    session: Session<'a>,
+    session: Session<'config>,
     epoch: Instant,
     pacer: PacerState,
     backoff: ConflictBackoff,
@@ -253,7 +253,7 @@ impl ClientRunner<'_> {
         let Some(bytes) = self.sockets.recv(self.session.state(), buf) else {
             return Ok(());
         };
-        let Ok((packet, resolver)) = wire::decode_client(bytes, self.accept_overload) else {
+        let Ok((packet, resolver)) = wire::decode_client(bytes, self.overload) else {
             return Ok(());
         };
         let previous = self.session.applied();
@@ -497,8 +497,8 @@ pub(in crate::client::runner) fn run_as(
 const RUN_DIR_MODE: u32 = 0o755;
 
 fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
-    let shutdown = Shutdown::new()?;
-    let renewals = Renewals::new()?;
+    let shutdown = Shutdown::try_new()?;
+    let renewals = Renewals::try_new()?;
     // Open each file's directory once; later access goes through it.
     let open = |path: &Path| {
         DirFile::open(path).map_err(|e| format!("opening the directory of {}: {e}", path.display()))
@@ -528,16 +528,7 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             .map_err(|e| format!("reading {} (index {ifindex}): {e}", args.iface))
     };
     let mut network = Network::open(args, ifindex, state_file)?;
-    if let Some(requested) = args.mac
-        && link.address.and_then(UnicastMac::new) != Some(requested)
-    {
-        network
-            .set_mac(requested)
-            .map_err(|e| format!("setting MAC on {}: {e}", args.iface))?;
-    }
-    network
-        .set_link_up()
-        .map_err(|e| format!("bringing {} up: {e}", args.iface))?;
+    network.bring_up(args, link.address.and_then(UnicastMac::new))?;
     let mac = read_link(&mut netlink)?
         .address
         .and_then(UnicastMac::new)
@@ -573,8 +564,16 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             vendor_class: args.vendor_class.as_ref(),
             client_id: args.client_id.as_ref(),
         },
-        prl: wire::wan_prl(args.accept_mtu, args.lease_file.is_some()),
-        accept_overload: args.accept_overload,
+        prl: WanOptions {
+            mtu: args.accept_mtu,
+            resolver: args.lease_file.is_some(),
+        }
+        .parameter_list(),
+        overload: if args.accept_overload {
+            OptionOverload::Accept
+        } else {
+            OptionOverload::Reject
+        },
         lease_file,
         resolver: Resolver::default(),
         network,

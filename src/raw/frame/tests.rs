@@ -180,7 +180,8 @@ fn corrupting_any_header_or_payload_byte_is_rejected() {
         Some(payload.as_slice())
     );
     let payload_start = IPV4_HEADER_LEN + UDP_HEADER_LEN;
-    for index in (0..IPV4_HEADER_LEN).chain(payload_start..frame.len()) {
+    let covered_bytes = (0..IPV4_HEADER_LEN).chain(payload_start..frame.len());
+    for index in covered_bytes {
         for mask in 1..=u8::MAX {
             let mut corrupt = frame.clone();
             corrupt[index] ^= mask;

@@ -19,7 +19,7 @@ mod options;
 mod packet;
 mod types;
 
-pub use decoder::{ResolverOptions, decode, decode_client, decode_server};
+pub use decoder::{OptionOverload, ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
 pub use encoder::{
     ClientIdentity, ReplyOptions, encode_decline, encode_discover, encode_release, encode_reply,
@@ -27,7 +27,7 @@ pub use encoder::{
 };
 pub(crate) use options::RawTlvIter;
 #[cfg(any(target_os = "linux", test))]
-pub(crate) use options::wan_prl;
+pub(crate) use options::WanOptions;
 pub use options::{
     CLIENT_PRL_WITH_MTU, DEFAULT_CLIENT_PRL, OPT_CLIENT_ID, OPT_DNS_SERVER, OPT_DOMAIN_NAME,
     OPT_END, OPT_HOSTNAME, OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU,

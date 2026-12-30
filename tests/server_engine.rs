@@ -28,7 +28,7 @@ fn lan() -> IfaceName {
 fn options() -> ServerOptions {
     let mut cfg = fixtures::base_pool_cfg();
     cfg.preserve_client_name = true;
-    ServerOptions::new(
+    ServerOptions::try_new(
         [
             (lan(), cfg),
             ("guest".parse().unwrap(), fixtures::base_pool_cfg()),
@@ -69,8 +69,8 @@ fn start_probe(server: &mut Server<'_>, time: u64) -> ProbeRequest {
 
 #[test]
 fn identical_probes_belong_to_the_issuing_server() {
-    let mut first = Server::new(options().with_arp_probe(true)).unwrap();
-    let mut second = Server::new(options().with_arp_probe(true)).unwrap();
+    let mut first = Server::try_new(options().with_arp_probe(true)).unwrap();
+    let mut second = Server::try_new(options().with_arp_probe(true)).unwrap();
     let a = start_probe(&mut first, 0);
     let b = start_probe(&mut second, 0);
     let ip = b.addr();
@@ -95,7 +95,7 @@ fn identical_probes_belong_to_the_issuing_server() {
 
 #[test]
 fn cancelled_and_late_results_cannot_complete_a_replacement_probe() {
-    let mut server = Server::new(options().with_arp_probe(true)).unwrap();
+    let mut server = Server::try_new(options().with_arp_probe(true)).unwrap();
     let stale = start_probe(&mut server, 0);
     server.cancel_probes(fixtures::secs(1));
     let late = start_probe(&mut server, 1);
@@ -192,10 +192,10 @@ fn with_binding(remaining: u64, uncertain: bool) -> Store {
 #[test]
 fn startup_requires_confirmation_of_expired_lease_cleanup() {
     let mut store = with_binding(0, false);
-    let err = Server::with_store(options(), &mut store).err().unwrap();
+    let err = Server::try_with_store(options(), &mut store).err().unwrap();
     assert_eq!(err.kind(), io::ErrorKind::StorageFull);
     assert_eq!(store.tables[&lan()].len(), 1);
-    drop(Server::with_store(options(), &mut store).unwrap());
+    drop(Server::try_with_store(options(), &mut store).unwrap());
     assert_eq!(store.tables[&lan()], []);
 }
 
@@ -226,7 +226,7 @@ fn lease_changes_become_visible_only_after_confirmation() {
     ] {
         for uncertain in [false, true] {
             let mut store = with_binding(60, uncertain);
-            let mut server = Server::with_store(options(), &mut store).unwrap();
+            let mut server = Server::try_with_store(options(), &mut store).unwrap();
             assert_eq!(
                 server
                     .on_packet(lan(), from, &buf[..len], fixtures::secs(10))
@@ -246,7 +246,7 @@ fn lease_changes_become_visible_only_after_confirmation() {
             assert_eq!(new.state, state);
             assert_eq!(new.remaining, Duration::from_secs(remaining));
             drop(server);
-            let restarted = Server::with_store(options(), &mut store).unwrap();
+            let restarted = Server::try_with_store(options(), &mut store).unwrap();
             assert_eq!(view(&restarted, IP, 0), new);
         }
     }
@@ -263,7 +263,7 @@ fn restart_during_an_uncertain_release_uses_the_durable_outcome() {
     );
     for written in [false, true] {
         let mut store = with_binding(60, written);
-        let mut server = Server::with_store(options(), &mut store).unwrap();
+        let mut server = Server::try_with_store(options(), &mut store).unwrap();
         let source = SocketAddrV4::new(IP, 68);
         assert_eq!(
             server
@@ -274,7 +274,7 @@ fn restart_during_an_uncertain_release_uses_the_durable_outcome() {
         assert!(server.save_error(lan()).is_some());
         assert_eq!(view(&server, IP, 0).state, AddressState::Bound);
         drop(server);
-        let restarted = Server::with_store(options(), &mut store).unwrap();
+        let restarted = Server::try_with_store(options(), &mut store).unwrap();
         let expected = if written {
             AddressState::Free
         } else {
@@ -290,7 +290,7 @@ fn failed_conflict_commit_blocks_reallocation_until_quarantine_is_durable() {
         fail_writes: 1,
         ..Store::default()
     };
-    let mut server = Server::with_store(options().with_arp_probe(true), &mut store).unwrap();
+    let mut server = Server::try_with_store(options().with_arp_probe(true), &mut store).unwrap();
     let Some(ServerAction::Probe(probe)) = server
         .on_packet(lan(), SOURCE, &discover(), fixtures::secs(0))
         .unwrap()
@@ -327,13 +327,13 @@ fn failed_conflict_commit_blocks_reallocation_until_quarantine_is_durable() {
 
 #[test]
 fn storage_failures_cannot_silently_disable_persistence() {
-    let opts = ServerOptions::new(
+    let opts = ServerOptions::try_new(
         [(lan(), fixtures::base_pool_cfg())],
         Some("/var/lib/leases".into()),
     )
     .unwrap();
     assert_eq!(
-        Server::new(opts).err().unwrap().kind(),
+        Server::try_new(opts).err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
     let mut store = Store {
@@ -341,7 +341,7 @@ fn storage_failures_cannot_silently_disable_persistence() {
         ..Store::default()
     };
     assert_eq!(
-        Server::with_store(options(), &mut store)
+        Server::try_with_store(options(), &mut store)
             .err()
             .unwrap()
             .kind(),
@@ -349,7 +349,7 @@ fn storage_failures_cannot_silently_disable_persistence() {
     );
     store.fail_read = false;
     store.fail_writes = 1;
-    let mut server = Server::with_store(options(), &mut store).unwrap();
+    let mut server = Server::try_with_store(options(), &mut store).unwrap();
     assert!(server.flush(fixtures::secs(0)).is_err());
     assert_eq!(
         server.save_error(lan()).unwrap().kind(),
@@ -365,7 +365,7 @@ fn failed_save_withholds_ack_only_on_affected_interface_and_retries_when_idle() 
         fail_writes: 1,
         ..Store::default()
     };
-    let mut server = Server::with_store(options(), &mut store).unwrap();
+    let mut server = Server::try_with_store(options(), &mut store).unwrap();
     assert!(server.persistent());
     let guest = "guest".parse().unwrap();
     let offer = reply(
@@ -441,7 +441,7 @@ fn failed_save_withholds_ack_only_on_affected_interface_and_retries_when_idle() 
 
     // Restart without flushing. Both ACKs must already be recoverable.
     store.age = Duration::from_secs(3599);
-    let mut server = Server::with_store(options(), &mut store).unwrap();
+    let mut server = Server::try_with_store(options(), &mut store).unwrap();
     for (_, pool) in server.pools() {
         let view = pool
             .addresses(fixtures::secs(0))
@@ -462,7 +462,7 @@ fn failed_save_withholds_ack_only_on_affected_interface_and_retries_when_idle() 
 
 #[test]
 fn unconfigured_interfaces_and_malformed_packets_cannot_allocate() {
-    let mut server = Server::new(options()).unwrap();
+    let mut server = Server::try_new(options()).unwrap();
     assert!(!server.persistent());
     assert_eq!(
         server

@@ -4,6 +4,8 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::lease::UnicastIpv4;
+use crate::server::Reservation;
 use crate::wire::{MessageType, OP_BOOTREQUEST, Packet};
 
 pub(crate) struct TempDirGuard(pub(crate) PathBuf);
@@ -55,4 +57,8 @@ pub(crate) fn client_packet(mac: [u8; 6], msg_type: MessageType) -> Packet {
         param_req_list: None,
         relay_agent_info: None,
     }
+}
+
+pub(crate) fn reservation(mac: [u8; 6], ip: UnicastIpv4) -> Reservation {
+    Reservation::try_new(mac, ip).expect("test clients have unicast hardware addresses")
 }

@@ -130,16 +130,16 @@ impl ParamReqList {
 }
 
 /// Zero-index strict TLV iterator for fixed-format option payloads (e.g. Option 82 sub-options).
-pub(crate) struct RawTlvIter<'a>(&'a [u8]);
+pub(crate) struct RawTlvIter<'options>(&'options [u8]);
 
-impl<'a> RawTlvIter<'a> {
-    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+impl<'options> RawTlvIter<'options> {
+    pub(crate) const fn new(bytes: &'options [u8]) -> Self {
         Self(bytes)
     }
 }
 
-impl<'a> Iterator for RawTlvIter<'a> {
-    type Item = Result<(u8, &'a [u8]), ()>;
+impl<'options> Iterator for RawTlvIter<'options> {
+    type Item = Result<(u8, &'options [u8]), ()>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.0.is_empty() {
@@ -192,25 +192,35 @@ pub fn has_option(buf: &[u8], target_code: u8) -> bool {
     false
 }
 
+/// Optional information to request alongside the address and lease timers.
 #[cfg(any(target_os = "linux", test))]
-/// Request resolver metadata only for explicitly enabled lease telemetry.
-pub(crate) const fn wan_prl(mtu: bool, telemetry: bool) -> &'static [u8] {
-    if telemetry {
-        client_prl(mtu)
-    } else if mtu {
-        &[
-            OPT_SUBNET_MASK,
-            OPT_ROUTER,
-            OPT_MTU,
-            OPT_RENEWAL_TIME,
-            OPT_REBINDING_TIME,
-        ]
-    } else {
-        &[
-            OPT_SUBNET_MASK,
-            OPT_ROUTER,
-            OPT_RENEWAL_TIME,
-            OPT_REBINDING_TIME,
-        ]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WanOptions {
+    pub mtu: bool,
+    pub resolver: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl WanOptions {
+    #[must_use]
+    pub const fn parameter_list(self) -> &'static [u8] {
+        if self.resolver {
+            client_prl(self.mtu)
+        } else if self.mtu {
+            &[
+                OPT_SUBNET_MASK,
+                OPT_ROUTER,
+                OPT_MTU,
+                OPT_RENEWAL_TIME,
+                OPT_REBINDING_TIME,
+            ]
+        } else {
+            &[
+                OPT_SUBNET_MASK,
+                OPT_ROUTER,
+                OPT_RENEWAL_TIME,
+                OPT_REBINDING_TIME,
+            ]
+        }
     }
 }

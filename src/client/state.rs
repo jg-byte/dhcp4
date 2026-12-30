@@ -139,18 +139,18 @@ impl State {
 
 /// Static client identity and subnet policy evaluated at the packet ingress boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClientConfig<'a> {
+pub struct ClientConfig<'config> {
     /// Hardware address requests are sent for.
     pub mac: [u8; 6],
     /// Client identifier sent to the server and expected back.
-    pub client_id: Option<&'a ClientId>,
+    pub client_id: Option<&'config ClientId>,
     /// Refuse a lease that names no router.
     pub require_gateway: bool,
     /// Networks a lease must not overlap.
-    pub deny_cidrs: &'a [Ipv4Cidr],
+    pub deny_cidrs: &'config [Ipv4Cidr],
 }
 
-impl<'a> ClientConfig<'a> {
+impl<'config> ClientConfig<'config> {
     /// A configuration for `mac` with no client identifier or other policy.
     #[must_use]
     pub const fn new(mac: [u8; 6]) -> Self {
@@ -164,14 +164,14 @@ impl<'a> ClientConfig<'a> {
 
     /// Set the client identifier.
     #[must_use]
-    pub const fn with_client_id(mut self, client_id: Option<&'a ClientId>) -> Self {
+    pub const fn with_client_id(mut self, client_id: Option<&'config ClientId>) -> Self {
         self.client_id = client_id;
         self
     }
 
     /// Set the networks a lease must not overlap.
     #[must_use]
-    pub const fn with_deny_cidrs(mut self, deny_cidrs: &'a [Ipv4Cidr]) -> Self {
+    pub const fn with_deny_cidrs(mut self, deny_cidrs: &'config [Ipv4Cidr]) -> Self {
         self.deny_cidrs = deny_cidrs;
         self
     }

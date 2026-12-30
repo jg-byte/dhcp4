@@ -84,7 +84,8 @@ pub(super) const RTA_TABLE: u16 = 15;
 
 /// The client's default route metric unless configured: an administrator's
 /// default route with a lower metric is preferred to it.
-pub const DEFAULT_ROUTE_METRIC: NonZeroU32 = NonZeroU32::new(1024).unwrap();
+pub const DEFAULT_ROUTE_METRIC: NonZeroU32 =
+    NonZeroU32::new(1024).expect("the default route metric is nonzero");
 
 pub(super) const NLMSG_HDR_LEN: usize = 16;
 const NLMSG_ALIGN: usize = 4;
@@ -356,9 +357,9 @@ fn build_link_attr_msg(ifindex: u32, kind: u16, data: &[u8], seq: u32) -> Option
 
 /// The interface a link request asks about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkQuery<'a> {
+pub enum LinkQuery<'interface> {
     /// The interface with this name.
-    Name(&'a IfaceName),
+    Name(&'interface IfaceName),
     /// The interface with this index.
     Index(IfIndex),
 }
@@ -380,6 +381,7 @@ pub struct LinkInfo {
 
 /// Why a link request got no [`LinkInfo`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LinkReplyError {
     /// The kernel refused the request with this `errno`.
     Kernel(i32),

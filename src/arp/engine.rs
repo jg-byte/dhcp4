@@ -167,6 +167,7 @@ impl Engine {
     /// Take `request` at `now`. Returns the response if it ends at once: a
     /// probe refused, or a probe cancelled. A cancel for a probe that has
     /// already ended has no response, since its result was already given.
+    #[must_use]
     pub fn request(&mut self, request: Request, now: MonoTime) -> Option<Response> {
         match request {
             Request::Probe(probe) => self.start(probe, now).err(),

@@ -31,6 +31,7 @@ use arbitrary::Arbitrary;
 use dhcp4::lease::{MIN_LEASE_SECS, UnicastIpv4};
 use dhcp4::server::{
     Action, Assign, DEFAULT_RELAY_HOPS, MonoTime, Origin, Pool, PoolConfig, Relay, ReplyTarget,
+    Reservation,
 };
 use dhcp4::wire::{
     self, DnrOption, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE,
@@ -39,6 +40,7 @@ use dhcp4::wire::{
 };
 use libfuzzer_sys::fuzz_target;
 
+const MAX_EVENTS: usize = 256;
 const SERVER: [u8; 4] = [10, 0, 30, 1];
 
 #[derive(Debug, Arbitrary)]
@@ -124,15 +126,16 @@ fn uip(ip: Ipv4Addr) -> UnicastIpv4 {
 
 fn build_cfg(c: &CfgIn) -> Option<PoolConfig> {
     let span = 1 + c.span % 16;
-    let mut reservations: Vec<([u8; 6], UnicastIpv4)> = Vec::new();
-    for &(m, o) in c.reservations.iter().take(4) {
+    let mut reservations: Vec<Reservation> = Vec::new();
+    let candidates = c.reservations.iter().take(4);
+    for &(m, o) in candidates {
         let (m, r) = (mac(m), local(o));
         if r != Ipv4Addr::from(SERVER)
             && reservations
                 .iter()
-                .all(|&(m2, r2)| m2 != m && r2.get() != r)
+                .all(|entry| entry.mac.get() != m && entry.ip.get() != r)
         {
-            reservations.push((m, uip(r)));
+            reservations.push(Reservation::try_new(m, uip(r)).ok()?);
         }
     }
     let srv = uip(Ipv4Addr::from(SERVER));
@@ -223,7 +226,8 @@ fuzz_target!(|input: Input| {
         assert!(pool.invariant_holds(now), "invariant broken by load_leases");
     }
 
-    for ev in input.events.iter().take(256) {
+    let events = input.events.iter().take(MAX_EVENTS);
+    for ev in events {
         let wire = match ev {
             Event::Advance(ms) => {
                 elapsed = elapsed.saturating_add(Duration::from_millis(u64::from(*ms)));
@@ -248,13 +252,13 @@ fuzz_target!(|input: Input| {
                     .reservations
                     .iter()
                     .copied()
-                    .filter(|(_, ip)| !range.contains(&ip.get()));
-                let edits = entries
-                    .iter()
-                    .take(4)
-                    .map(|&(m, o)| (mac(m), uip(local(o))));
+                    .filter(|entry| !range.contains(&entry.ip.get()));
+                let edits = entries.iter().take(4).map(|&(m, o)| {
+                    Reservation::try_new(mac(m), uip(local(o)))
+                        .expect("mac() generates unicast addresses")
+                });
                 if pool
-                    .replace_reservations(fixed.chain(edits).collect(), now)
+                    .set_reservations(fixed.chain(edits).collect(), now)
                     .is_err()
                 {
                     assert_eq!(pool.config(), &prior);

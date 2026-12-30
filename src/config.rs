@@ -208,12 +208,13 @@ const fn default_route_metric() -> NonZeroU32 {
 ///
 /// Use [`ClientOptions::from_json`] for a configuration document. It requires
 /// named fields and validates the combination of settings after deserialization.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Each flag maps to an independent JSON setting"
 )]
+#[non_exhaustive]
 pub struct ClientOptions {
     /// Interface to lease an address for.
     pub iface: IfaceName,
@@ -342,6 +343,7 @@ pub struct ArpHelper {
 /// Persistent storage used by the daemon when a lease directory is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum LeaseBackend {
     /// A single SQLite database with one row per interface and address.
     #[default]
@@ -393,11 +395,11 @@ impl ServerOptions {
     /// Build up to one direct pool per interface, with optional additional relay
     /// subnets, each pacing requests in this process. Each configuration
     /// controls its own relay policy.
-    pub fn new(
+    pub fn try_new(
         pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
         lease_dir: Option<PathBuf>,
     ) -> Result<Self, ConfigError> {
-        Self::with_rate_limiters(pools, lease_dir, |_, _| LocalRateLimiter::default())
+        Self::try_with_rate_limiters(pools, lease_dir, |_, _| LocalRateLimiter::default())
     }
 
     /// Parse a JSON document and check all pools offline.
@@ -419,7 +421,7 @@ impl ServerOptions {
         {
             return Err(ConfigError::InventoryUid);
         }
-        let mut config = Self::new(pools, file.lease_dir)?
+        let mut config = Self::try_new(pools, file.lease_dir)?
             .with_arp_probe(file.arp_probe)
             .with_control(file.control)
             .with_reservation_reload(file.allow_reservation_reload)?;
@@ -432,9 +434,9 @@ impl ServerOptions {
 }
 
 impl<L: RateLimiter> ServerOptions<L> {
-    /// [`ServerOptions::new`] with each pool admitting requests through the
+    /// [`ServerOptions::try_new`] with each pool admitting requests through the
     /// limiter `limiter` returns for its interface and configuration.
-    pub fn with_rate_limiters(
+    pub fn try_with_rate_limiters(
         pools: impl IntoIterator<Item = (IfaceName, PoolConfig)>,
         lease_dir: Option<PathBuf>,
         mut limiter: impl FnMut(&IfaceName, &PoolConfig) -> L,
@@ -445,7 +447,8 @@ impl<L: RateLimiter> ServerOptions<L> {
             // Only the first pool may serve directly attached clients.
             // Other networks require a relay for acquisition.
             // Disjoint subnets also identify a unicast renewal's pool.
-            for (_, pool) in checked.iter().filter(|(existing, _)| *existing == iface) {
+            let interface_pools = checked.iter().filter(|(existing, _)| *existing == iface);
+            for (_, pool) in interface_pools {
                 if cfg.relays.is_empty() {
                     return Err(ConfigError::Duplicate(iface));
                 }
