@@ -24,7 +24,7 @@ categories = ["network-programming", "os::linux-apis"]
 fuzz-support = []
 
 [dependencies]
-cellrate = { path = "crates/cellrate" }
+cellrate = { version = "0.1.0", path = "crates/cellrate", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 serde = { version = "1.0.230", features = ["derive"] }

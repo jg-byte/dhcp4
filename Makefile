@@ -46,6 +46,8 @@ check: lint doc
 
 lint:
 	cargo clippy --locked --all-targets --all-features -- -D warnings
+	cargo check --locked -p cellrate --lib --no-default-features
+	cargo check --locked -p cellrate --lib --no-default-features --features async-retry
 
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib --features cellrate/std,cellrate/async-retry
