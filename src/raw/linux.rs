@@ -6,10 +6,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 
 use rustix::net::{SocketType, eth};
 
-use super::frame::{
-    ETH_HEADER_LEN, ETHERTYPE_IPV4, MAX_IPV4_UDP_DHCP_FRAME_LEN, unwrap_received,
-    wrap_ipv4_udp_into,
-};
+use super::frame::{self, ETH_HEADER_LEN, ETHERTYPE_IPV4, MAX_IPV4_UDP_DHCP_FRAME_LEN};
 use crate::netlink::IfIndex;
 use crate::netlink::linux::{BoundPacketSocket, UnboundPacketSocket};
 use crate::wire::{DHCP_CLIENT_PORT, DHCP_SERVER_PORT};
@@ -71,7 +68,7 @@ impl PacketSocket {
         else {
             return Ok(None);
         };
-        Ok(unwrap_received(
+        Ok(frame::unwrap_received(
             packet,
             Some(DHCP_SERVER_PORT),
             DHCP_CLIENT_PORT,
@@ -85,7 +82,7 @@ impl PacketSocket {
         frame[..6].fill(0xff);
         frame[6..12].copy_from_slice(&source);
         frame[12..14].copy_from_slice(&ETHERTYPE_IPV4);
-        let len = wrap_ipv4_udp_into(
+        let len = frame::wrap_ipv4_udp_into(
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::BROADCAST,
             DHCP_CLIENT_PORT,

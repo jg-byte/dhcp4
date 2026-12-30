@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-use super::{CommitMode, secs};
+use super::{CommitMode, Lane};
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::server::{
-    AddressState, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
-    LeaseStore, Server, ServerAction, SqliteLeaseStore, parse_pool_spec,
+    self, AddressState, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
+    LeaseStore, Server, ServerAction, SqliteLeaseStore, clock,
 };
 use crate::test_support::TempDirGuard;
-use crate::wire::{ClientId, ClientIdentity, MessageType, decode, encode_discover, encode_request};
+use crate::wire::{self, ClientId, ClientIdentity, MessageType};
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 7];
 const SPEC: &str =
@@ -138,20 +138,23 @@ fn idle_maintenance_deletes_expired_claims_for_removed_subnets() {
 
     clock.set(10);
     lane.restore(&mut db).unwrap();
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::ZERO));
-    assert!(lane.commit_leases(secs(0), &mut db, CommitMode::IfDue));
+    assert_eq!(lane.maintenance_in(clock::secs(0)), Some(Duration::ZERO));
+    assert!(lane.commit_leases(clock::secs(0), &mut db, CommitMode::IfDue));
     assert_eq!(db.load(&lane.iface).unwrap().len(), 1);
-    assert_eq!(lane.maintenance_in(secs(0)), Some(Duration::from_secs(90)));
+    assert_eq!(
+        lane.maintenance_in(clock::secs(0)),
+        Some(Duration::from_secs(90))
+    );
     clock.set(100);
-    assert!(lane.commit_leases(secs(90), &mut db, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(90), &mut db, CommitMode::IfDue));
     assert_eq!(db.load(&lane.iface).unwrap(), []);
-    assert_eq!(lane.maintenance_in(secs(90)), None);
+    assert_eq!(lane.maintenance_in(clock::secs(90)), None);
 }
 
 #[test]
 fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
     let dir = TempDirGuard::new("sqlite-ack");
-    let (iface, cfg) = parse_pool_spec(SPEC).unwrap();
+    let (iface, cfg) = server::parse_pool_spec(SPEC).unwrap();
     let options = || ServerOptions::new([(iface, cfg.clone())], Some(dir.0.clone())).unwrap();
     assert_eq!(options().lease_backend(), Some(LeaseBackend::Sqlite));
     let clock = Cell::new(0u64);
@@ -174,14 +177,15 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
         client_id: Some(&client_id),
         ..ClientIdentity::default()
     };
-    let (raw, n) = encode_discover(7, MAC, 0, &id, &[]);
-    let Some(ServerAction::Reply(offer)) =
-        server.on_packet(iface, source, &raw[..n], secs(0)).unwrap()
+    let (raw, n) = wire::encode_discover(7, MAC, 0, &id, &[]);
+    let Some(ServerAction::Reply(offer)) = server
+        .on_packet(iface, source, &raw[..n], clock::secs(0))
+        .unwrap()
     else {
         panic!("expected offer")
     };
-    let offer = decode(offer.payload()).unwrap();
-    let (raw, n) = encode_request(
+    let offer = wire::decode(offer.payload()).unwrap();
+    let (raw, n) = wire::encode_request(
         7,
         MAC,
         0,
@@ -192,24 +196,30 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
         &[],
     );
     assert_eq!(
-        server.on_packet(iface, source, &raw[..n], secs(0)).unwrap(),
+        server
+            .on_packet(iface, source, &raw[..n], clock::secs(0))
+            .unwrap(),
         None
     );
     assert!(server.save_error(iface).is_some());
     let pool = server.pools().next().unwrap().1;
-    let row = pool.addresses(secs(0)).next().unwrap();
+    let row = pool.addresses(clock::secs(0)).next().unwrap();
     assert_eq!(row.addr, offer.yiaddr);
     assert_eq!(row.state, AddressState::Offered);
-    assert_eq!(pool.dump_leases(secs(0)), "");
+    assert_eq!(pool.dump_leases(clock::secs(0)), "");
     clock.set(5);
-    server.on_timer(secs(5));
+    server.on_timer(clock::secs(5));
     assert!(server.save_error(iface).is_none());
-    let Some(ServerAction::Reply(ack)) =
-        server.on_packet(iface, source, &raw[..n], secs(5)).unwrap()
+    let Some(ServerAction::Reply(ack)) = server
+        .on_packet(iface, source, &raw[..n], clock::secs(5))
+        .unwrap()
     else {
         panic!("expected ACK")
     };
-    assert_eq!(decode(ack.payload()).unwrap().msg_type, MessageType::Ack);
+    assert_eq!(
+        wire::decode(ack.payload()).unwrap().msg_type,
+        MessageType::Ack
+    );
     drop(server);
     drop(db);
 
@@ -221,14 +231,14 @@ fn sqlite_commit_failure_blocks_ack_and_retry_survives_restart() {
         .next()
         .unwrap()
         .1
-        .addresses(secs(0))
+        .addresses(clock::secs(0))
         .next()
         .unwrap();
     assert_eq!(row.state, AddressState::Bound);
     assert_eq!(row.holder, Some((MAC, Some(client_id))));
     assert_eq!(row.remaining, Duration::from_secs(1));
     clock.set(3605);
-    server.on_timer(secs(1));
+    server.on_timer(clock::secs(1));
     drop(server);
     assert_eq!(db.load(&iface).unwrap(), []);
 }
@@ -285,7 +295,7 @@ fn moving_a_binding_publishes_both_addresses_together() {
     use crate::server::Pool;
     use crate::server::transaction::Target;
     let dir = TempDirGuard::new("sqlite-move");
-    let (iface, cfg) = parse_pool_spec(SPEC).unwrap();
+    let (iface, cfg) = server::parse_pool_spec(SPEC).unwrap();
     let clock = Cell::new(0);
     let open =
         || SqliteLeaseStore::open(&dir.0, "boot", || Duration::from_secs(clock.get())).unwrap();
@@ -305,22 +315,33 @@ fn moving_a_binding_publishes_both_addresses_together() {
         .unwrap();
 
     let mut store = open();
-    let mut lane = super::Lane::new(iface, vec![Pool::try_new(cfg).unwrap()]);
+    let mut lane = Lane::new(iface, vec![Pool::try_new(cfg).unwrap()]);
     lane.restore(&mut store).unwrap();
-    assert!(lane.pools[0].bind_to(&owner, new, secs(0), Target::Transaction(&mut lane.staged)));
-    assert!(!lane.commit_leases(secs(0), &mut store, CommitMode::IfDue));
+    assert!(lane.pools[0].bind_to(
+        &owner,
+        new,
+        clock::secs(0),
+        Target::Transaction(&mut lane.staged)
+    ));
+    assert!(!lane.commit_leases(clock::secs(0), &mut store, CommitMode::IfDue));
     assert_eq!(store.load(&iface).unwrap(), [old]);
-    assert_eq!(lane.pools[0].records(secs(0)).collect::<Vec<_>>(), [old]);
+    assert_eq!(
+        lane.pools[0].records(clock::secs(0)).collect::<Vec<_>>(),
+        [old]
+    );
 
     clock.set(5);
-    assert!(lane.commit_leases(secs(5), &mut store, CommitMode::IfDue));
+    assert!(lane.commit_leases(clock::secs(5), &mut store, CommitMode::IfDue));
     let moved = LeaseRecord {
         address: new,
         remaining: Duration::from_secs(3595),
         ..old
     };
     assert_eq!(store.load(&iface).unwrap(), [moved]);
-    assert_eq!(lane.pools[0].records(secs(5)).collect::<Vec<_>>(), [moved]);
+    assert_eq!(
+        lane.pools[0].records(clock::secs(5)).collect::<Vec<_>>(),
+        [moved]
+    );
 }
 
 #[test]
@@ -328,7 +349,7 @@ fn newer_grant_wins_after_a_reservation_moves_and_is_removed() {
     use crate::server::Pool;
 
     let dir = TempDirGuard::new("sqlite-reservations");
-    let (iface, cfg) = parse_pool_spec(SPEC).unwrap();
+    let (iface, cfg) = server::parse_pool_spec(SPEC).unwrap();
     let open = || SqliteLeaseStore::open(&dir.0, "boot", || Duration::ZERO).unwrap();
     let mut db = open();
     let older = binding(10);
@@ -342,26 +363,26 @@ fn newer_grant_wins_after_a_reservation_moves_and_is_removed() {
     // binding arrives before the first maintenance pass.
     let mut moved = cfg.clone();
     moved.reservations.push((MAC, new_ip.try_into().unwrap()));
-    let mut lane = super::Lane::new(iface, vec![Pool::try_new(moved).unwrap()]);
+    let mut lane = Lane::new(iface, vec![Pool::try_new(moved).unwrap()]);
     lane.restore(&mut db).unwrap();
-    assert!(lane.pools[0].commit(&owner, new_ip, secs(0)));
-    assert!(lane.commit_leases(secs(0), &mut db, CommitMode::IfDue));
+    assert!(lane.pools[0].commit(&owner, new_ip, clock::secs(0)));
+    assert!(lane.commit_leases(clock::secs(0), &mut db, CommitMode::IfDue));
     drop(db);
 
     let mut db = open();
-    let mut restored = super::Lane::new(iface, vec![Pool::try_new(cfg).unwrap()]);
+    let mut restored = Lane::new(iface, vec![Pool::try_new(cfg).unwrap()]);
     restored.restore(&mut db).unwrap();
     let pool = &mut restored.pools[0];
     assert_eq!(
-        pool.record(new_ip, secs(0)).unwrap().state,
+        pool.record(new_ip, clock::secs(0)).unwrap().state,
         LeaseState::Bound(owner)
     );
     assert_eq!(
-        pool.record(older.address, secs(0)).unwrap().state,
+        pool.record(older.address, clock::secs(0)).unwrap().state,
         LeaseState::Retired(owner)
     );
-    pool.release(&owner, older.address, secs(0));
-    assert!(restored.commit_leases(secs(0), &mut db, CommitMode::IfDue));
+    pool.release(&owner, older.address, clock::secs(0));
+    assert!(restored.commit_leases(clock::secs(0), &mut db, CommitMode::IfDue));
     let rows = db.load(&iface).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].address, new_ip);

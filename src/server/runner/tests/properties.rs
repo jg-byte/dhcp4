@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 
-use super::{CommitMode, Lane, MemoryStore, Origin, exchange, secs};
+use super::{CommitMode, Lane, MemoryStore, Origin, exchange};
 use crate::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Received, RenewTarget, Session, Timer,
     TimerInput, TransactionId, Transmission,
@@ -18,14 +18,11 @@ use crate::client::{
 use crate::config::ServerOptions;
 use crate::lease::Lease;
 use crate::server::{
-    Assign, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState, LeaseStore,
-    LocalRateLimiter, MonoTime, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
-    parse_pool_spec,
+    self, Assign, IfaceName, LeaseBatch, LeaseChange, LeaseOwner, LeaseRecord, LeaseState,
+    LeaseStore, LocalRateLimiter, MonoTime, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
+    clock,
 };
-use crate::wire::{
-    ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Packet, decode_client,
-    decode_server, encode_discover, encode_release, encode_request,
-};
+use crate::wire::{self, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Packet};
 
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
@@ -37,7 +34,7 @@ fn remote(server: Ipv4Addr, prefix: u8, lifetime: u32, policy: &str) -> Pool {
 }
 
 fn remote_config(server: Ipv4Addr, prefix: u8, lifetime: u32, policy: &str) -> PoolConfig {
-    let (_, cfg) = parse_pool_spec(&format!(
+    let (_, cfg) = server::parse_pool_spec(&format!(
         "iface=lan,server={server},cidr=10.0.0.0/{prefix},lease={lifetime}s,\
          start={ADDRESS},end={ADDRESS},router={GATEWAY},relay={RELAY}={GATEWAY}{policy}"
     ))
@@ -91,7 +88,7 @@ impl<'s> Network<'s> {
         lifetime: u32,
         index: usize,
     ) -> Self {
-        let (iface, other) = parse_pool_spec(&format!(
+        let (iface, other) = server::parse_pool_spec(&format!(
             "iface=lan,server={server},cidr=172.16.0.0/24,lease=7d,\
              start=172.16.0.2,end=172.16.0.2,relay={RELAY}=172.16.0.1"
         ))
@@ -115,7 +112,7 @@ impl<'s> Network<'s> {
         let (mut bytes, len) = match action {
             Outgoing::Send(tx) => tx.request.encode(cfg.mac, tx.secs, &id, DEFAULT_CLIENT_PRL),
             Outgoing::Release(lease) => {
-                encode_release(42, cfg.mac, lease.ip.get(), lease.server_id.get(), &id)
+                wire::encode_release(42, cfg.mac, lease.ip.get(), lease.server_id.get(), &id)
             }
         };
         let (source, expected) = match action {
@@ -141,17 +138,17 @@ impl<'s> Network<'s> {
                 )
             }
         };
-        let (incoming, _) = decode_server(&bytes[..len]).unwrap();
+        let (incoming, _) = wire::decode_server(&bytes[..len]).unwrap();
         let action = self
             .server
-            .on_packet(self.iface, source, &bytes[..len], secs(now))
+            .on_packet(self.iface, source, &bytes[..len], clock::secs(now))
             .unwrap()?;
         let ServerAction::Reply(datagram) = action else {
             panic!("tried to probe a remote address")
         };
         assert_eq!(datagram.interface(), self.iface);
         assert_eq!(datagram.target(), expected);
-        let (reply, _) = decode_client(datagram.payload(), false).unwrap();
+        let (reply, _) = wire::decode_client(datagram.payload(), false).unwrap();
         assert_eq!(reply.giaddr, incoming.giaddr);
         assert_eq!(reply.client_id.as_ref(), cfg.client_id);
         Some(reply)
@@ -238,7 +235,7 @@ proptest! {
         prop_assert!(client.reset().is_some());
         prop_assert!(net.send(Outgoing::Release(release), &cfg, t1 + t2 + 1).is_none());
         for (_, pool) in net.server.pools() {
-            prop_assert!(pool.invariant_holds(secs(t1 + t2 + 1)));
+            prop_assert!(pool.invariant_holds(clock::secs(t1 + t2 + 1)));
         }
         drop(net);
         let saved = &store.tables[&iface].0;
@@ -255,13 +252,13 @@ proptest! {
         let pool = remote(server, 24, 600, ",reserve=02:00:00:00:00:01=10.0.0.2");
         let mut link = Lane::new("lan".parse().unwrap(), vec![pool]);
         if loaded {
-            link.pools[0].load_leases("02:00:00:00:00:01 10.0.0.2 60\n", secs(0));
+            link.pools[0].load_leases("02:00:00:00:00:01 10.0.0.2 60\n", clock::secs(0));
         }
-        let now = secs(age);
+        let now = clock::secs(age);
         let before = link.pools[0].dump_leases(now);
         let mut sender = Origin { source: SocketAddrV4::new(ADDRESS, 68), hops: 0 };
-        let (bytes, len) = encode_request(1, MAC, 0, ADDRESS, None, None, &ClientIdentity::default(), &[]);
-        let (mut pkt, _) = decode_server(&bytes[..len]).unwrap();
+        let (bytes, len) = wire::encode_request(1, MAC, 0, ADDRESS, None, None, &ClientIdentity::default(), &[]);
+        let (mut pkt, _) = wire::decode_server(&bytes[..len]).unwrap();
         match case {
             RenewalCase::Valid => (),
             RenewalCase::WrongSource => sender.source.set_ip(GATEWAY),
@@ -291,13 +288,13 @@ proptest! {
         let mut link = Lane::new("lan".parse().unwrap(), vec![pool]);
         let ip = if wrong_source { ADDRESS } else { RELAY };
         let sender = Origin { source: SocketAddrV4::new(ip, if client_port {68} else {67}), hops };
-        let (bytes, len) = encode_discover(42, MAC, 0, &ClientIdentity::default(), &[]);
-        let (mut pkt, _) = decode_server(&bytes[..len]).unwrap();
+        let (bytes, len) = wire::encode_discover(42, MAC, 0, &ClientIdentity::default(), &[]);
+        let (mut pkt, _) = wire::decode_server(&bytes[..len]).unwrap();
         pkt.giaddr = gateway;
-        let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, secs(0), None);
+        let reply = exchange::<MemoryStore>(&mut link, &pkt, sender, clock::secs(0), None);
         let allowed = gateway == GATEWAY && !wrong_source && !client_port && hops <= 4;
         prop_assert_eq!(reply.map(|p| p.yiaddr), allowed.then_some(ADDRESS));
-        prop_assert_eq!(link.pools[0].addresses(secs(0)).next().unwrap().holder.is_some(), allowed);
+        prop_assert_eq!(link.pools[0].addresses(clock::secs(0)).next().unwrap().holder.is_some(), allowed);
     }
 }
 
@@ -337,8 +334,8 @@ proptest! {
         let mut pool = remote(server, 24, 60, "");
         let mut now = 0;
         let mut model = (Free, 0);
-        let (bytes, len) = encode_discover(1, MAC, 0, &ClientIdentity::default(), &[]);
-        let (discover, _) = decode_server(&bytes[..len]).unwrap();
+        let (bytes, len) = wire::encode_discover(1, MAC, 0, &ClientIdentity::default(), &[]);
+        let (discover, _) = wire::decode_server(&bytes[..len]).unwrap();
 
         for (elapsed, event) in events {
             now += elapsed;
@@ -381,11 +378,11 @@ proptest! {
                     Origin { source: SocketAddrV4::new(ADDRESS, 68), hops: 0 }
                 }
             };
-            let _ = pool.handle_from(&packet, origin, secs(now), Assign::AfterProbe);
-            let actual = pool.addresses(secs(now)).next().unwrap();
+            let _ = pool.handle_from(&packet, origin, clock::secs(now), Assign::AfterProbe);
+            let actual = pool.addresses(clock::secs(now)).next().unwrap();
             prop_assert_eq!(actual.state, model.0, "after {:?} at {}", event, now);
             prop_assert_eq!(actual.remaining.as_secs(), model.1.saturating_sub(now));
-            prop_assert!(pool.invariant_holds(secs(now)));
+            prop_assert!(pool.invariant_holds(clock::secs(now)));
         }
     }
 }
@@ -525,12 +522,12 @@ proptest! {
         file_lane.restore(&mut snapshot).unwrap();
         db_lane.restore(&mut delta).unwrap();
         let until_expiry = Duration::from_secs(60 - age);
-        prop_assert_eq!(file_lane.maintenance_in(secs(0)), Some(until_expiry));
-        prop_assert_eq!(db_lane.maintenance_in(secs(0)), Some(until_expiry));
+        prop_assert_eq!(file_lane.maintenance_in(clock::secs(0)), Some(until_expiry));
+        prop_assert_eq!(db_lane.maintenance_in(clock::secs(0)), Some(until_expiry));
 
         // Retry an uncertain write even if the claims expired during backoff.
         delta.time += Duration::from_secs(elapsed);
-        prop_assert!(!db_lane.commit_leases(secs(elapsed), &mut delta, CommitMode::Flush));
+        prop_assert!(!db_lane.commit_leases(clock::secs(elapsed), &mut delta, CommitMode::Flush));
         delta.failure = None;
         delta.time += COMMIT_RETRY;
         snapshot.now = delta.time;
@@ -544,7 +541,7 @@ proptest! {
             prop_assert_eq!(store.load(&iface).unwrap(), &expected[..]);
             let mut restored = super::lane("lan", 1);
             restored.restore(store).unwrap();
-            let rows = restored.pools[0].records(secs(0)).collect::<Vec<_>>();
+            let rows = restored.pools[0].records(clock::secs(0)).collect::<Vec<_>>();
             prop_assert_eq!(rows, &expected[..]);
         }
     }
@@ -552,7 +549,7 @@ proptest! {
     #[test]
     fn incremental_commits_match_full_snapshots_after_retries(events in store_history()) {
         use crate::server::transaction::Target;
-        let (iface, cfg) = parse_pool_spec(
+        let (iface, cfg) = server::parse_pool_spec(
             "iface=lan,server=192.0.2.1,cidr=192.0.2.0/24,lease=60s,start=192.0.2.10,end=192.0.2.13",
         ).unwrap();
         let new_lane = || Lane::new(iface, vec![Pool::try_new(cfg.clone()).unwrap()]);

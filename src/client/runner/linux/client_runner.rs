@@ -15,8 +15,8 @@ use super::link::LinkWatch;
 use super::network::Network;
 use super::poll::{ControlFds, Ready, ReceiveBudget};
 use super::sockets::Sockets;
-use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop, probe_jitter_ms, recv_conflict};
-use crate::arp::{Observation, build_arp_announce_frame};
+use crate::arp::linux::{ANNOUNCE_INTERVAL, Stop};
+use crate::arp::{self, Observation, linux as arp_linux};
 use crate::cli::Identity;
 use crate::client::runner::recovery::{DirFile, Resolver};
 use crate::client::{
@@ -27,13 +27,10 @@ use crate::config::ClientOptions;
 use crate::lease::{Lease, Mtu};
 use crate::netlink::linux::{ArpSocket, LinkMonitor, NetlinkSocket, UDP_RX_BUF_LEN};
 use crate::netlink::{IfIndex, IfaceName, LinkQuery};
-use crate::privileges::{check_writable, parent};
+use crate::privileges;
 use crate::server::activation::{self, Inherited};
-use crate::sys::{Renewals, Shutdown, boot_time, random_u32};
-use crate::wire::{
-    ClientIdentity, ResolverOptions, UnicastMac, decode_client, encode_decline, encode_release,
-    wan_prl,
-};
+use crate::sys::{self, Renewals, Shutdown};
+use crate::wire::{self, ClientIdentity, ResolverOptions, UnicastMac};
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
@@ -133,9 +130,9 @@ impl ClientRunner<'_> {
 
     /// A failed RELEASE must never prevent local cleanup.
     fn send_release(&self, lease: Lease) {
-        let Ok(xid) = random_u32() else { return };
+        let Ok(xid) = sys::random_u32() else { return };
         let server = lease.server_id.get();
-        let (raw, len) = encode_release(xid, self.mac, lease.ip.get(), server, &self.id);
+        let (raw, len) = wire::encode_release(xid, self.mac, lease.ip.get(), server, &self.id);
         let _ = self.sockets.send_udp(&raw[..len], server);
     }
 
@@ -171,7 +168,7 @@ impl ClientRunner<'_> {
         if let Err(e) = self.sockets.broadcast(&raw[..len], mac) {
             eprintln!("dhcp4c: packet send_dhcp_broadcast: {e}");
         }
-        let jitter = random_u32().unwrap_or(1).to_ne_bytes()[0];
+        let jitter = sys::random_u32().unwrap_or(1).to_ne_bytes()[0];
         self.pacer
             .record_tx(self.epoch.elapsed().as_secs(), attempt, jitter);
     }
@@ -183,12 +180,12 @@ impl ClientRunner<'_> {
         };
         let tick = self
             .session
-            .on_timer(BootTime(boot_time()?), input, |start| {
+            .on_timer(BootTime(sys::boot_time()?), input, |start| {
                 match start {
                     Start::Acquisition => self.sockets.begin_acquisition()?,
                     Start::Renewal => self.sockets.drain_udp(),
                 }
-                random_u32().map(TransactionId::new)
+                sys::random_u32().map(TransactionId::new)
             })?;
         match tick {
             Timer::Wait => (),
@@ -209,8 +206,8 @@ impl ClientRunner<'_> {
     }
 
     fn send_decline(&self, lease: Lease) -> io::Result<()> {
-        let (raw, len) = encode_decline(
-            random_u32()?,
+        let (raw, len) = wire::encode_decline(
+            sys::random_u32()?,
             self.mac,
             lease.ip.get(),
             lease.server_id.get(),
@@ -239,13 +236,13 @@ impl ClientRunner<'_> {
     fn bound_arp(&self) -> Option<(&ArpSocket, Lease)> {
         Some((
             self.sockets.arp.as_ref()?,
-            self.session.live_lease(BootTime(boot_time().ok()?))?,
+            self.session.live_lease(BootTime(sys::boot_time().ok()?))?,
         ))
     }
 
     fn announce(&self) {
         if let Some((arp, lease)) = self.bound_arp() {
-            let frame = build_arp_announce_frame(self.mac, lease.ip.get());
+            let frame = arp::build_arp_announce_frame(self.mac, lease.ip.get());
             if let Err(e) = arp.socket().send(&frame) {
                 eprintln!("dhcp4c: {}: ARP announcement failed: {e}", self.iface);
             }
@@ -256,11 +253,11 @@ impl ClientRunner<'_> {
         let Some(bytes) = self.sockets.recv(self.session.state(), buf) else {
             return Ok(());
         };
-        let Ok((packet, resolver)) = decode_client(bytes, self.accept_overload) else {
+        let Ok((packet, resolver)) = wire::decode_client(bytes, self.accept_overload) else {
             return Ok(());
         };
         let previous = self.session.applied();
-        let pending = match self.session.on_packet(&packet, BootTime(boot_time()?)) {
+        let pending = match self.session.on_packet(&packet, BootTime(sys::boot_time()?)) {
             Received::Wait => return Ok(()),
             Received::Deconfigure(old) => return self.deconfigure(old),
             Received::Send(tx) => {
@@ -283,7 +280,7 @@ impl ClientRunner<'_> {
                     Some(arp.socket()),
                     self.mac,
                     lease.ip,
-                    probe_jitter_ms(random_u32()?),
+                    arp_linux::probe_jitter_ms(sys::random_u32()?),
                 );
                 match conflict {
                     Err(e) => {
@@ -302,12 +299,12 @@ impl ClientRunner<'_> {
         // Network operations may consume the last seconds of either lease.
         // Never restore or publish an expired assignment.
         let live = |now| previous.is_none_or(|old| old.expires_at.is_live(now));
-        let installed = pending.install(BootTime(boot_time()?), |old, next| {
+        let installed = pending.install(BootTime(sys::boot_time()?), |old, next| {
             self.network
-                .update(old, next, || boot_time().is_ok_and(live))
+                .update(old, next, || sys::boot_time().is_ok_and(live))
         })?;
         let Some(next) = installed else {
-            if previous.is_none() || !live(boot_time()?) {
+            if previous.is_none() || !live(sys::boot_time()?) {
                 self.clear_active()?;
             }
             return Ok(());
@@ -318,7 +315,7 @@ impl ClientRunner<'_> {
         }
         self.pacer.reset();
         self.backoff.bound(Instant::now());
-        let now = boot_time()?;
+        let now = sys::boot_time()?;
         let remaining = next.expires_at.remaining(now);
         if !live(now) || remaining.is_zero() {
             return self.clear_active();
@@ -378,7 +375,7 @@ impl ClientRunner<'_> {
             .secs_until_due(now.duration_since(self.epoch).as_secs());
         let mut wait = self
             .session
-            .timeout(BootTime(boot_time()?), Duration::from_secs(retry));
+            .timeout(BootTime(sys::boot_time()?), Duration::from_secs(retry));
         if let Some(at) = self.next_announcement {
             wait = wait.min(at.saturating_duration_since(now));
         }
@@ -425,7 +422,7 @@ impl ClientRunner<'_> {
                 && let Some((socket, lease)) = self.bound_arp()
             {
                 arp.consume();
-                if recv_conflict(
+                if arp_linux::recv_conflict(
                     socket.socket(),
                     self.mac,
                     lease.ip.get(),
@@ -441,7 +438,7 @@ impl ClientRunner<'_> {
             }
         }
         if self.session.applied().is_some() {
-            if let Ok(now) = boot_time()
+            if let Ok(now) = sys::boot_time()
                 && let Some(lease) = self.session.live_lease(BootTime(now))
             {
                 self.send_release(lease);
@@ -479,7 +476,7 @@ pub(in crate::client::runner) fn run_as(
         let dirs = [&args.state_file, &args.lease_file]
             .into_iter()
             .flatten()
-            .map(|file| parent(file));
+            .map(|file| privileges::parent(file));
         for dir in dirs.clone() {
             account
                 .create_dir(dir, RUN_DIR_MODE)
@@ -489,7 +486,8 @@ pub(in crate::client::runner) fn run_as(
             .switch(kept)
             .map_err(|e| format!("switching to the service account: {e}"))?;
         for dir in dirs {
-            check_writable(dir).map_err(|e| format!("writing to {}: {e}", dir.display()))?;
+            privileges::check_writable(dir)
+                .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
         }
     }
     serve(args, inherited)
@@ -575,7 +573,7 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             vendor_class: args.vendor_class.as_ref(),
             client_id: args.client_id.as_ref(),
         },
-        prl: wan_prl(args.accept_mtu, args.lease_file.is_some()),
+        prl: wire::wan_prl(args.accept_mtu, args.lease_file.is_some()),
         accept_overload: args.accept_overload,
         lease_file,
         resolver: Resolver::default(),

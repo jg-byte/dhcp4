@@ -9,25 +9,24 @@ use std::time::Duration;
 
 use rustix::thread::CapabilitySet;
 
-use super::super::engine::group;
+use super::super::engine;
 use super::helper::Helper;
 use super::management::Management;
 use super::runner::Runner;
 use crate::cli::Identity;
 use crate::config::{LeaseBackend, ServerOptions};
 use crate::control::DEFAULT_SOCKET;
-use crate::netlink::linux::{adopt_iface_udp, bind_iface_udp};
-use crate::privileges::{check_writable, listen};
-use crate::seqpacket::{adopt_channel, adopt_listener_at};
+use crate::netlink::linux as netlink_linux;
 use crate::server::activation::{self, Inherited, SocketRole};
 use crate::server::runner::Server;
-use crate::server::{FileLeaseStore, LeaseStore, RateLimiter, SqliteLeaseStore};
+use crate::server::{BootClock, FileLeaseStore, LeaseStore, RateLimiter, SqliteLeaseStore};
 use crate::sys::Shutdown;
 use crate::wire::DHCP_SERVER_PORT;
+use crate::{privileges, seqpacket};
 
 struct SystemBootClock;
 
-impl crate::server::BootClock for SystemBootClock {
+impl BootClock for SystemBootClock {
     fn now(&self) -> io::Result<Duration> {
         crate::sys::boot_time()
     }
@@ -66,13 +65,13 @@ pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Err
     let mut listeners = Vec::new();
     if inherited.is_none() {
         if let Some(helper) = &args.arp_helper {
-            let listener = listen(&helper.socket, helper.helper_uid)
+            let listener = privileges::listen(&helper.socket, helper.helper_uid)
                 .map_err(|e| format!("listening at {}: {e}", helper.socket.display()))?;
             listeners.push((SocketRole::ArpIpc, listener));
         }
         let features = args.features();
         if features.control {
-            let listener = listen(
+            let listener = privileges::listen(
                 Path::new(DEFAULT_SOCKET),
                 features.inventory_uid.unwrap_or(0),
             )
@@ -95,7 +94,8 @@ pub fn run_as(args: ServerOptions, identity: Identity) -> Result<(), Box<dyn Err
             .switch(kept)
             .map_err(|e| format!("switching to the service account: {e}"))?;
         if let Some(dir) = args.lease_dir() {
-            check_writable(dir).map_err(|e| format!("writing to {}: {e}", dir.display()))?;
+            privileges::check_writable(dir)
+                .map_err(|e| format!("writing to {}: {e}", dir.display()))?;
         }
     }
     run_lanes(args, inherited, listeners, None)
@@ -126,7 +126,7 @@ fn run_lanes<L: RateLimiter>(
     let activated = inherited.is_some();
     let mut provided = inherited.unwrap_or(listeners);
     let shutdown = Shutdown::new()?;
-    let lanes = group(pools);
+    let lanes = engine::group(pools);
     for (role, _) in &provided {
         match role {
             SocketRole::Dhcp(iface) if lanes.iter().any(|lane| lane.iface == *iface) => {}
@@ -168,11 +168,11 @@ fn run_lanes<L: RateLimiter>(
             if rustix::process::getuid().as_raw() != endpoint.server_uid {
                 return Err("dhcp4d must run as arpHelper.serverUid".into());
             }
-            let listener =
-                adopt_listener_at(fd, &endpoint.socket).map_err(|e| format!("arp-ipc: {e}"))?;
+            let listener = seqpacket::adopt_listener_at(fd, &endpoint.socket)
+                .map_err(|e| format!("arp-ipc: {e}"))?;
             Helper::listening(listener, endpoint.helper_uid)
         } else {
-            let channel = adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?;
+            let channel = seqpacket::adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?;
             Helper::new(channel)
         })
     } else {
@@ -185,10 +185,10 @@ fn run_lanes<L: RateLimiter>(
         let socket = if activated {
             let fd = take(SocketRole::Dhcp(iface))
                 .ok_or_else(|| format!("{iface}: no inherited socket in LISTEN_FDNAMES"))?;
-            adopt_iface_udp(fd, &iface, DHCP_SERVER_PORT)
+            netlink_linux::adopt_iface_udp(fd, &iface, DHCP_SERVER_PORT)
                 .map_err(|e| format!("{iface}: inherited socket: {e}"))?
         } else {
-            bind_iface_udp(&iface, DHCP_SERVER_PORT, None)
+            netlink_linux::bind_iface_udp(&iface, DHCP_SERVER_PORT, None)
                 .map_err(|e| format!("{iface}: bind :{DHCP_SERVER_PORT}: {e}"))?
         };
         socket.set_nonblocking(true)?;

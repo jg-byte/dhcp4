@@ -2,6 +2,7 @@
 
 //! Netlink attributes, messages and multipart replies.
 
+use core::fmt::{Display, Formatter};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
@@ -663,8 +664,8 @@ impl ConfigError {
     }
 }
 
-impl core::fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for ConfigError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Unchanged(e) => write!(f, "{e}"),
             Self::Partial(e) => write!(f, "{e}, and the interface may be left partly changed"),

@@ -4,8 +4,8 @@
 
 use std::net::Ipv4Addr;
 
+use super::IfIndex;
 use super::message::MAX_IPV4_PREFIX;
-use super::{IfIndex, is_off_subnet, parse_link_carrier_event};
 
 /// The gateway is off-link exactly when its first `prefix` bits differ from
 /// the address's, and always for a host route.
@@ -17,7 +17,7 @@ fn off_subnet_compares_exactly_the_prefix_bits() {
     let host_bits = u32::from(MAX_IPV4_PREFIX.saturating_sub(prefix));
     let network = |addr: Ipv4Addr| u64::from(u32::from(addr)) >> host_bits;
     assert_eq!(
-        is_off_subnet(ip, prefix, gw),
+        super::is_off_subnet(ip, prefix, gw),
         prefix >= MAX_IPV4_PREFIX || network(ip) != network(gw)
     );
 }
@@ -32,5 +32,5 @@ fn netlink_carrier_parser_never_panics() {
     };
     let event: [u8; 40] = kani::any();
     let elen = kani::any_where(|n: &usize| *n <= event.len());
-    let _ = parse_link_carrier_event(&event[..elen], target);
+    let _ = super::parse_link_carrier_event(&event[..elen], target);
 }

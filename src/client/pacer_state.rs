@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::lease::{renew_backoff_secs, retry_backoff_secs};
+use crate::lease;
 
 /// Tracks when the next retransmission is due, in seconds on a monotonic clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,14 +32,14 @@ impl PacerState {
     /// Record a transmission at `now_secs` and schedule the RFC 2131 backoff.
     pub fn record_tx(&mut self, now_secs: u64, attempt: u8, jitter_byte: u8) {
         self.last_tx_secs = Some(now_secs);
-        self.next_retry_secs = retry_backoff_secs(attempt, jitter_byte);
+        self.next_retry_secs = lease::retry_backoff_secs(attempt, jitter_byte);
     }
 
     /// Record a `RENEWING` / `REBINDING` transmission at `now_secs` and schedule
     /// the RFC 2131 Section 4.4.5 half-remaining-time backoff (60s floor).
     pub fn record_renew_tx(&mut self, now_secs: u64, remaining_secs: u64) {
         self.last_tx_secs = Some(now_secs);
-        self.next_retry_secs = renew_backoff_secs(remaining_secs);
+        self.next_retry_secs = lease::renew_backoff_secs(remaining_secs);
     }
 
     /// Seconds remaining until `now_secs` reaches the next retransmission deadline.

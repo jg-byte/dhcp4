@@ -3,22 +3,19 @@
 //! DHCP UDP sockets and filtered packet sockets.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
-use rustix::event::{Nsecs, PollFd, PollFlags, Secs, Timespec, poll};
+use rustix::event::{self, Nsecs, PollFd, PollFlags, Secs, Timespec};
 use rustix::io::Errno;
-use rustix::net::sockopt::{
-    Timeout, set_socket_broadcast, set_socket_reuseaddr, set_socket_timeout, socket_broadcast,
-    socket_domain, socket_protocol, socket_type,
-};
+use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{
-    AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, bind, getpeername,
-    getsockname, ipproto, recv, send, socket_with,
+    self, AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType, ipproto,
 };
 
 use crate::netlink::{IfIndex, IfaceName};
+use crate::raw::FilterInsn;
 use crate::sys;
 use crate::wire::{RX_BUF_LEN, UnicastMac};
 // A datagram that fills the extra byte was either oversized or truncated.
@@ -30,7 +27,7 @@ pub(crate) fn recv_dhcp_udp<'a>(
     socket: &UdpSocket,
     buffer: &'a mut [u8; UDP_RX_BUF_LEN],
     source_port: Option<u16>,
-) -> io::Result<Option<(&'a [u8], std::net::SocketAddr)>> {
+) -> io::Result<Option<(&'a [u8], SocketAddr)>> {
     let (len, source) = socket.recv_from(buffer)?;
     let admitted = crate::resilience::udp_datagram_allowed(
         len != 0,
@@ -50,17 +47,17 @@ pub fn bind_iface_udp(
     port: u16,
     timeout: Option<Duration>,
 ) -> io::Result<UdpSocket> {
-    let fd = socket_with(
+    let fd = net::socket_with(
         AddressFamily::INET,
         SocketType::DGRAM,
         SocketFlags::CLOEXEC,
         Some(ipproto::UDP),
     )?;
-    set_socket_reuseaddr(&fd, true)?;
-    set_socket_broadcast(&fd, true)?;
+    sockopt::set_socket_reuseaddr(&fd, true)?;
+    sockopt::set_socket_broadcast(&fd, true)?;
     sys::bind_to_device(fd.as_fd(), iface)?;
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
-    bind(&fd, &addr)?;
+    net::bind(&fd, &addr)?;
     let sock = UdpSocket::from(fd);
     if timeout.is_some() {
         sock.set_read_timeout(timeout)?;
@@ -72,16 +69,16 @@ pub fn bind_iface_udp(
 /// `SO_BINDTOIFINDEX`, so it stays on that interface whatever it is renamed
 /// to and is never moved to another interface given its name.
 pub fn bind_ifindex_udp(ifindex: IfIndex, port: u16) -> io::Result<UdpSocket> {
-    let fd = socket_with(
+    let fd = net::socket_with(
         AddressFamily::INET,
         SocketType::DGRAM,
         SocketFlags::CLOEXEC,
         Some(ipproto::UDP),
     )?;
-    set_socket_reuseaddr(&fd, true)?;
-    set_socket_broadcast(&fd, true)?;
+    sockopt::set_socket_reuseaddr(&fd, true)?;
+    sockopt::set_socket_broadcast(&fd, true)?;
     sys::bind_to_ifindex(fd.as_fd(), ifindex)?;
-    bind(&fd, &SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
+    net::bind(&fd, &SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
     Ok(UdpSocket::from(fd))
 }
 
@@ -94,21 +91,23 @@ pub fn bind_ifindex_udp(ifindex: IfIndex, port: u16) -> io::Result<UdpSocket> {
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<UdpSocket> {
     let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    match socket_domain(&fd) {
+    match sockopt::socket_domain(&fd) {
         Ok(AddressFamily::INET) => {}
         Ok(_) => return Err(mismatch("not an IPv4 socket".into())),
         Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
         Err(e) => return Err(e.into()),
     }
-    if socket_type(&fd)? != SocketType::DGRAM || socket_protocol(&fd)? != Some(ipproto::UDP) {
+    if sockopt::socket_type(&fd)? != SocketType::DGRAM
+        || sockopt::socket_protocol(&fd)? != Some(ipproto::UDP)
+    {
         return Err(mismatch("not a UDP socket".into()));
     }
     // Before the address: connecting also narrows the local address.
-    if getpeername(&fd).is_ok() {
+    if net::getpeername(&fd).is_ok() {
         return Err(mismatch("connected to a single peer".into()));
     }
     let expected = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
-    let local = SocketAddrV4::try_from(getsockname(&fd)?)
+    let local = SocketAddrV4::try_from(net::getsockname(&fd)?)
         .map_err(|_| mismatch("local address is not IPv4".into()))?;
     if local != expected {
         return Err(mismatch(format!("bound to {local}, expected {expected}")));
@@ -124,7 +123,7 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
             "bound to {bound} (SO_BINDTODEVICE), expected {iface}"
         )));
     }
-    if !socket_broadcast(&fd)? {
+    if !sockopt::socket_broadcast(&fd)? {
         return Err(mismatch("SO_BROADCAST is not set".into()));
     }
     Ok(UdpSocket::from(fd))
@@ -188,13 +187,13 @@ impl ArpSocket {
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::Result<ArpSocket> {
     let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    match socket_domain(&fd) {
+    match sockopt::socket_domain(&fd) {
         Ok(AddressFamily::PACKET) => {}
         Ok(_) => return Err(mismatch("not a packet (AF_PACKET) socket".into())),
         Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
         Err(e) => return Err(e.into()),
     }
-    if socket_type(&fd)? != SocketType::RAW {
+    if sockopt::socket_type(&fd)? != SocketType::RAW {
         return Err(mismatch("not a raw (SOCK_RAW) packet socket".into()));
     }
     let name = sys::packet_name(fd.as_fd())?;
@@ -229,7 +228,7 @@ pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::
 
 /// Check that `fd` carries exactly the receive filter `expected`, locked, so
 /// that it cannot be removed, replaced, or escaped by rebinding the socket.
-fn check_locked_filter(fd: &OwnedFd, expected: &[crate::raw::FilterInsn]) -> io::Result<()> {
+fn check_locked_filter(fd: &OwnedFd, expected: &[FilterInsn]) -> io::Result<()> {
     let mismatch = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_owned());
     let filter = sys::socket_filter(fd.as_fd())?;
     if filter.is_empty() {
@@ -256,13 +255,13 @@ fn check_locked_filter(fd: &OwnedFd, expected: &[crate::raw::FilterInsn]) -> io:
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_client_packet(fd: OwnedFd, ifindex: IfIndex) -> io::Result<BoundPacketSocket> {
     let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    match socket_domain(&fd) {
+    match sockopt::socket_domain(&fd) {
         Ok(AddressFamily::PACKET) => {}
         Ok(_) => return Err(mismatch("not a packet (AF_PACKET) socket".into())),
         Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
         Err(e) => return Err(e.into()),
     }
-    if socket_type(&fd)? != SocketType::RAW {
+    if sockopt::socket_type(&fd)? != SocketType::RAW {
         return Err(mismatch("not a raw (SOCK_RAW) packet socket".into()));
     }
     let name = sys::packet_name(fd.as_fd())?;
@@ -326,7 +325,7 @@ pub struct BoundPacketSocket {
 impl UnboundPacketSocket {
     /// Open a socket that receives nothing until it is bound.
     pub fn open(sock_type: SocketType, proto: Protocol) -> io::Result<Self> {
-        let fd = socket_with(
+        let fd = net::socket_with(
             AddressFamily::PACKET,
             sock_type,
             SocketFlags::CLOEXEC,
@@ -344,7 +343,7 @@ impl UnboundPacketSocket {
     /// # Errors
     ///
     /// The kernel refused the filter or the lock.
-    pub fn attach_locked_filter(&self, filter: &[crate::raw::FilterInsn]) -> io::Result<()> {
+    pub fn attach_locked_filter(&self, filter: &[FilterInsn]) -> io::Result<()> {
         sys::attach_filter(self.fd.as_fd(), filter)?;
         sys::lock_filter(self.fd.as_fd())
     }
@@ -358,7 +357,8 @@ impl UnboundPacketSocket {
     ) -> io::Result<BoundPacketSocket> {
         sys::bind_packet_iface(self.fd.as_fd(), ifindex.get(), self.protocol_be)?;
         if timeout.is_some() {
-            set_socket_timeout(&self.fd, Timeout::Recv, timeout).map_err(io::Error::from)?;
+            sockopt::set_socket_timeout(&self.fd, Timeout::Recv, timeout)
+                .map_err(io::Error::from)?;
         }
         Ok(BoundPacketSocket { fd: self.fd })
     }
@@ -395,14 +395,14 @@ impl BoundPacketSocket {
 
     /// Wait for a frame and copy it to `buf`. Returns its length.
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let (n, _) = recv(&self.fd, buf, RecvFlags::empty()).map_err(io::Error::from)?;
+        let (n, _) = net::recv(&self.fd, buf, RecvFlags::empty()).map_err(io::Error::from)?;
         Ok(n)
     }
 
     /// Copy a waiting frame to `buf`, or fail with `WouldBlock` if there is
     /// none.
     pub fn recv_nonblocking(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let (n, _) = recv(&self.fd, buf, RecvFlags::DONTWAIT).map_err(io::Error::from)?;
+        let (n, _) = net::recv(&self.fd, buf, RecvFlags::DONTWAIT).map_err(io::Error::from)?;
         Ok(n)
     }
 
@@ -423,7 +423,7 @@ impl BoundPacketSocket {
             tv_sec: Secs::try_from(timeout.as_secs()).unwrap_or(Secs::MAX),
             tv_nsec: Nsecs::from(timeout.subsec_nanos()),
         };
-        match poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&ts)) {
+        match event::poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&ts)) {
             Ok(n) => Ok(n > 0),
             Err(Errno::INTR) => Ok(false),
             Err(e) => Err(e.into()),
@@ -432,6 +432,6 @@ impl BoundPacketSocket {
 
     /// Send a whole frame through the bound interface.
     pub fn send(&self, frame: &[u8]) -> io::Result<usize> {
-        send(&self.fd, frame, SendFlags::empty()).map_err(io::Error::from)
+        net::send(&self.fd, frame, SendFlags::empty()).map_err(io::Error::from)
     }
 }

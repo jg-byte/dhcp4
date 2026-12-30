@@ -2,10 +2,11 @@
 
 use std::net::Ipv4Addr;
 
+use serde_json::Value;
+
 use super::{
     ARP_FILTER, DHCP_CLIENT_FILTER, FilterInsn, IP_PROTO_UDP, IPV4_HEADER_LEN, IPV4_IHL_WORD_BYTES,
-    IPV4_VERSION, UDP_HEADER_LEN, internet_checksum, unwrap_ipv4_udp, unwrap_received,
-    wrap_ipv4_udp, wrap_ipv4_udp_into,
+    IPV4_VERSION, UDP_HEADER_LEN,
 };
 
 #[test]
@@ -16,7 +17,7 @@ fn socket_activation_filters_match_the_native_programs() {
             .map(|i| [u32::from(i.code), u32::from(i.jt), u32::from(i.jf), i.k])
             .collect::<Vec<_>>()
     };
-    let filters: serde_json::Value = serde_json::from_str(include_str!("../filters.json")).unwrap();
+    let filters: Value = serde_json::from_str(include_str!("../filters.json")).unwrap();
     assert_eq!(
         filters,
         serde_json::json!({
@@ -29,25 +30,25 @@ fn socket_activation_filters_match_the_native_programs() {
 #[test]
 fn deferred_udp_checksum_requires_kernel_metadata() {
     let mut frame =
-        wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
+        super::wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
     frame[IPV4_HEADER_LEN + 6..IPV4_HEADER_LEN + 8].copy_from_slice(&1u16.to_be_bytes());
-    assert_eq!(unwrap_ipv4_udp(&frame, 68), None);
+    assert_eq!(super::unwrap_ipv4_udp(&frame, 68), None);
     assert_eq!(
-        unwrap_received(&frame, Some(67), 68, true),
+        super::unwrap_received(&frame, Some(67), 68, true),
         Some(b"offer".as_slice())
     );
-    assert_eq!(unwrap_received(&frame, Some(68), 68, true), None);
-    assert_eq!(unwrap_received(&frame, None, 67, true), None);
+    assert_eq!(super::unwrap_received(&frame, Some(68), 68, true), None);
+    assert_eq!(super::unwrap_received(&frame, None, 67, true), None);
     frame[10] ^= 1;
-    assert_eq!(unwrap_received(&frame, Some(67), 68, true), None);
+    assert_eq!(super::unwrap_received(&frame, Some(67), 68, true), None);
 
     let valid =
-        wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
+        super::wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
     assert_eq!(
-        unwrap_received(&valid, Some(67), 68, false),
+        super::unwrap_received(&valid, Some(67), 68, false),
         Some(b"offer".as_slice())
     );
-    assert_eq!(unwrap_received(&valid, Some(68), 68, false), None);
+    assert_eq!(super::unwrap_received(&valid, Some(68), 68, false), None);
 }
 
 /// Checksums against values computed outside this crate: the RFC 1071
@@ -56,7 +57,7 @@ fn deferred_udp_checksum_requires_kernel_metadata() {
 #[test]
 fn checksums_match_known_answers() {
     let rfc1071 = [0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
-    assert_eq!(internet_checksum(&rfc1071), !0xddf2);
+    assert_eq!(super::internet_checksum(&rfc1071), !0xddf2);
 
     #[rustfmt::skip]
     let expected = [
@@ -67,7 +68,7 @@ fn checksums_match_known_answers() {
         0x00, 0x43, 0x00, 0x44, 0x00, 0x0d, 0xf5, 0x7f,
         b'o', b'f', b'f', b'e', b'r',
     ];
-    let frame = wrap_ipv4_udp(
+    let frame = super::wrap_ipv4_udp(
         Ipv4Addr::new(192, 0, 2, 1),
         Ipv4Addr::BROADCAST,
         67,
@@ -76,7 +77,10 @@ fn checksums_match_known_answers() {
     )
     .unwrap();
     assert_eq!(frame, expected);
-    assert_eq!(unwrap_ipv4_udp(&expected, 68), Some(b"offer".as_slice()));
+    assert_eq!(
+        super::unwrap_ipv4_udp(&expected, 68),
+        Some(b"offer".as_slice())
+    );
 }
 
 /// RFC 768: a computed checksum of zero is sent as all ones, because zero
@@ -85,7 +89,8 @@ fn checksums_match_known_answers() {
 fn a_zero_udp_checksum_is_sent_as_all_ones() {
     let checksum_of = |payload: [u8; 2]| {
         let frame =
-            wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67, &payload).unwrap();
+            super::wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67, &payload)
+                .unwrap();
         [frame[IPV4_HEADER_LEN + 6], frame[IPV4_HEADER_LEN + 7]]
     };
     // Adding a message's own checksum to it makes the new checksum zero.
@@ -96,37 +101,41 @@ fn a_zero_udp_checksum_is_sent_as_all_ones() {
 #[test]
 fn wrap_unwrap_and_corrupted_checksum_rejection() {
     let payload = b"dhcp-test-payload";
-    let frame = wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67, payload).unwrap();
-    assert_eq!(unwrap_ipv4_udp(&frame, 67), Some(payload.as_slice()));
-    assert_eq!(unwrap_ipv4_udp(&frame, 68), None);
+    let frame =
+        super::wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 68, 67, payload).unwrap();
+    assert_eq!(super::unwrap_ipv4_udp(&frame, 67), Some(payload.as_slice()));
+    assert_eq!(super::unwrap_ipv4_udp(&frame, 68), None);
     // Flip a bit in the IPv4 header -> IPv4 checksum must reject it.
     let mut bad_ip = frame.clone();
     bad_ip[8] ^= 0x01;
-    assert_eq!(unwrap_ipv4_udp(&bad_ip, 67), None);
+    assert_eq!(super::unwrap_ipv4_udp(&bad_ip, 67), None);
     // Flip a bit in the UDP payload -> RFC 768 UDP checksum must reject it.
     let mut bad_udp = frame.clone();
     bad_udp[IPV4_HEADER_LEN + UDP_HEADER_LEN] ^= 0x01;
-    assert_eq!(unwrap_ipv4_udp(&bad_udp, 67), None);
+    assert_eq!(super::unwrap_ipv4_udp(&bad_udp, 67), None);
 
     // Fragmented IPv4 packet (MF flag set) must be rejected.
     let mut frag = frame.clone();
     frag[6] = 0x20;
     frag[10] = 0;
     frag[11] = 0;
-    let csum = internet_checksum(&frag[..IPV4_HEADER_LEN]);
+    let csum = super::internet_checksum(&frag[..IPV4_HEADER_LEN]);
     frag[10..12].copy_from_slice(&csum.to_be_bytes());
-    assert_eq!(unwrap_ipv4_udp(&frag, 67), None);
+    assert_eq!(super::unwrap_ipv4_udp(&frag, 67), None);
 
     // RFC 768: UDP checksum 0x0000 means omitted and is accepted.
     let mut no_csum = frame.clone();
     no_csum[IPV4_HEADER_LEN + 6] = 0;
     no_csum[IPV4_HEADER_LEN + 7] = 0;
-    assert_eq!(unwrap_ipv4_udp(&no_csum, 67), Some(payload.as_slice()));
+    assert_eq!(
+        super::unwrap_ipv4_udp(&no_csum, 67),
+        Some(payload.as_slice())
+    );
 
     // Zero-allocation wrap_ipv4_udp_into matches wrap_ipv4_udp and rejects undersized buffers.
     let mut exact = vec![0u8; frame.len()];
     assert_eq!(
-        wrap_ipv4_udp_into(
+        super::wrap_ipv4_udp_into(
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::BROADCAST,
             68,
@@ -139,7 +148,7 @@ fn wrap_unwrap_and_corrupted_checksum_rejection() {
     assert_eq!(exact, frame);
     let mut short = vec![0u8; frame.len() - 1];
     assert_eq!(
-        wrap_ipv4_udp_into(
+        super::wrap_ipv4_udp_into(
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::BROADCAST,
             68,
@@ -158,7 +167,7 @@ fn wrap_unwrap_and_corrupted_checksum_rejection() {
 fn corrupting_any_header_or_payload_byte_is_rejected() {
     let payload = [0xDE, 0xAD, 0xBE, 0xEF];
     let port = 67;
-    let frame = wrap_ipv4_udp(
+    let frame = super::wrap_ipv4_udp(
         Ipv4Addr::new(192, 168, 1, 2),
         Ipv4Addr::new(192, 168, 1, 1),
         68,
@@ -166,14 +175,17 @@ fn corrupting_any_header_or_payload_byte_is_rejected() {
         &payload,
     )
     .unwrap();
-    assert_eq!(unwrap_ipv4_udp(&frame, port), Some(payload.as_slice()));
+    assert_eq!(
+        super::unwrap_ipv4_udp(&frame, port),
+        Some(payload.as_slice())
+    );
     let payload_start = IPV4_HEADER_LEN + UDP_HEADER_LEN;
     for index in (0..IPV4_HEADER_LEN).chain(payload_start..frame.len()) {
         for mask in 1..=u8::MAX {
             let mut corrupt = frame.clone();
             corrupt[index] ^= mask;
             assert_eq!(
-                unwrap_ipv4_udp(&corrupt, port),
+                super::unwrap_ipv4_udp(&corrupt, port),
                 None,
                 "byte {index} ^ {mask:#04x}"
             );
@@ -199,7 +211,7 @@ fn checksum_status_only_waives_udp_verification() {
     frame[31] = 1;
     frame[32] = 42;
     let header_len = usize::from(OPTIONS_IHL) * IPV4_IHL_WORD_BYTES;
-    let checksum = internet_checksum(&frame[..header_len]).to_be_bytes();
+    let checksum = super::internet_checksum(&frame[..header_len]).to_be_bytes();
     frame[10..12].copy_from_slice(&checksum);
     let payload_start = header_len + UDP_HEADER_LEN;
     for corrupt_ip in [false, true] {
@@ -209,7 +221,7 @@ fn checksum_status_only_waives_udp_verification() {
         }
         let check_port = |port| {
             for partial in [false, true] {
-                let out = unwrap_received(&frame, Some(67), port, partial);
+                let out = super::unwrap_received(&frame, Some(67), port, partial);
                 if partial && !corrupt_ip && port == PORT {
                     let payload = out.unwrap();
                     assert_eq!(payload.as_ptr(), frame[payload_start..].as_ptr());
@@ -231,20 +243,20 @@ fn checksum_status_only_waives_udp_verification() {
             }
         }
     }
-    assert!(unwrap_received(&frame, Some(68), PORT, true).is_none());
+    assert!(super::unwrap_received(&frame, Some(68), PORT, true).is_none());
 }
 
 #[test]
 fn udp_must_fill_the_declared_ip_payload_even_with_offload_or_omitted_checksum() {
     let mut frame =
-        wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
+        super::wrap_ipv4_udp(Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, 67, 68, b"offer").unwrap();
     frame[26..28].fill(0);
     frame.extend_from_slice(&[0; 8]); // Ethernet padding outside IP is fine.
     for len in 0u16..=24 {
         frame[24..26].copy_from_slice(&len.to_be_bytes());
         for partial in [false, true] {
             assert_eq!(
-                unwrap_received(&frame, Some(67), 68, partial).is_some(),
+                super::unwrap_received(&frame, Some(67), 68, partial).is_some(),
                 len == 13
             );
         }

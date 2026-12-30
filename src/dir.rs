@@ -10,11 +10,11 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, fsync, openat, renameat, unlinkat};
+use rustix::fs::{AtFlags, CWD, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
 /// A directory opened once, through which its files are read and written.
@@ -28,17 +28,14 @@ impl Dir {
     /// whatever `path` names afterwards.
     pub fn open(path: &Path) -> io::Result<Self> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let fd = openat(CWD, path, flags, Mode::empty())?;
+        let fd = rustix::fs::openat(CWD, path, flags, Mode::empty())?;
         Ok(Self { fd })
     }
 
     /// Hold a nonblocking advisory lock until this directory is dropped.
     pub(crate) fn open_exclusive(path: &Path) -> io::Result<Self> {
         let dir = Self::open(path)?;
-        rustix::fs::flock(
-            &dir.fd,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )?;
+        rustix::fs::flock(&dir.fd, FlockOperation::NonBlockingLockExclusive)?;
         Ok(dir)
     }
 
@@ -54,7 +51,7 @@ impl Dir {
 
     /// Whether `self` and `other` are the same directory.
     pub fn is_same(&self, other: &Self) -> io::Result<bool> {
-        let (a, b) = (fstat(&self.fd)?, fstat(&other.fd)?);
+        let (a, b) = (rustix::fs::fstat(&self.fd)?, rustix::fs::fstat(&other.fd)?);
         Ok(a.st_dev == b.st_dev && a.st_ino == b.st_ino)
     }
 
@@ -65,14 +62,16 @@ impl Dir {
     /// `InvalidInput` if `name` is not a file name, `InvalidData` if `name` is
     /// a symbolic link or not a regular file, or the error from reading it.
     pub fn read(&self, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
+        use std::io::Read as _;
+
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let fd = match openat(&self.fd, file_name(name)?, flags, Mode::empty()) {
+        let fd = match rustix::fs::openat(&self.fd, file_name(name)?, flags, Mode::empty()) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => return Ok(None),
             Err(Errno::LOOP) => return Err(not_regular("a symbolic link")),
             Err(e) => return Err(e.into()),
         };
-        if FileType::from_raw_mode(fstat(&fd)?.st_mode) != FileType::RegularFile {
+        if FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode) != FileType::RegularFile {
             return Err(not_regular("not a regular file"));
         }
         let mut bytes = Vec::new();
@@ -115,23 +114,28 @@ impl Dir {
         let (name, temp) = (file_name(name)?, file_name(temp)?);
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mut file = File::from(openat(&self.fd, temp, flags, Mode::from_raw_mode(mode))?);
+        let mut file = File::from(rustix::fs::openat(
+            &self.fd,
+            temp,
+            flags,
+            Mode::from_raw_mode(mode),
+        )?);
         let published = write(&mut file)
             .and_then(|()| file.sync_all())
-            .and_then(|()| Ok(renameat(&self.fd, temp, &self.fd, name)?));
+            .and_then(|()| Ok(rustix::fs::renameat(&self.fd, temp, &self.fd, name)?));
         if published.is_err() {
-            let _ = unlinkat(&self.fd, temp, AtFlags::empty());
+            let _ = rustix::fs::unlinkat(&self.fd, temp, AtFlags::empty());
         }
         published
     }
 
     pub(crate) fn sync(&self) -> io::Result<()> {
-        Ok(fsync(&self.fd)?)
+        Ok(rustix::fs::fsync(&self.fd)?)
     }
 
     /// Remove `name` if it exists. A symbolic link is removed, not followed.
     pub fn remove(&self, name: &OsStr) -> io::Result<()> {
-        match unlinkat(&self.fd, file_name(name)?, AtFlags::empty()) {
+        match rustix::fs::unlinkat(&self.fd, file_name(name)?, AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => Ok(()),
             Err(e) => Err(e.into()),
         }

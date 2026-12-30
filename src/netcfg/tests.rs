@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::num::{NonZeroI32, NonZeroU32};
+use std::time::Duration;
 
 use super::{DecodeError, Hello, Outcome, Policy, REQUEST_LEN, Refusal, Request};
 use crate::lease::{Ipv4Cidr, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
@@ -12,7 +13,7 @@ fn ip(s: &str) -> UnicastIpv4 {
 }
 
 fn deadline() -> LeaseDeadline {
-    LeaseDeadline::from_boot_time(std::time::Duration::from_secs(3600)).unwrap()
+    LeaseDeadline::from_boot_time(Duration::from_secs(3600)).unwrap()
 }
 
 fn requests() -> Vec<Request> {

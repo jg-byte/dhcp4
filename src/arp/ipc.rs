@@ -40,6 +40,7 @@
 
 use std::net::Ipv4Addr;
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 use crate::netlink::{IfaceName, MAX_IFACE_NAME_LEN};
 
@@ -164,7 +165,7 @@ fn exact<const N: usize>(bytes: &[u8]) -> Result<&[u8; N], DecodeError> {
 }
 
 /// Refuse a nonzero byte in `bytes[range]`.
-fn zero(bytes: &[u8], range: std::ops::Range<usize>) -> Result<(), DecodeError> {
+fn zero(bytes: &[u8], range: Range<usize>) -> Result<(), DecodeError> {
     match bytes[range.clone()].iter().position(|&b| b != 0) {
         Some(at) => Err(DecodeError::Padding(range.start + at)),
         None => Ok(()),

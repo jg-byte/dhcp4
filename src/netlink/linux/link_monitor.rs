@@ -5,15 +5,15 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
-use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType, bind, recvfrom, socket_with};
+use rustix::net::{self, AddressFamily, RecvFlags, SocketFlags, SocketType};
 
-use crate::netlink::{CarrierUpdate, IfIndex, parse_link_carrier_event};
+use crate::netlink::{self, CarrierUpdate, IfIndex};
 
 const RTMGRP_LINK: u32 = 1;
 /// Room for a whole `RTM_NEWLINK` event, statistics included.
 const LINK_EVENT_BUF_LEN: usize = 32 * 1024;
 const MAX_LINK_DRAIN: usize = 64;
-use super::command::from_kernel;
+use super::command;
 /// Non-blocking `AF_NETLINK` `RTMGRP_LINK` multicast listener for instant
 /// physical carrier changes (`IFF_LOWER_UP`).
 pub struct LinkMonitor {
@@ -30,14 +30,14 @@ impl AsFd for LinkMonitor {
 impl LinkMonitor {
     /// Start listening for changes to one interface.
     pub fn open(ifindex: IfIndex) -> io::Result<Self> {
-        let fd = socket_with(
+        let fd = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::DGRAM,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             None,
         )?;
         let local = SocketAddrNetlink::new(0, RTMGRP_LINK);
-        bind(&fd, &local)?;
+        net::bind(&fd, &local)?;
         Ok(Self { fd, ifindex })
     }
 
@@ -46,9 +46,9 @@ impl LinkMonitor {
         let mut update = CarrierUpdate::default();
         let mut buf = vec![0u8; LINK_EVENT_BUF_LEN];
         for _ in 0..MAX_LINK_DRAIN {
-            match recvfrom(&self.fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
+            match net::recvfrom(&self.fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
                 Ok((_, n, from)) => {
-                    if !from_kernel(from) {
+                    if !command::from_kernel(from) {
                         continue;
                     }
                     // A cut-short event may hide a carrier change: the
@@ -59,7 +59,7 @@ impl LinkMonitor {
                             format!("link event of {n} bytes exceeds {LINK_EVENT_BUF_LEN}"),
                         )
                     })?;
-                    update = update.merge(parse_link_carrier_event(event, self.ifindex));
+                    update = update.merge(netlink::parse_link_carrier_event(event, self.ifindex));
                 }
                 Err(Errno::AGAIN) => break,
                 Err(Errno::INTR) => {}
@@ -82,9 +82,9 @@ impl LinkMonitor {
         let mut removed = false;
         let mut buf = vec![0u8; LINK_EVENT_BUF_LEN];
         loop {
-            match recvfrom(&self.fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
+            match net::recvfrom(&self.fd, &mut buf, RecvFlags::DONTWAIT | RecvFlags::TRUNC) {
                 Ok((_, n, from)) => {
-                    if !from_kernel(from) {
+                    if !command::from_kernel(from) {
                         continue;
                     }
                     let event = buf.get(..n).ok_or_else(|| {

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io;
-use std::mem::size_of;
 
-use super::{PacketControl, Renewals, Shutdown, recv_packet};
+use super::{PacketControl, Renewals, Shutdown};
 
 #[test]
 fn checksum_offload_requires_a_complete_packet_and_control_message() {
@@ -50,12 +49,12 @@ fn packet_receive_discards_truncated_payload_before_reading_auxdata() {
     let (sender, receiver) = UnixDatagram::pair().unwrap();
     let mut buffer = [0u8; 4];
     sender.send(&[1; 5]).unwrap();
-    let error = recv_packet(receiver.as_fd(), &mut buffer).unwrap_err();
+    let error = super::recv_packet(receiver.as_fd(), &mut buffer).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
     sender.send(&[2; 4]).unwrap();
     assert_eq!(
-        recv_packet(receiver.as_fd(), &mut buffer).unwrap(),
+        super::recv_packet(receiver.as_fd(), &mut buffer).unwrap(),
         (4, false)
     );
     assert_eq!(buffer, [2; 4]);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use dhcp4::client::{BootTime, Received, Session, Timer, TimerInput, TransactionId, Transmission};
 use dhcp4::lease::{Lease, UnicastIpv4};
 use dhcp4::server::{DEFAULT_RELAY_HOPS, MonoTime, PoolConfig, Relay};
-use dhcp4::wire::{DnrOption, DomainName, Mtu};
+use dhcp4::wire::{DnrOption, DomainName, Mtu, Packet};
 
 pub fn at(secs: u64) -> BootTime {
     BootTime(Duration::from_secs(secs))
@@ -27,7 +28,7 @@ pub fn transmit(client: &mut Session<'_>, now: BootTime, xid: u32) -> Transmissi
 }
 
 /// Only the interface update is simulated.
-pub fn install(client: &mut Session<'_>, ack: &dhcp4::wire::Packet, now: BootTime) -> Lease {
+pub fn install(client: &mut Session<'_>, ack: &Packet, now: BootTime) -> Lease {
     let Received::Apply(pending) = client.on_packet(ack, now) else {
         panic!("expected lease proposal");
     };
@@ -87,7 +88,7 @@ pub fn base_pool_cfg() -> PoolConfig {
         }],
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
-        exclusions: std::collections::BTreeSet::new(),
+        exclusions: BTreeSet::new(),
         reservations_only: false,
         reservations: vec![([0x02, 0, 0, 0, 0, 0xaa], uip(10, 0, 40, 10))],
     }

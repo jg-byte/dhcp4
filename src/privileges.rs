@@ -4,19 +4,15 @@
 //! from the network. Started as root, it also switches to its service account.
 
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::{fs, io};
 
-use rustix::fs::{Access, AtFlags, CWD, accessat};
+use rustix::fs::{Access, AtFlags, CWD};
 use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::process::{Gid, Uid};
-use rustix::thread::{
-    CapabilitySet, CapabilitySets, capabilities, clear_ambient_capability_set, set_capabilities,
-    set_keep_capabilities, set_no_new_privs, set_thread_groups, set_thread_res_gid,
-    set_thread_res_uid,
-};
+use rustix::thread::{self, CapabilitySet, CapabilitySets};
 
 const PASSWD: &str = "/etc/passwd";
 /// Connections waiting to be accepted on a listener made here.
@@ -65,7 +61,7 @@ impl Account {
     /// Create the directory `path` for this account if it does not exist.
     pub(crate) fn create_dir(self, path: &Path, mode: u32) -> io::Result<()> {
         if create_dir(path, mode)? {
-            chown(path, Some(self.uid), Some(self.gid))?;
+            std::os::unix::fs::chown(path, Some(self.uid), Some(self.gid))?;
         }
         Ok(())
     }
@@ -74,11 +70,11 @@ impl Account {
     /// capabilities in `kept`.
     pub(crate) fn switch(self, kept: CapabilitySet) -> io::Result<()> {
         let (uid, gid) = (Uid::from_raw(self.uid), Gid::from_raw(self.gid));
-        set_thread_groups(&[])?;
-        set_thread_res_gid(gid, gid, gid)?;
-        set_keep_capabilities(true)?;
-        set_thread_res_uid(uid, uid, uid)?;
-        set_keep_capabilities(false)?;
+        thread::set_thread_groups(&[])?;
+        thread::set_thread_res_gid(gid, gid, gid)?;
+        thread::set_keep_capabilities(true)?;
+        thread::set_thread_res_uid(uid, uid, uid)?;
+        thread::set_keep_capabilities(false)?;
         keep_only(kept)
     }
 }
@@ -99,7 +95,7 @@ fn create_dir(path: &Path, mode: u32) -> io::Result<bool> {
 /// Fail now, not at the first save, if this process cannot create files in
 /// the directory `path`.
 pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
-    Ok(accessat(
+    Ok(rustix::fs::accessat(
         CWD,
         path,
         Access::WRITE_OK | Access::EXEC_OK,
@@ -124,6 +120,8 @@ pub(crate) fn parent(file: &Path) -> &Path {
 /// The directory is not this user's alone, something else is at `path`, another
 /// process is listening there, or the kernel refused a step.
 pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
+    use std::os::unix::fs::FileTypeExt as _;
+
     let dir = parent(path);
     let user = rustix::process::geteuid();
     let (refused, rule) = if user.is_root() {
@@ -149,7 +147,7 @@ pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
     }
     let address = SocketAddrUnix::new(path)?;
     let open = || {
-        socket_with(
+        net::socket_with(
             AddressFamily::UNIX,
             SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
@@ -171,7 +169,7 @@ pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
     }
     if user.is_root() {
         fs::set_permissions(path, fs::Permissions::from_mode(OWNER_CONNECTS))?;
-        chown(path, Some(peer), None)?;
+        std::os::unix::fs::chown(path, Some(peer), None)?;
     } else {
         fs::set_permissions(path, fs::Permissions::from_mode(ALL_CONNECT))?;
     }
@@ -188,9 +186,9 @@ pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
 ///
 /// The kernel refused a change.
 pub(crate) fn keep_only(kept: CapabilitySet) -> io::Result<()> {
-    let kept = capabilities(None)?.permitted.intersection(kept);
-    clear_ambient_capability_set()?;
-    set_capabilities(
+    let kept = thread::capabilities(None)?.permitted.intersection(kept);
+    thread::clear_ambient_capability_set()?;
+    thread::set_capabilities(
         None,
         CapabilitySets {
             effective: kept,
@@ -198,7 +196,7 @@ pub(crate) fn keep_only(kept: CapabilitySet) -> io::Result<()> {
             inheritable: CapabilitySet::empty(),
         },
     )?;
-    set_no_new_privs(true)?;
+    thread::set_no_new_privs(true)?;
     Ok(())
 }
 

@@ -3,14 +3,16 @@
 //! End-to-end RFC 2131 / RFC 5227 protocol failure and lifecycle loop tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+
 mod common;
 
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use common::fixtures::{at, base_pool_cfg, install, millis, transmit, uip};
-use dhcp4::arp::{build_arp_probe, is_arp_conflict};
+use common::fixtures;
+use dhcp4::arp;
 use dhcp4::client::{
     BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, RenewTarget, Session,
     Timer, TimerInput,
@@ -19,8 +21,7 @@ use dhcp4::config::{ClientOptions, ServerOptions};
 use dhcp4::lease::{Lease, Mtu};
 use dhcp4::server::{DECLINE_QUARANTINE, DEFAULT_RELAY_HOPS, MonoTime, Pool, PoolConfig};
 use dhcp4::wire::{
-    CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions, decode,
-    encode_decline, encode_discover, encode_release, encode_reply,
+    self, CLIENT_PRL_WITH_MTU, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, ReplyOptions,
 };
 
 fn drive_dora_with_prl<'cfg>(
@@ -41,13 +42,16 @@ fn drive_dora_with_prl<'cfg>(
         },
     );
     let now = BootTime(Duration::from_millis(now_ms));
-    let discover = transmit(&mut client, now, xid);
+    let discover = fixtures::transmit(&mut client, now, xid);
     assert!(matches!(discover.request, ClientRequest::Discover { .. }));
     let (disc_raw, disc_len) = discover.request.encode(mac, discover.secs, &id, prl);
     let (_, off_raw, off_len) = pool
-        .handle(&decode(&disc_raw[..disc_len]).unwrap(), millis(now_ms))
+        .handle(
+            &wire::decode(&disc_raw[..disc_len]).unwrap(),
+            fixtures::millis(now_ms),
+        )
         .expect("server should reply with Offer");
-    let off_pkt = decode(&off_raw[..off_len]).unwrap();
+    let off_pkt = wire::decode(&off_raw[..off_len]).unwrap();
     assert_eq!(off_pkt.msg_type, MessageType::Offer);
 
     let Received::Send(tx) = client.on_packet(&off_pkt, now) else {
@@ -56,12 +60,15 @@ fn drive_dora_with_prl<'cfg>(
     assert!(matches!(tx.request, ClientRequest::Request { .. }));
     let (req_raw, req_len) = tx.request.encode(mac, tx.secs, &id, prl);
     let (_, ack_raw, ack_len) = pool
-        .handle(&decode(&req_raw[..req_len]).unwrap(), millis(now_ms + 100))
+        .handle(
+            &wire::decode(&req_raw[..req_len]).unwrap(),
+            fixtures::millis(now_ms + 100),
+        )
         .expect("server should reply with Ack");
-    let ack_pkt = decode(&ack_raw[..ack_len]).unwrap();
+    let ack_pkt = wire::decode(&ack_raw[..ack_len]).unwrap();
     assert_eq!(ack_pkt.msg_type, MessageType::Ack);
 
-    let lease = install(
+    let lease = fixtures::install(
         &mut client,
         &ack_pkt,
         BootTime(Duration::from_millis(now_ms + 100)),
@@ -101,7 +108,7 @@ fn example_lease() {
 
 #[test]
 fn acd_conflict_decline_quarantine_and_rediscover_assigns_different_ip() {
-    let mut pool = Pool::new(base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let mac_a = [0x02, 0x11, 0x22, 0x33, 0x44, 0x01];
     let mac_b = [0x02, 0x11, 0x22, 0x33, 0x44, 0x02];
     let cfg_a = ClientConfig::new(mac_a);
@@ -114,9 +121,9 @@ fn acd_conflict_decline_quarantine_and_rediscover_assigns_different_ip() {
     assert!(pool.take_dirty());
 
     // 2. Peer sends an RFC 5227 ARP probe for IP1 -> Client A detects conflict and sends DHCPDECLINE.
-    let probe = build_arp_probe([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee], lease1.ip.get());
-    assert!(is_arp_conflict(&probe, mac_a, lease1.ip.get()));
-    let (dec_raw, dec_len) = encode_decline(
+    let probe = arp::build_arp_probe([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee], lease1.ip.get());
+    assert!(arp::is_arp_conflict(&probe, mac_a, lease1.ip.get()));
+    let (dec_raw, dec_len) = wire::encode_decline(
         0x1111_0002,
         mac_a,
         lease1.ip.get(),
@@ -124,8 +131,11 @@ fn acd_conflict_decline_quarantine_and_rediscover_assigns_different_ip() {
         &id,
     );
     assert!(
-        pool.handle(&decode(&dec_raw[..dec_len]).unwrap(), millis(2_000))
-            .is_none()
+        pool.handle(
+            &wire::decode(&dec_raw[..dec_len]).unwrap(),
+            fixtures::millis(2_000)
+        )
+        .is_none()
     );
     assert!(pool.take_dirty());
 
@@ -150,10 +160,14 @@ fn acd_conflict_decline_quarantine_and_rediscover_assigns_different_ip() {
         0x3333_0001,
     );
     assert_eq!(lease_c.ip.get(), Ipv4Addr::new(10, 0, 40, 14));
-    let (disc_d, disc_d_len) = encode_discover(0x4444_0001, mac_d, 0, &id, DEFAULT_CLIENT_PRL);
+    let (disc_d, disc_d_len) =
+        wire::encode_discover(0x4444_0001, mac_d, 0, &id, DEFAULT_CLIENT_PRL);
     assert!(
-        pool.handle(&decode(&disc_d[..disc_d_len]).unwrap(), millis(14_000))
-            .is_none(),
+        pool.handle(
+            &wire::decode(&disc_d[..disc_d_len]).unwrap(),
+            fixtures::millis(14_000)
+        )
+        .is_none(),
         "quarantined IP1 must not be allocated while remaining slots are bound"
     );
 
@@ -161,14 +175,20 @@ fn acd_conflict_decline_quarantine_and_rediscover_assigns_different_ip() {
     //    only IP1 is free and becomes allocatable again.
     let after_quarantine = MonoTime::new(Duration::from_secs(2) + DECLINE_QUARANTINE);
     let (_, off_raw, off_len) = pool
-        .handle(&decode(&disc_d[..disc_d_len]).unwrap(), after_quarantine)
+        .handle(
+            &wire::decode(&disc_d[..disc_d_len]).unwrap(),
+            after_quarantine,
+        )
         .expect("IP1 should be allocatable after quarantine expiry");
-    assert_eq!(decode(&off_raw[..off_len]).unwrap().yiaddr, lease1.ip.get());
+    assert_eq!(
+        wire::decode(&off_raw[..off_len]).unwrap().yiaddr,
+        lease1.ip.get()
+    );
 }
 
 #[test]
 fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
-    let mut pool = Pool::new(base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let mac = [0x02, 0x44, 0x55, 0x66, 0x77, 0x01];
     let cfg = ClientConfig::new(mac);
 
@@ -182,11 +202,11 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
     );
     assert_eq!(lease1.mtu, Mtu::new(1500));
     assert_eq!(lease1.timers.lease_secs(), 3600);
-    assert_eq!(lease1.gateway, Some(uip(10, 0, 40, 1)));
+    assert_eq!(lease1.gateway, Some(fixtures::uip(10, 0, 40, 1)));
 
     // At T1, client enters Renewing and unicasts to Server 1.
     let first = 1 + u64::from(lease1.timers.t1_secs());
-    let renew = transmit(&mut client, at(first), 0x4444_0002);
+    let renew = fixtures::transmit(&mut client, fixtures::at(first), 0x4444_0002);
     let ClientRequest::Renew { xid, target, .. } = renew.request else {
         panic!("expected unicast Renew at T1");
     };
@@ -208,21 +228,21 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
         relay_agent_info: None,
         giaddr: Ipv4Addr::UNSPECIFIED,
     };
-    let (ack_raw, ack_len) = encode_reply(xid.get(), 0, mac, lease1.ip.get(), &updated_opts);
-    let updated = install(
+    let (ack_raw, ack_len) = wire::encode_reply(xid.get(), 0, mac, lease1.ip.get(), &updated_opts);
+    let updated = fixtures::install(
         &mut client,
-        &decode(&ack_raw[..ack_len]).unwrap(),
-        at(first),
+        &wire::decode(&ack_raw[..ack_len]).unwrap(),
+        fixtures::at(first),
     );
     assert_eq!(updated.ip, lease1.ip);
-    assert_eq!(updated.gateway, Some(uip(10, 0, 40, 254)));
+    assert_eq!(updated.gateway, Some(fixtures::uip(10, 0, 40, 254)));
     assert_eq!(updated.mtu, Mtu::new(1420));
     assert_eq!(updated.timers.lease_secs(), 7200);
 
     // Unicast T1 fails (server unreachable); advancing to T2 switches to broadcast Rebinding.
     let second = first + u64::from(updated.timers.t1_secs());
     let rebind = first + u64::from(updated.timers.t2_secs());
-    let renew = transmit(&mut client, at(second), 0x4444_0003);
+    let renew = fixtures::transmit(&mut client, fixtures::at(second), 0x4444_0003);
     assert!(matches!(
         renew.request,
         ClientRequest::Renew {
@@ -230,7 +250,7 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
             ..
         }
     ));
-    let tx = transmit(&mut client, at(rebind), 0x4444_0004);
+    let tx = fixtures::transmit(&mut client, fixtures::at(rebind), 0x4444_0004);
     assert_eq!(client.phase(), Phase::Rebinding);
     let ClientRequest::Renew {
         xid: reb_xid,
@@ -249,8 +269,13 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
         mtu: Mtu::new(1480),
         ..updated_opts
     };
-    let (fo_raw, fo_len) = encode_reply(reb_xid.get(), 0, mac, updated.ip.get(), &failover_opts);
-    let rebound = install(&mut client, &decode(&fo_raw[..fo_len]).unwrap(), at(rebind));
+    let (fo_raw, fo_len) =
+        wire::encode_reply(reb_xid.get(), 0, mac, updated.ip.get(), &failover_opts);
+    let rebound = fixtures::install(
+        &mut client,
+        &wire::decode(&fo_raw[..fo_len]).unwrap(),
+        fixtures::at(rebind),
+    );
     assert_eq!(rebound.ip, updated.ip);
     assert_eq!(rebound.server_id.get(), failover_srv);
     assert_eq!(rebound.mtu, Mtu::new(1480));
@@ -258,7 +283,7 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
 
     // The new lease began with the first unanswered unicast, before T2.
     // No further reply arrives before expiry.
-    let expiry = at(second + u64::from(rebound.timers.lease_secs()));
+    let expiry = fixtures::at(second + u64::from(rebound.timers.lease_secs()));
     let old = client.applied().unwrap();
     assert_eq!(old.expires_at().boot_time(), expiry.0);
     let expired = client
@@ -267,7 +292,7 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
     assert_eq!(expired, Timer::Expired(old));
     assert_eq!(client.phase(), Phase::Init);
     assert_eq!(client.applied(), None);
-    let discover = transmit(&mut client, expiry, 0x4444_0006);
+    let discover = fixtures::transmit(&mut client, expiry, 0x4444_0006);
     assert!(matches!(discover.request, ClientRequest::Discover { .. }));
 }
 
@@ -275,13 +300,13 @@ fn t1_option_update_t2_rebind_failover_and_expiry_deconfig() {
 fn pool_exhaustion_reclamation_and_reservation_isolation() {
     let mac_res = [0x02, 0x99, 0x00, 0x00, 0x00, 0xaa];
     let cfg = PoolConfig {
-        server_id: uip(10, 0, 40, 1).into(),
+        server_id: fixtures::uip(10, 0, 40, 1).into(),
         subnet: "10.0.40.0/24".parse().unwrap(),
-        pool_start: uip(10, 0, 40, 11),
-        pool_end: uip(10, 0, 40, 13),
+        pool_start: fixtures::uip(10, 0, 40, 11),
+        pool_end: fixtures::uip(10, 0, 40, 13),
         lease_secs: NonZeroU32::new(60).unwrap(),
-        router: Some(uip(10, 0, 40, 1)),
-        dns_servers: vec![uip(10, 0, 40, 1)],
+        router: Some(fixtures::uip(10, 0, 40, 1)),
+        dns_servers: vec![fixtures::uip(10, 0, 40, 1)],
         ntp_servers: Vec::new(),
         domain_name: None,
         mtu: None,
@@ -289,9 +314,9 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
         relays: Vec::new(),
         relay_hops: DEFAULT_RELAY_HOPS,
         preserve_client_name: false,
-        exclusions: std::collections::BTreeSet::new(),
+        exclusions: BTreeSet::new(),
         reservations_only: false,
-        reservations: vec![(mac_res, uip(10, 0, 40, 50))],
+        reservations: vec![(mac_res, fixtures::uip(10, 0, 40, 50))],
     };
     let mut pool = Pool::new(cfg).unwrap();
     let id = ClientIdentity::default();
@@ -329,10 +354,13 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
     assert_eq!(l3.ip.get(), Ipv4Addr::new(10, 0, 40, 13));
 
     // Dynamic pool is exhausted: unreserved mac_4 receives silence and never touches .50.
-    let (disc4, disc4_len) = encode_discover(0x5555_0004, mac_4, 0, &id, DEFAULT_CLIENT_PRL);
+    let (disc4, disc4_len) = wire::encode_discover(0x5555_0004, mac_4, 0, &id, DEFAULT_CLIENT_PRL);
     assert!(
-        pool.handle(&decode(&disc4[..disc4_len]).unwrap(), millis(4_000))
-            .is_none()
+        pool.handle(
+            &wire::decode(&disc4[..disc4_len]).unwrap(),
+            fixtures::millis(4_000)
+        )
+        .is_none()
     );
 
     // Reserved client still gets its reserved IP (.50) even when dynamic slots are full.
@@ -347,10 +375,13 @@ fn pool_exhaustion_reclamation_and_reservation_isolation() {
 
     // Releasing mac_1 frees .11 so mac_4 can claim it.
     let (rel_raw, rel_len) =
-        encode_release(0x5555_0006, mac_1, l1.ip.get(), l1.server_id.get(), &id);
+        wire::encode_release(0x5555_0006, mac_1, l1.ip.get(), l1.server_id.get(), &id);
     assert!(
-        pool.handle(&decode(&rel_raw[..rel_len]).unwrap(), millis(6_000))
-            .is_none()
+        pool.handle(
+            &wire::decode(&rel_raw[..rel_len]).unwrap(),
+            fixtures::millis(6_000)
+        )
+        .is_none()
     );
     let (_, l4) = drive_dora(
         &mut pool,

@@ -7,6 +7,8 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fs::File;
+
 mod common;
 
 use std::io::ErrorKind;
@@ -15,10 +17,8 @@ use std::os::fd::OwnedFd;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use common::fixtures;
-use common::output::show;
-use dhcp4::netlink::linux::{adopt_iface_arp, adopt_iface_udp, bind_iface_udp, bound_ifindex};
-use dhcp4::netlink::{IfIndex, IfaceName};
+use common::{fixtures, output};
+use dhcp4::netlink::{IfIndex, IfaceName, linux as netlink_linux};
 
 const DHCPD_BIN: &str = env!("CARGO_BIN_EXE_dhcp4d");
 const ARP_HELPER_BIN: &str = env!("CARGO_BIN_EXE_dhcp4arp");
@@ -32,13 +32,13 @@ fn lo() -> IfaceName {
 
 /// A socket bound the way `dhcp4d` binds, on `lo` at an ephemeral port.
 fn bound_on_lo() -> (UdpSocket, u16) {
-    let sock = bind_iface_udp(&lo(), 0, None).unwrap();
+    let sock = netlink_linux::bind_iface_udp(&lo(), 0, None).unwrap();
     let port = sock.local_addr().unwrap().port();
     (sock, port)
 }
 
 fn refusal(fd: impl Into<OwnedFd>, iface: &IfaceName, port: u16) -> String {
-    let err = adopt_iface_udp(fd.into(), iface, port).unwrap_err();
+    let err = netlink_linux::adopt_iface_udp(fd.into(), iface, port).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
     err.to_string()
 }
@@ -46,7 +46,7 @@ fn refusal(fd: impl Into<OwnedFd>, iface: &IfaceName, port: u16) -> String {
 #[test]
 fn a_socket_bound_like_dhcp4d_binds_is_adopted() {
     let (sock, port) = bound_on_lo();
-    let adopted = adopt_iface_udp(sock.into(), &lo(), port).unwrap();
+    let adopted = netlink_linux::adopt_iface_udp(sock.into(), &lo(), port).unwrap();
     assert_eq!(
         adopted.local_addr().unwrap(),
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))
@@ -92,7 +92,7 @@ fn sockets_that_differ_from_what_dhcp4d_binds_are_refused() {
     let err = refusal(listener, &lo(), port);
     assert!(err.contains("not a UDP socket"), "{err}");
 
-    let file = std::fs::File::open("/dev/null").unwrap();
+    let file = File::open("/dev/null").unwrap();
     let err = refusal(file, &lo(), 67);
     assert!(err.contains("not a socket"), "{err}");
 }
@@ -105,18 +105,21 @@ fn an_adopted_udp_socket_reports_its_interface_index() {
         .parse()
         .unwrap();
     let (sock, port) = bound_on_lo();
-    let adopted = adopt_iface_udp(sock.into(), &lo(), port).unwrap();
-    assert_eq!(bound_ifindex(&adopted).unwrap(), Some(lo_index));
+    let adopted = netlink_linux::adopt_iface_udp(sock.into(), &lo(), port).unwrap();
+    assert_eq!(
+        netlink_linux::bound_ifindex(&adopted).unwrap(),
+        Some(lo_index)
+    );
 
     let unbound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-    assert_eq!(bound_ifindex(&unbound).unwrap(), None);
+    assert_eq!(netlink_linux::bound_ifindex(&unbound).unwrap(), None);
 }
 
 #[test]
 fn non_packet_sockets_are_refused_as_arp_sockets() {
     let index = IfIndex::new(1).unwrap();
     let arp_refusal = |fd: OwnedFd| {
-        let Err(err) = adopt_iface_arp(fd, &lo(), index) else {
+        let Err(err) = netlink_linux::adopt_iface_arp(fd, &lo(), index) else {
             panic!("adopted a non-packet descriptor as an ARP socket");
         };
         assert_eq!(err.kind(), ErrorKind::InvalidInput, "{err}");
@@ -126,7 +129,7 @@ fn non_packet_sockets_are_refused_as_arp_sockets() {
     let err = arp_refusal(sock.into());
     assert!(err.contains("not a packet (AF_PACKET) socket"), "{err}");
 
-    let file = std::fs::File::open("/dev/null").unwrap();
+    let file = File::open("/dev/null").unwrap();
     let err = arp_refusal(file.into());
     assert!(err.contains("not a socket"), "{err}");
 }
@@ -219,7 +222,7 @@ fn dhcp4d_refuses_inherited_sockets_that_do_not_match_its_pools() {
     ] {
         let out = launch(name);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{name}: {}", show(&out));
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", output::show(&out));
         assert!(stderr.contains(expected), "{name}: {stderr}");
     }
 }
@@ -239,7 +242,7 @@ fn the_arp_helper_refuses_sockets_it_does_not_use_or_lacks_one_it_needs() {
     ] {
         let out = launch_program("dhcp4arp", name);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{name}: {}", show(&out));
+        assert_eq!(out.status.code(), Some(1), "{name}: {}", output::show(&out));
         assert!(stderr.contains(expected), "{name}: {stderr}");
     }
 }
@@ -264,7 +267,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", output::show(&out));
     assert!(
         stderr.contains("needs its sockets from a launcher"),
         "{stderr}"
@@ -276,7 +279,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", output::show(&out));
     assert!(
         stderr.contains("ARP probing needs the ARP helper's channel, inherited as arp-ipc"),
         "{stderr}"
@@ -288,7 +291,7 @@ fn without_root_the_arp_helper_and_dhcp4d_need_sockets_or_directories() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", output::show(&out));
     assert!(
         stderr.contains("listening at /run/dhcp4d/control: /run/dhcp4d: No such file"),
         "{stderr}"

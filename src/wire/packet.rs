@@ -2,6 +2,7 @@
 
 //! BOOTP header, DHCP message types and packet limits.
 
+use core::fmt::{Display, Formatter};
 use std::net::Ipv4Addr;
 
 use zerocopy::byteorder::big_endian::{U16, U32};
@@ -134,8 +135,8 @@ pub enum DecodeError {
     InvalidText(u8),
 }
 
-impl core::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for DecodeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::TooShort => f.write_str("DHCPv4 packet too short"),
             Self::BadMagicCookie => f.write_str("invalid DHCPv4 magic cookie"),

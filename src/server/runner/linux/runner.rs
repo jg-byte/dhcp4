@@ -10,8 +10,8 @@ use super::helper::Helper;
 use super::management::Management;
 use super::poll::Poller;
 use crate::control::{Probing, Statistics};
-use crate::netlink::IfaceName;
-use crate::netlink::linux::{UDP_RX_BUF_LEN, recv_dhcp_udp};
+use crate::netlink::linux::UDP_RX_BUF_LEN;
+use crate::netlink::{IfaceName, linux as netlink_linux};
 use crate::server::runner::{Server, ServerAction};
 use crate::server::{LeaseStore, MonoTime, RateLimiter, ReplyTarget};
 use crate::sys::Shutdown;
@@ -67,7 +67,7 @@ impl<'a, L: RateLimiter, S: LeaseStore + ?Sized> Runner<'a, L, S> {
     fn service(&mut self, ingress: usize, mut helper: Option<&mut Helper>) {
         let socket = &self.sockets[ingress];
         for _ in 0..MAX_BATCH {
-            let received = match recv_dhcp_udp(socket, &mut self.rx, None) {
+            let received = match netlink_linux::recv_dhcp_udp(socket, &mut self.rx, None) {
                 Ok(received) => received,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,

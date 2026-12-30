@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 use zerocopy::IntoBytes;
 use zerocopy::byteorder::native_endian::{I32, U16, U32};
 
-use super::interface::{IfIndex, IfaceName, MAX_IFACE_NAME_LEN, is_valid_iface_name_bytes};
+use super::interface::{self, IfIndex, IfaceName, MAX_IFACE_NAME_LEN};
 use super::message::{
-    AF_INET, AF_UNSPEC, AddressChange, AddressDump, AddressInfo, CarrierUpdate,
+    self, AF_INET, AF_UNSPEC, AddressChange, AddressDump, AddressInfo, CarrierUpdate,
     DEFAULT_ROUTE_METRIC, IFA_CACHEINFO, IFA_LOCAL, IFA_PROTO, IFAPROT_DHCP, IFF_LOWER_UP, IFF_UP,
     IFLA_ADDRESS, IFLA_IFNAME, IFLA_MTU, IfAddrMsg, IfInfoMsg, LinkInfo, LinkQuery, LinkReplyError,
     MAX_DUMP_ENTRIES, MAX_DUMP_MESSAGES, NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP_INTR, NLM_F_EXCL,
@@ -16,18 +16,16 @@ use super::message::{
     RT_SCOPE_UNIVERSE, RT_TABLE_MAIN, RTA_GATEWAY, RTA_OIF, RTA_PREFSRC, RTA_PRIORITY, RTA_TABLE,
     RTM_DELADDR, RTM_DELLINK, RTM_DELROUTE, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR,
     RTM_NEWLINK, RTM_NEWROUTE, RTN_UNICAST, RTNH_F_ONLINK, RTPROT_DHCP, RouteDump, RouteInfo,
-    RtMsg, build_addr_msg, build_default_route_msg, build_get_route_msg, build_link_state_msg,
-    build_link_up_msg, build_mac_msg, build_mtu_msg, finish_nlmsg, parse_ack, parse_addr_dump,
-    parse_link_carrier_event, parse_link_removed, parse_link_reply, parse_route_dump, push_rta,
+    RtMsg,
 };
 use crate::wire::{Mtu, UnicastMac};
 
 #[test]
 fn mac_change_sets_only_the_ethernet_address() {
     let mac: UnicastMac = "02:11:22:33:44:55".parse().unwrap();
-    assert!(build_mac_msg(0, mac, 1).is_none());
-    assert!(build_mac_msg(u32::MAX, mac, 1).is_none());
-    let msg = build_mac_msg(3, mac, 17).unwrap();
+    assert!(message::build_mac_msg(0, mac, 1).is_none());
+    assert!(message::build_mac_msg(u32::MAX, mac, 1).is_none());
+    let msg = message::build_mac_msg(3, mac, 17).unwrap();
     assert_eq!(msg.len(), 44);
     assert_eq!(msg[4..6], RTM_NEWLINK.to_ne_bytes());
     assert_eq!(msg[8..12], 17u32.to_ne_bytes());
@@ -37,7 +35,7 @@ fn mac_change_sets_only_the_ethernet_address() {
     assert_eq!(msg[34..36], IFLA_ADDRESS.to_ne_bytes());
     assert_eq!(msg[36..42], mac.get());
     assert_eq!(msg[42..], [0; 2]);
-    let down = build_link_state_msg(3, false, 18).unwrap();
+    let down = message::build_link_state_msg(3, false, 18).unwrap();
     assert_eq!(down[24..28], [0; 4]);
     assert_eq!(down[28..32], IFF_UP.to_ne_bytes());
 }
@@ -51,7 +49,7 @@ fn builds_address_and_route_messages_field_by_field() {
         (AddressChange::Refresh(seconds), RTM_NEWADDR, 68),
         (AddressChange::Delete, RTM_DELADDR, 40),
     ] {
-        let addr = build_addr_msg(add, 3, ip, 24, 17);
+        let addr = message::build_addr_msg(add, 3, ip, 24, 17);
         assert_eq!(addr.len(), len);
         assert_eq!(addr[0..4], u32::try_from(len).unwrap().to_ne_bytes());
         assert_eq!(addr[4..6], kind.to_ne_bytes());
@@ -65,8 +63,14 @@ fn builds_address_and_route_messages_field_by_field() {
     let gw = Ipv4Addr::new(198, 51, 100, 1);
     for (gateway, len) in [(Some(gw), 16 + 12 + 8 + 8 + 8), (None, 16 + 12 + 8 + 8)] {
         for onlink in [false, true] {
-            let route =
-                build_default_route_msg(Some(ip), 3, gateway, onlink, DEFAULT_ROUTE_METRIC, 2);
+            let route = message::build_default_route_msg(
+                Some(ip),
+                3,
+                gateway,
+                onlink,
+                DEFAULT_ROUTE_METRIC,
+                2,
+            );
             let len = len + 8;
             assert_eq!(route.len(), len);
             assert_eq!(route[len - 6..len - 4], RTA_PREFSRC.to_ne_bytes());
@@ -82,7 +86,7 @@ fn builds_address_and_route_messages_field_by_field() {
 fn addresses_are_marked_and_never_take_over_another() {
     let ip = Ipv4Addr::new(198, 51, 100, 10);
     let seconds = NonZeroU32::new(90).unwrap();
-    let add = build_addr_msg(AddressChange::Add(seconds), 3, ip, 24, 17);
+    let add = message::build_addr_msg(AddressChange::Add(seconds), 3, ip, 24, 17);
     assert_eq!(
         add[6..8],
         (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL).to_ne_bytes()
@@ -91,7 +95,7 @@ fn addresses_are_marked_and_never_take_over_another() {
     assert_eq!(add[40..42], 5u16.to_ne_bytes());
     assert_eq!(add[42..44], IFA_PROTO.to_ne_bytes());
     assert_eq!(add[44..48], [IFAPROT_DHCP, 0, 0, 0]);
-    let refresh = build_addr_msg(AddressChange::Refresh(seconds), 3, ip, 24, 18);
+    let refresh = message::build_addr_msg(AddressChange::Refresh(seconds), 3, ip, 24, 18);
     assert_eq!(
         refresh[6..8],
         (NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE).to_ne_bytes()
@@ -103,7 +107,7 @@ fn addresses_are_marked_and_never_take_over_another() {
         assert_eq!(msg[56..60], 90u32.to_ne_bytes());
         assert_eq!(msg[60..], [0; 8]);
     }
-    let del = build_addr_msg(AddressChange::Delete, 3, ip, 24, 18);
+    let del = message::build_addr_msg(AddressChange::Delete, 3, ip, 24, 18);
     assert_eq!(del[6..8], (NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
 }
 
@@ -115,7 +119,7 @@ fn default_routes_are_marked_dhcp_with_their_metric() {
         (true, RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE),
         (false, RTM_DELROUTE, NLM_F_REQUEST | NLM_F_ACK),
     ] {
-        let route = build_default_route_msg(
+        let route = message::build_default_route_msg(
             add.then_some(Ipv4Addr::new(198, 51, 100, 10)),
             3,
             Some(gw),
@@ -151,7 +155,7 @@ fn default_routes_are_marked_dhcp_with_their_metric() {
         assert_eq!(route[48..52], 2048u32.to_ne_bytes());
     }
     // A purge matches through any gateway: no RTA_GATEWAY.
-    let purge = build_default_route_msg(None, 3, None, false, metric, 9);
+    let purge = message::build_default_route_msg(None, 3, None, false, metric, 9);
     assert_eq!(purge.len(), 16 + 12 + 8 + 8);
     assert_eq!(purge[30..32], RTA_OIF.to_ne_bytes());
     assert_eq!(purge[38..40], RTA_PRIORITY.to_ne_bytes());
@@ -164,14 +168,14 @@ fn dump_entry(ifindex: u32, ip: Ipv4Addr, marked: bool, seq: u32) -> Vec<u8> {
     } else {
         AddressChange::Delete
     };
-    let mut msg = build_addr_msg(change, ifindex, ip, 24, seq);
+    let mut msg = message::build_addr_msg(change, ifindex, ip, 24, seq);
     msg[4..6].copy_from_slice(&RTM_NEWADDR.to_ne_bytes());
     msg
 }
 
 fn dump_done(seq: u32) -> Vec<u8> {
     let mut msg = vec![0u8; NLMSG_HDR_LEN + 4];
-    finish_nlmsg(&mut msg, NLMSG_DONE, NLM_F_MULTI, seq);
+    message::finish_nlmsg(&mut msg, NLMSG_DONE, NLM_F_MULTI, seq);
     msg
 }
 
@@ -186,7 +190,10 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
     datagram.extend(dump_entry(3, admin, false, 7));
     datagram.extend(dump_entry(4, Ipv4Addr::new(192, 0, 2, 9), true, 7));
     let mut dump = AddressDump::default();
-    assert_eq!(parse_addr_dump(&datagram, 7, ifindex, &mut dump), Ok(false));
+    assert_eq!(
+        message::parse_addr_dump(&datagram, 7, ifindex, &mut dump),
+        Ok(false)
+    );
     assert_eq!(
         dump.addresses,
         [
@@ -204,7 +211,7 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
     );
     assert!(dump.addresses[0].is_owned() && !dump.addresses[1].is_owned());
     assert_eq!(
-        parse_addr_dump(&dump_done(7), 7, ifindex, &mut dump),
+        message::parse_addr_dump(&dump_done(7), 7, ifindex, &mut dump),
         Ok(true)
     );
     assert_eq!(dump.addresses.len(), 2);
@@ -215,7 +222,7 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
     done[6..8].copy_from_slice(&(NLM_F_MULTI | NLM_F_DUMP_INTR).to_ne_bytes());
     let mut interrupted = AddressDump::default();
     assert_eq!(
-        parse_addr_dump(&done, 7, ifindex, &mut interrupted),
+        message::parse_addr_dump(&done, 7, ifindex, &mut interrupted),
         Ok(true)
     );
     assert!(interrupted.interrupted);
@@ -233,7 +240,7 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
         },
     ] {
         assert_eq!(
-            parse_addr_dump(&bad, 7, ifindex, &mut AddressDump::default()),
+            message::parse_addr_dump(&bad, 7, ifindex, &mut AddressDump::default()),
             Err(-1)
         );
     }
@@ -241,13 +248,13 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
     for (echoed, expected) in [(RTM_GETADDR, Err(1)), (RTM_GETLINK, Err(-1))] {
         let refused = error_msg(-1, echoed, 7);
         assert_eq!(
-            parse_addr_dump(&refused, 7, ifindex, &mut AddressDump::default()),
+            message::parse_addr_dump(&refused, 7, ifindex, &mut AddressDump::default()),
             expected
         );
     }
     // An error message reporting success is not how a dump ends.
     assert_eq!(
-        parse_addr_dump(
+        message::parse_addr_dump(
             &error_msg(0, RTM_GETADDR, 7),
             7,
             ifindex,
@@ -261,7 +268,7 @@ fn address_dumps_report_this_interfaces_addresses_and_their_marks() {
 /// `request_type` with `seq`.
 fn error_msg(status: i32, request_type: u16, seq: u32) -> Vec<u8> {
     let mut echoed = [0u8; NLMSG_HDR_LEN];
-    finish_nlmsg(&mut echoed, request_type, NLM_F_REQUEST, seq);
+    message::finish_nlmsg(&mut echoed, request_type, NLM_F_REQUEST, seq);
     message(
         NLMSG_ERROR,
         seq,
@@ -273,27 +280,27 @@ fn error_msg(status: i32, request_type: u16, seq: u32) -> Vec<u8> {
 fn parses_acks_and_carrier_events() {
     // Pathological i32::MIN errno in NLMSG_ERROR must saturate instead of panicking.
     let err_msg = error_msg(i32::MIN, RTM_NEWLINK, 1);
-    assert_eq!(parse_ack(&err_msg, RTM_NEWLINK, 1), Err(i32::MAX));
+    assert_eq!(message::parse_ack(&err_msg, RTM_NEWLINK, 1), Err(i32::MAX));
     assert!(Mtu::new(575).is_none());
     assert!(Mtu::new(9001).is_none());
     let mtu1500 = Mtu::new(1500).unwrap();
-    assert!(build_link_up_msg(0, 1).is_none());
-    assert!(build_mtu_msg(0, mtu1500, 1).is_none());
-    assert!(build_mtu_msg(u32::MAX, mtu1500, 1).is_none());
-    assert!(build_mtu_msg(2, mtu1500, 1).is_some());
+    assert!(message::build_link_up_msg(0, 1).is_none());
+    assert!(message::build_mtu_msg(0, mtu1500, 1).is_none());
+    assert!(message::build_mtu_msg(u32::MAX, mtu1500, 1).is_none());
+    assert!(message::build_mtu_msg(2, mtu1500, 1).is_some());
 
     // parse_ack enforces NLMSG_ERROR, the sequence number, and the
     // request's header echoed.
     let mut ack_msg = error_msg(0, RTM_NEWADDR, 42);
-    assert_eq!(parse_ack(&ack_msg, RTM_NEWADDR, 42), Ok(()));
-    assert_eq!(parse_ack(&ack_msg, RTM_NEWADDR, 43), Err(-1));
-    assert_eq!(parse_ack(&ack_msg, RTM_DELADDR, 42), Err(-1));
+    assert_eq!(message::parse_ack(&ack_msg, RTM_NEWADDR, 42), Ok(()));
+    assert_eq!(message::parse_ack(&ack_msg, RTM_NEWADDR, 43), Err(-1));
+    assert_eq!(message::parse_ack(&ack_msg, RTM_DELADDR, 42), Err(-1));
     let mut other_echo = ack_msg.clone();
     other_echo[28..32].copy_from_slice(&41u32.to_ne_bytes());
-    assert_eq!(parse_ack(&other_echo, RTM_NEWADDR, 42), Err(-1));
+    assert_eq!(message::parse_ack(&other_echo, RTM_NEWADDR, 42), Err(-1));
     ack_msg[4..6].copy_from_slice(&RTM_NEWLINK.to_ne_bytes());
-    assert_eq!(parse_ack(&ack_msg, RTM_NEWADDR, 42), Err(-1));
-    assert_eq!(parse_ack(&[0u8; 4], RTM_NEWADDR, 42), Err(-1));
+    assert_eq!(message::parse_ack(&ack_msg, RTM_NEWADDR, 42), Err(-1));
+    assert_eq!(message::parse_ack(&[0u8; 4], RTM_NEWADDR, 42), Err(-1));
 
     // IfIndex witness enforces 1..=i32::MAX.
     assert!(IfIndex::new(0).is_none());
@@ -312,14 +319,14 @@ fn parses_acks_and_carrier_events() {
     link_up[20..24].copy_from_slice(&target.as_i32().to_ne_bytes());
     link_up[24..28].copy_from_slice(&IFF_LOWER_UP.to_ne_bytes());
     assert_eq!(
-        parse_link_carrier_event(&link_up, target),
+        message::parse_link_carrier_event(&link_up, target),
         CarrierUpdate {
             latest: Some(true),
             saw_down: false,
         }
     );
     assert_eq!(
-        parse_link_carrier_event(&link_up, other),
+        message::parse_link_carrier_event(&link_up, other),
         CarrierUpdate::default()
     );
 
@@ -330,7 +337,7 @@ fn parses_acks_and_carrier_events() {
     link_down[24..28].copy_from_slice(&0u32.to_ne_bytes());
     combined[32..].copy_from_slice(&link_down);
     assert_eq!(
-        parse_link_carrier_event(&combined, target),
+        message::parse_link_carrier_event(&combined, target),
         CarrierUpdate {
             latest: Some(false),
             saw_down: true,
@@ -342,7 +349,7 @@ fn parses_acks_and_carrier_events() {
     bounce[..32].copy_from_slice(&link_down);
     bounce[32..].copy_from_slice(&link_up);
     assert_eq!(
-        parse_link_carrier_event(&bounce, target),
+        message::parse_link_carrier_event(&bounce, target),
         CarrierUpdate {
             latest: Some(true),
             saw_down: true,
@@ -352,26 +359,26 @@ fn parses_acks_and_carrier_events() {
     let mut dellink = link_up;
     dellink[4..6].copy_from_slice(&RTM_DELLINK.to_ne_bytes());
     assert_eq!(
-        parse_link_carrier_event(&dellink, target),
+        message::parse_link_carrier_event(&dellink, target),
         CarrierUpdate {
             latest: Some(false),
             saw_down: true,
         }
     );
     assert_eq!(
-        parse_link_carrier_event(&[0u8; 4], target),
+        message::parse_link_carrier_event(&[0u8; 4], target),
         CarrierUpdate::default()
     );
 
     // Only a removal of this interface counts as one, wherever it is packed.
-    assert!(parse_link_removed(&dellink, target));
-    assert!(!parse_link_removed(&dellink, other));
-    assert!(!parse_link_removed(&link_down, target));
+    assert!(message::parse_link_removed(&dellink, target));
+    assert!(!message::parse_link_removed(&dellink, other));
+    assert!(!message::parse_link_removed(&link_down, target));
     let mut removal_after_up = [0u8; 64];
     removal_after_up[..32].copy_from_slice(&link_up);
     removal_after_up[32..].copy_from_slice(&dellink);
-    assert!(parse_link_removed(&removal_after_up, target));
-    assert!(!parse_link_removed(&[0u8; 4], target));
+    assert!(message::parse_link_removed(&removal_after_up, target));
+    assert!(!message::parse_link_removed(&[0u8; 4], target));
 }
 
 #[test]
@@ -431,8 +438,8 @@ fn acks_match_every_reply_shape() {
             for seq in [42u32, 43] {
                 let mut reply = [0u8; FULL + 4];
                 reply[16..20].copy_from_slice(&status.to_ne_bytes());
-                finish_nlmsg(&mut reply[..FULL], kind, 0, seq);
-                finish_nlmsg(&mut reply[20..FULL], RTM_NEWADDR, 0, 42);
+                message::finish_nlmsg(&mut reply[..FULL], kind, 0, seq);
+                message::finish_nlmsg(&mut reply[20..FULL], RTM_NEWADDR, 0, 42);
                 for len in 0..=reply.len() {
                     let acked = len == FULL && kind == NLMSG_ERROR && seq == 42;
                     let expected = match (acked, status) {
@@ -443,7 +450,7 @@ fn acks_match_every_reply_shape() {
                         _ => Err(-1),
                     };
                     assert_eq!(
-                        parse_ack(&reply[..len], RTM_NEWADDR, 42),
+                        message::parse_ack(&reply[..len], RTM_NEWADDR, 42),
                         expected,
                         "{kind} {status} {seq} {len}"
                     );
@@ -455,11 +462,15 @@ fn acks_match_every_reply_shape() {
     // past the datagram, or short of a whole error message, is refused, and
     // alignment padding after an unaligned message is not a second message.
     let mut ack = [0u8; FULL + 4];
-    finish_nlmsg(&mut ack[..FULL], NLMSG_ERROR, 0, 42);
-    finish_nlmsg(&mut ack[20..FULL], RTM_NEWADDR, 0, 42);
+    message::finish_nlmsg(&mut ack[..FULL], NLMSG_ERROR, 0, 42);
+    message::finish_nlmsg(&mut ack[20..FULL], RTM_NEWADDR, 0, 42);
     for (claimed, expected) in [(15u32, Err(-1)), (35, Err(-1)), (37, Ok(())), (41, Err(-1))] {
         ack[0..4].copy_from_slice(&claimed.to_ne_bytes());
-        assert_eq!(parse_ack(&ack, RTM_NEWADDR, 42), expected, "{claimed}");
+        assert_eq!(
+            message::parse_ack(&ack, RTM_NEWADDR, 42),
+            expected,
+            "{claimed}"
+        );
     }
 }
 
@@ -467,7 +478,7 @@ fn acks_match_every_reply_shape() {
 fn message(kind: u16, seq: u32, body: &[u8]) -> Vec<u8> {
     let mut msg = vec![0u8; NLMSG_HDR_LEN];
     msg.extend_from_slice(body);
-    finish_nlmsg(&mut msg, kind, 0, seq);
+    message::finish_nlmsg(&mut msg, kind, 0, seq);
     msg
 }
 
@@ -475,7 +486,7 @@ fn message(kind: u16, seq: u32, body: &[u8]) -> Vec<u8> {
 fn attrs(attrs: &[(u16, &[u8])]) -> Vec<u8> {
     let mut buf = Vec::new();
     for &(kind, data) in attrs {
-        push_rta(&mut buf, kind, data);
+        message::push_rta(&mut buf, kind, data);
     }
     buf
 }
@@ -501,7 +512,7 @@ fn address_dumps_refuse_ambiguous_or_missing_attributes_and_skip_the_rest() {
     let ip = [198, 51, 100, 10];
     let parse = |datagram: &[u8]| {
         let mut dump = AddressDump::default();
-        parse_addr_dump(datagram, 7, ifindex, &mut dump).map(|_| dump.addresses)
+        message::parse_addr_dump(datagram, 7, ifindex, &mut dump).map(|_| dump.addresses)
     };
     let owned = AddressInfo {
         ip: Ipv4Addr::from(ip),
@@ -553,11 +564,20 @@ fn address_dumps_refuse_ambiguous_or_missing_attributes_and_skip_the_rest() {
     // The dump's end carries its status: 0, or the error that cut it short.
     let done = |status: i32| message(NLMSG_DONE, 7, &status.to_ne_bytes());
     let mut dump = AddressDump::default();
-    assert_eq!(parse_addr_dump(&done(0), 7, ifindex, &mut dump), Ok(true));
-    assert_eq!(parse_addr_dump(&done(-16), 7, ifindex, &mut dump), Err(16));
-    assert_eq!(parse_addr_dump(&done(5), 7, ifindex, &mut dump), Err(-1));
     assert_eq!(
-        parse_addr_dump(&message(NLMSG_DONE, 7, &[]), 7, ifindex, &mut dump),
+        message::parse_addr_dump(&done(0), 7, ifindex, &mut dump),
+        Ok(true)
+    );
+    assert_eq!(
+        message::parse_addr_dump(&done(-16), 7, ifindex, &mut dump),
+        Err(16)
+    );
+    assert_eq!(
+        message::parse_addr_dump(&done(5), 7, ifindex, &mut dump),
+        Err(-1)
+    );
+    assert_eq!(
+        message::parse_addr_dump(&message(NLMSG_DONE, 7, &[]), 7, ifindex, &mut dump),
         Err(-1)
     );
 
@@ -566,19 +586,25 @@ fn address_dumps_refuse_ambiguous_or_missing_attributes_and_skip_the_rest() {
     let one = address_entry(3, 24, &[(IFA_LOCAL, &ip)], 7);
     let mut dump = AddressDump::default();
     let mut datagram = one.repeat(MAX_DUMP_ENTRIES);
-    assert_eq!(parse_addr_dump(&datagram, 7, ifindex, &mut dump), Ok(false));
+    assert_eq!(
+        message::parse_addr_dump(&datagram, 7, ifindex, &mut dump),
+        Ok(false)
+    );
     datagram.extend(&one);
     assert_eq!(
-        parse_addr_dump(&datagram, 7, ifindex, &mut AddressDump::default()),
+        message::parse_addr_dump(&datagram, 7, ifindex, &mut AddressDump::default()),
         Err(-1)
     );
     let elsewhere = address_entry(4, 24, &[(IFA_LOCAL, &ip)], 7);
     let mut dump = AddressDump::default();
     let mut datagram = elsewhere.repeat(MAX_DUMP_MESSAGES);
-    assert_eq!(parse_addr_dump(&datagram, 7, ifindex, &mut dump), Ok(false));
+    assert_eq!(
+        message::parse_addr_dump(&datagram, 7, ifindex, &mut dump),
+        Ok(false)
+    );
     datagram.extend(&elsewhere);
     assert_eq!(
-        parse_addr_dump(&datagram, 7, ifindex, &mut AddressDump::default()),
+        message::parse_addr_dump(&datagram, 7, ifindex, &mut AddressDump::default()),
         Err(-1)
     );
 }
@@ -607,7 +633,7 @@ fn route_dumps_report_default_routes_through_this_interface_alone() {
     let ifindex = IfIndex::new(3).unwrap();
     let parse = |datagram: &[u8]| {
         let mut dump = RouteDump::default();
-        parse_route_dump(datagram, 9, ifindex, &mut dump).map(|_| dump.routes)
+        message::parse_route_dump(datagram, 9, ifindex, &mut dump).map(|_| dump.routes)
     };
     let (oif, other_oif) = (3u32.to_ne_bytes(), 4u32.to_ne_bytes());
     let (gw, metric) = ([198, 51, 100, 1], 1024u32.to_ne_bytes());
@@ -681,7 +707,7 @@ fn route_dumps_report_default_routes_through_this_interface_alone() {
     }
     // The request names this client's protocol and the interface, but no
     // table: Linux refuses to dump a table before its first route.
-    let request = build_get_route_msg(ifindex, 9);
+    let request = message::build_get_route_msg(ifindex, 9);
     assert_eq!(request.len(), NLMSG_HDR_LEN + 12 + 8);
     assert_eq!(
         request[NLMSG_HDR_LEN + 4..NLMSG_HDR_LEN + 6],
@@ -693,9 +719,12 @@ fn route_dumps_report_default_routes_through_this_interface_alone() {
     );
     let mut dump = RouteDump::default();
     let done = message(NLMSG_DONE, 9, &0i32.to_ne_bytes());
-    assert_eq!(parse_route_dump(&done, 9, ifindex, &mut dump), Ok(true));
     assert_eq!(
-        parse_route_dump(&error_msg(-1, RTM_GETROUTE, 9), 9, ifindex, &mut dump),
+        message::parse_route_dump(&done, 9, ifindex, &mut dump),
+        Ok(true)
+    );
+    assert_eq!(
+        message::parse_route_dump(&error_msg(-1, RTM_GETROUTE, 9), 9, ifindex, &mut dump),
         Err(1)
     );
 }
@@ -741,12 +770,12 @@ fn link_replies_describe_exactly_the_interface_asked_about() {
         up: true,
         carrier: true,
     };
-    assert_eq!(parse_link_reply(&reply, 5, by_name), Ok(wan));
-    assert_eq!(parse_link_reply(&reply, 5, by_index), Ok(wan));
+    assert_eq!(message::parse_link_reply(&reply, 5, by_name), Ok(wan));
+    assert_eq!(message::parse_link_reply(&reply, 5, by_index), Ok(wan));
     // Only an Ethernet address is kept.
     let tunnel = link_reply(5, 3, 0, &[(IFLA_ADDRESS, &[10, 0, 0, 1])]);
     assert_eq!(
-        parse_link_reply(&tunnel, 5, by_index),
+        message::parse_link_reply(&tunnel, 5, by_index),
         Ok(LinkInfo {
             address: None,
             mtu: None,
@@ -790,16 +819,29 @@ fn link_replies_describe_exactly_the_interface_asked_about() {
         (overrun, by_index),
         (link_reply(5, 0, 0, &[]), by_index),
     ] {
-        assert_eq!(parse_link_reply(&bad, 5, query), Err(Unexpected), "{bad:?}");
+        assert_eq!(
+            message::parse_link_reply(&bad, 5, query),
+            Err(Unexpected),
+            "{bad:?}"
+        );
     }
     let error = |status: i32| error_msg(status, RTM_GETLINK, 5);
-    assert_eq!(parse_link_reply(&error(-19), 5, by_name), Err(Kernel(19)));
     assert_eq!(
-        parse_link_reply(&error_msg(-19, RTM_GETADDR, 5), 5, by_name),
+        message::parse_link_reply(&error(-19), 5, by_name),
+        Err(Kernel(19))
+    );
+    assert_eq!(
+        message::parse_link_reply(&error_msg(-19, RTM_GETADDR, 5), 5, by_name),
         Err(Unexpected)
     );
-    assert_eq!(parse_link_reply(&error(0), 5, by_name), Err(Unexpected));
-    assert_eq!(parse_link_reply(&error(19), 5, by_name), Err(Unexpected));
+    assert_eq!(
+        message::parse_link_reply(&error(0), 5, by_name),
+        Err(Unexpected)
+    );
+    assert_eq!(
+        message::parse_link_reply(&error(19), 5, by_name),
+        Err(Unexpected)
+    );
 }
 
 /// Interface names against the grammar written out independently: 1 to
@@ -820,19 +862,27 @@ fn interface_names_match_their_grammar_exhaustively() {
     }
     for byte in 0..=u8::MAX {
         for name in [vec![byte], vec![b'a', byte], vec![byte, b'a']] {
-            assert_eq!(is_valid_iface_name_bytes(&name), grammar(&name), "{name:?}");
+            assert_eq!(
+                interface::is_valid_iface_name_bytes(&name),
+                grammar(&name),
+                "{name:?}"
+            );
         }
     }
     let alphabet = [b'a', b'Z', b'0', b'-', b'_', b'.', b'/', 0, b' ', 0x80];
     let mut names = vec![Vec::new()];
     for _ in 0..6 {
         for name in std::mem::take(&mut names) {
-            assert_eq!(is_valid_iface_name_bytes(&name), grammar(&name), "{name:?}");
+            assert_eq!(
+                interface::is_valid_iface_name_bytes(&name),
+                grammar(&name),
+                "{name:?}"
+            );
             names.extend(alphabet.iter().map(|&c| [name.as_slice(), &[c]].concat()));
         }
     }
     for len in [MAX_IFACE_NAME_LEN, MAX_IFACE_NAME_LEN + 1] {
         let name = vec![b'a'; len];
-        assert_eq!(is_valid_iface_name_bytes(&name), grammar(&name));
+        assert_eq!(interface::is_valid_iface_name_bytes(&name), grammar(&name));
     }
 }

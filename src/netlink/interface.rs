@@ -2,12 +2,15 @@
 
 //! Validated Linux interface names and indices.
 
+use core::fmt::{Display, Formatter};
+use std::str::FromStr;
+
 /// Error returned when an interface index is 0 or exceeds `i32::MAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidIfIndex;
 
-impl core::fmt::Display for InvalidIfIndex {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidIfIndex {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("interface index must be in 1..=2147483647")
     }
 }
@@ -43,13 +46,13 @@ impl IfIndex {
     }
 }
 
-impl core::fmt::Display for IfIndex {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for IfIndex {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
-impl std::str::FromStr for IfIndex {
+impl FromStr for IfIndex {
     type Err = InvalidIfIndex;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -79,8 +82,8 @@ pub const MAX_IFACE_NAME_LEN: usize = 15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidIfaceName;
 
-impl core::fmt::Display for InvalidIfaceName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for InvalidIfaceName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str("invalid network interface name")
     }
 }
@@ -151,13 +154,13 @@ impl IfaceName {
 }
 
 impl core::fmt::Debug for IfaceName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("IfaceName").field(&self.as_str()).finish()
     }
 }
 
-impl core::fmt::Display for IfaceName {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for IfaceName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -174,7 +177,7 @@ impl AsRef<[u8]> for IfaceName {
     }
 }
 
-impl std::str::FromStr for IfaceName {
+impl FromStr for IfaceName {
     type Err = InvalidIfaceName;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {

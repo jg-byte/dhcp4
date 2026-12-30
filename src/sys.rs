@@ -6,17 +6,21 @@
 #![expect(unsafe_code)]
 
 use std::io;
-use std::mem::{MaybeUninit, size_of};
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::rc::Rc;
+use std::time::Duration;
 
-use rustix::io::Errno;
-use rustix::rand::{GetRandomFlags, getrandom};
+use rustix::io::{Errno, FdFlags};
+use rustix::rand::{self, GetRandomFlags};
 
 use crate::netlink::{IfIndex, IfaceName};
+use crate::raw::FilterInsn;
 
 fn fill_random(mut buf: &mut [u8]) -> io::Result<()> {
     while !buf.is_empty() {
-        match getrandom(&mut *buf, GetRandomFlags::empty()) {
+        match rand::getrandom(&mut *buf, GetRandomFlags::empty()) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -40,7 +44,7 @@ pub(crate) fn random_u32() -> io::Result<u32> {
 /// A shared time base for the client, helper and lease store. Includes suspend.
 /// Use libc's typed entry point. The rustix vDSO dispatch traps on
 /// ARM64 kernels that enforce control-flow integrity.
-pub(crate) fn boot_time() -> io::Result<std::time::Duration> {
+pub(crate) fn boot_time() -> io::Result<Duration> {
     let mut ts = MaybeUninit::uninit();
     // SAFETY: clock_gettime writes one complete timespec on success.
     if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, ts.as_mut_ptr()) } != 0 {
@@ -54,7 +58,7 @@ pub(crate) fn boot_time() -> io::Result<std::time::Duration> {
     if nanos >= 1_000_000_000 {
         return Err(invalid());
     }
-    Ok(std::time::Duration::new(secs, nanos))
+    Ok(Duration::new(secs, nanos))
 }
 
 /// `SO_BINDTOIFINDEX` (Linux 5.0), which `libc` does not define.
@@ -241,7 +245,7 @@ pub(crate) fn take_inherited_fds(count: usize) -> io::Result<Vec<OwnedFd>> {
         // (LISTEN_PID matched). Nothing else in `dhcp4d` refers to descriptors by
         // number, and `TAKEN` ensures each is wrapped in at most one `OwnedFd`.
         let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        rustix::io::fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
         fds.push(fd);
     }
     Ok(fds)
@@ -279,10 +283,7 @@ pub(crate) fn bind_packet_iface(
 }
 
 /// Attach the classic BPF program `filter` to `fd`.
-pub(crate) fn attach_filter(
-    fd: BorrowedFd<'_>,
-    filter: &[crate::raw::FilterInsn],
-) -> io::Result<()> {
+pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Result<()> {
     let mut program: Vec<libc::sock_filter> = filter
         .iter()
         .map(|insn| libc::sock_filter {
@@ -358,7 +359,7 @@ pub(crate) fn filter_locked(fd: BorrowedFd<'_>) -> io::Result<bool> {
 }
 
 /// The classic BPF program attached to `fd`, empty if none.
-pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<crate::raw::FilterInsn>> {
+pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
     // SO_GET_FILTER counts in instructions: asked with room for none, the
     // kernel answers how many there are.
     let mut count: libc::socklen_t = 0;
@@ -403,7 +404,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<crate::raw::Fi
     program.truncate(usize::try_from(count).unwrap_or(0));
     Ok(program
         .iter()
-        .map(|insn| crate::raw::FilterInsn {
+        .map(|insn| FilterInsn {
             code: insn.code,
             jt: insn.jt,
             jf: insn.jf,
@@ -643,11 +644,11 @@ impl Shutdown {
     }
 
     pub(crate) fn requested(&self) -> bool {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use rustix::event::{self, PollFd, PollFlags, Timespec};
         let mut fds = [PollFd::new(self, PollFlags::IN)];
         loop {
-            match poll(&mut fds, Some(&Timespec::default())) {
-                Err(rustix::io::Errno::INTR) => {}
+            match event::poll(&mut fds, Some(&Timespec::default())) {
+                Err(Errno::INTR) => {}
                 Ok(0) => return false,
                 Ok(_) | Err(_) => return true,
             }
@@ -672,7 +673,7 @@ impl Renewals {
 struct SignalFd {
     fd: OwnedFd,
     unblock: libc::sigset_t,
-    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+    thread: PhantomData<Rc<()>>,
 }
 
 impl AsFd for Shutdown {
@@ -721,7 +722,7 @@ impl SignalFd {
             Ok(Self {
                 fd: OwnedFd::from_raw_fd(fd),
                 unblock: set,
-                thread: std::marker::PhantomData,
+                thread: PhantomData,
             })
         }
     }
@@ -757,7 +758,7 @@ impl Drop for SignalFd {
 /// Install `program` as a seccomp filter on every thread of the process
 /// (`SECCOMP_FILTER_FLAG_TSYNC`). The caller must already have set
 /// `no_new_privs`.
-pub(crate) fn install_seccomp(program: &[crate::raw::FilterInsn]) -> io::Result<()> {
+pub(crate) fn install_seccomp(program: &[FilterInsn]) -> io::Result<()> {
     const SECCOMP_SET_MODE_FILTER: libc::c_uint = 1;
     const SECCOMP_FILTER_FLAG_TSYNC: libc::c_uint = 1;
     let mut filter: Vec<libc::sock_filter> = program

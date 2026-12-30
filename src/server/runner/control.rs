@@ -13,7 +13,7 @@ use crate::control::{
 };
 use crate::netlink::IfaceName;
 use crate::server::AddressState::{Bound, Quarantined};
-use crate::server::{AddressView, MonoTime};
+use crate::server::{AddressState, AddressView, MonoTime, Pool};
 
 /// Only the kernel-authenticated peer can select a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +135,7 @@ fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
 fn pool_page<L, T>(
     lanes: &[Lane<L>],
     cursor: u32,
-    row: impl Fn(IfaceName, &crate::server::Pool<L>) -> T,
+    row: impl Fn(IfaceName, &Pool<L>) -> T,
 ) -> Page<T> {
     let all = lanes
         .iter()
@@ -177,9 +177,7 @@ fn pool_statistics<L>(lanes: &[Lane<L>], cursor: u32, now: MonoTime) -> Response
         let cfg = pool.config();
         let free = pool
             .addresses(now)
-            .filter(|view| {
-                view.state == crate::server::AddressState::Free && view.reserved_for.is_none()
-            })
+            .filter(|view| view.state == AddressState::Free && view.reserved_for.is_none())
             .count();
         control::PoolStatistics {
             iface,

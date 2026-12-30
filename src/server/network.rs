@@ -3,9 +3,10 @@
 //! Client address space and the address clients use to reach the server.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::str::FromStr;
 
 use super::PoolConfig;
-use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4};
+use crate::lease::{InvalidUnicastIpv4, Ipv4Cidr, PrefixLen, UnicastIpv4};
 
 /// A client subnet with a DHCP pool prefix (/8 through /30).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl TryFrom<Ipv4Cidr> for ClientSubnet {
     }
 }
 
-impl std::str::FromStr for ClientSubnet {
+impl FromStr for ClientSubnet {
     type Err = &'static str;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -71,8 +72,8 @@ impl ServerIdentifier {
     }
 }
 
-impl std::str::FromStr for ServerIdentifier {
-    type Err = crate::lease::InvalidUnicastIpv4;
+impl FromStr for ServerIdentifier {
+    type Err = InvalidUnicastIpv4;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         s.parse().map(Self)

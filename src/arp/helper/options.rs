@@ -2,6 +2,8 @@
 
 //! Validated link permissions and the corresponding inherited socket layout.
 
+use std::collections::HashSet;
+
 use crate::arp::engine::Allowed;
 use crate::config::{ArpHelper, ServerOptions};
 use crate::netlink::IfaceName;
@@ -52,7 +54,7 @@ impl Options {
             );
         }
         let mut links: Vec<(IfaceName, Allowed)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for (iface, cfg) in server.pools() {
             if seen.insert(*iface) && cfg.server_on_link() {
                 links.push((

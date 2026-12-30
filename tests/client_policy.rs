@@ -8,14 +8,13 @@ mod common;
 use std::net::Ipv4Addr;
 
 use common::fixtures;
-use common::fixtures::{at, install, transmit};
 use dhcp4::client::{ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session};
 use dhcp4::lease::Ipv4Cidr;
 use dhcp4::wire::{ClientId, MessageType, OP_BOOTREPLY, Packet};
 
 fn selecting(cfg: ClientConfig<'_>) -> Session<'_> {
     let mut client = Session::new(cfg, None, InstallPolicy::default());
-    let tx = transmit(&mut client, at(0), 0x42);
+    let tx = fixtures::transmit(&mut client, fixtures::at(0), 0x42);
     assert!(matches!(tx.request, ClientRequest::Discover { .. }));
     assert_eq!(client.phase(), Phase::Selecting);
     client
@@ -28,7 +27,10 @@ fn ignored(client: &mut Session<'_>, packet: &Packet) {
         client.offer(),
         client.applied(),
     );
-    assert!(matches!(client.on_packet(packet, at(0)), Received::Wait));
+    assert!(matches!(
+        client.on_packet(packet, fixtures::at(0)),
+        Received::Wait
+    ));
     assert_eq!(
         (
             client.phase(),
@@ -117,7 +119,7 @@ fn wan_cidr_denylist_and_nak_server_id_pinning() {
     };
     ignored(&mut client, &ack);
     assert!(matches!(
-        client.on_packet(&good_offer, at(0)),
+        client.on_packet(&good_offer, fixtures::at(0)),
         Received::Send(_)
     ));
     assert_eq!(client.phase(), Phase::Requesting);
@@ -148,10 +150,10 @@ fn wan_cidr_denylist_and_nak_server_id_pinning() {
     };
     ignored(&mut client, &spoofed_nak);
     let offer = client.offer().unwrap();
-    let lease = install(&mut client, &ack, at(0));
-    let t1 = at(u64::from(lease.timers.t1_secs()));
-    let t2 = at(u64::from(lease.timers.t2_secs()));
-    let _renew = transmit(&mut client, t1, 0x42);
+    let lease = fixtures::install(&mut client, &ack, fixtures::at(0));
+    let t1 = fixtures::at(u64::from(lease.timers.t1_secs()));
+    let t2 = fixtures::at(u64::from(lease.timers.t2_secs()));
+    let _renew = fixtures::transmit(&mut client, t1, 0x42);
     assert_eq!(client.phase(), Phase::Renewing);
     assert!(matches!(client.on_packet(&spoofed_nak, t1), Received::Wait));
     let real_nak = Packet {
@@ -167,11 +169,11 @@ fn wan_cidr_denylist_and_nak_server_id_pinning() {
 
     let mut other = selecting(cfg);
     assert!(matches!(
-        other.on_packet(&good_offer, at(0)),
+        other.on_packet(&good_offer, fixtures::at(0)),
         Received::Send(_)
     ));
-    install(&mut other, &ack, at(0));
-    let _rebind = transmit(&mut other, t2, 0x42);
+    fixtures::install(&mut other, &ack, fixtures::at(0));
+    let _rebind = fixtures::transmit(&mut other, t2, 0x42);
     assert_eq!(other.phase(), Phase::Rebinding);
     assert!(matches!(
         other.on_packet(&spoofed_nak, t2),
@@ -211,7 +213,10 @@ fn client_identity_echo_and_rebinding_nak_policy() {
         relay_agent_info: None,
     };
 
-    assert!(matches!(client.on_packet(&offer, at(0)), Received::Send(_)));
+    assert!(matches!(
+        client.on_packet(&offer, fixtures::at(0)),
+        Received::Send(_)
+    ));
     assert_eq!(client.phase(), Phase::Requesting);
     let mismatch = Packet {
         client_id: Some(other_cid),
@@ -224,7 +229,7 @@ fn client_identity_echo_and_rebinding_nak_policy() {
         ..offer
     };
     assert!(matches!(
-        other.on_packet(&matched, at(0)),
+        other.on_packet(&matched, fixtures::at(0)),
         Received::Send(_)
     ));
     assert_eq!(other.phase(), Phase::Requesting);
@@ -232,9 +237,9 @@ fn client_identity_echo_and_rebinding_nak_policy() {
         msg_type: MessageType::Ack,
         ..matched
     };
-    let lease = install(&mut other, &ack, at(0));
-    let t2 = at(u64::from(lease.timers.t2_secs()));
-    let _rebind = transmit(&mut other, t2, 0x42);
+    let lease = fixtures::install(&mut other, &ack, fixtures::at(0));
+    let t2 = fixtures::at(u64::from(lease.timers.t2_secs()));
+    let _rebind = fixtures::transmit(&mut other, t2, 0x42);
     assert_eq!(other.phase(), Phase::Rebinding);
     let bare_nak = Packet {
         msg_type: MessageType::Nak,
@@ -259,8 +264,8 @@ fn previous_address_and_uninstalled_ack_never_grant_ownership() {
     let mut client = Session::new(cfg, Some(ip), InstallPolicy::default());
     assert_eq!(client.phase(), Phase::InitReboot);
     assert_eq!(client.previous_ip(), Some(ip));
-    assert!(client.live_lease(at(0)).is_none());
-    let tx = transmit(&mut client, at(0), 0x42);
+    assert!(client.live_lease(fixtures::at(0)).is_none());
+    let tx = fixtures::transmit(&mut client, fixtures::at(0), 0x42);
     assert!(matches!(tx.request, ClientRequest::RebootRequest { .. }));
     assert_eq!(client.phase(), Phase::Rebooting);
     assert_eq!(client.attempt(), Some(0));
@@ -278,7 +283,7 @@ fn previous_address_and_uninstalled_ack_never_grant_ownership() {
                 mac: cfg.mac,
                 ..ack
             },
-            at(1)
+            fixtures::at(1)
         ),
         Received::Wait
     ));
@@ -288,27 +293,36 @@ fn previous_address_and_uninstalled_ack_never_grant_ownership() {
                 router: None,
                 ..ack
             },
-            at(1)
+            fixtures::at(1)
         ),
         Received::Wait
     ));
 
     // Discard the first proposal and refuse the next. Neither commits.
-    assert!(matches!(client.on_packet(&ack, at(2)), Received::Apply(_)));
+    assert!(matches!(
+        client.on_packet(&ack, fixtures::at(2)),
+        Received::Apply(_)
+    ));
     assert!(client.applied().is_none());
-    let Received::Apply(proposal) = client.on_packet(&ack, at(3)) else {
+    let Received::Apply(proposal) = client.on_packet(&ack, fixtures::at(3)) else {
         panic!("expected a validated ACK");
     };
-    assert_eq!(proposal.install(at(3), |_, _| Ok::<_, ()>(false)), Ok(None));
-    assert!(client.live_lease(at(3)).is_none());
+    assert_eq!(
+        proposal.install(fixtures::at(3), |_, _| Ok::<_, ()>(false)),
+        Ok(None)
+    );
+    assert!(client.live_lease(fixtures::at(3)).is_none());
     assert_eq!(client.phase(), Phase::Rebooting);
 
-    let lease = install(&mut client, &ack, at(4));
+    let lease = fixtures::install(&mut client, &ack, fixtures::at(4));
     assert_eq!(lease.ip, ip);
     assert_eq!(client.phase(), Phase::Bound);
     assert!(client.transaction_id().is_none());
     assert_eq!(client.reset().unwrap().ip(), ip);
     assert_eq!(client.phase(), Phase::Init);
-    assert!(matches!(client.on_packet(&ack, at(5)), Received::Wait));
+    assert!(matches!(
+        client.on_packet(&ack, fixtures::at(5)),
+        Received::Wait
+    ));
     assert!(client.applied().is_none());
 }

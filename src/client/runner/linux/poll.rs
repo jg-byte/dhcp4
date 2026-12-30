@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 
 /// Bound work on each data socket independently, counting malformed
@@ -87,7 +87,7 @@ impl ControlFds<'_> {
             .map(Timespec::try_from)
             .transpose()
             .map_err(io::Error::other)?;
-        match poll(&mut fds, ts.as_ref()) {
+        match event::poll(&mut fds, ts.as_ref()) {
             Err(Errno::INTR) => return Ok(Ready::default()),
             Ok(_) => {}
             Err(e) => return Err(io::Error::from(e)),

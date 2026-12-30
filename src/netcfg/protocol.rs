@@ -4,10 +4,9 @@
 
 use std::net::Ipv4Addr;
 use std::num::{NonZeroI32, NonZeroU32};
+use std::time::Duration;
 
-use crate::lease::{
-    Ipv4Cidr, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4, assignment_conflicts_with_cidrs,
-};
+use crate::lease::{self, Ipv4Cidr, LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
 use crate::netlink::{IfIndex, Ipv4Assignment};
 use crate::wire::UnicastMac;
 
@@ -257,10 +256,9 @@ impl Request {
                 };
                 let mut ns = [0; 8];
                 ns.copy_from_slice(&bytes[20..28]);
-                let expires_at = LeaseDeadline::from_boot_time(std::time::Duration::from_nanos(
-                    u64::from_be_bytes(ns),
-                ))
-                .ok_or(DecodeError::Field("lease expiry"))?;
+                let expires_at =
+                    LeaseDeadline::from_boot_time(Duration::from_nanos(u64::from_be_bytes(ns)))
+                        .ok_or(DecodeError::Field("lease expiry"))?;
                 Self::Apply(Ipv4Assignment {
                     ip,
                     prefix,
@@ -391,7 +389,7 @@ impl Policy {
                 prefix,
                 gateway,
                 ..
-            }) if assignment_conflicts_with_cidrs(ip, prefix, gateway, &self.deny_cidrs) => {
+            }) if lease::assignment_conflicts_with_cidrs(ip, prefix, gateway, &self.deny_cidrs) => {
                 Err(Refusal::Denied)
             }
             Request::Apply(Ipv4Assignment { mtu: Some(mtu), .. }) | Request::SetMtu(mtu)

@@ -3,17 +3,19 @@
 //! Server pool relay, `DHCPINFORM`, and port/unicast/broadcast routing integration tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::net::SocketAddrV4;
+
 mod common;
 
 use std::net::Ipv4Addr;
 
-use common::fixtures::{LOOPBACKS, base_pool_cfg, millis, secs, uip};
+use common::fixtures::{self, LOOPBACKS};
 use dhcp4::lease::UnicastIpv4;
-use dhcp4::raw::{unwrap_ipv4_udp, wrap_ipv4_udp};
+use dhcp4::raw;
 use dhcp4::server::{Action, Assign, Origin, Pool, ReplyTarget};
 use dhcp4::wire::{
-    DHCP_CLIENT_PORT, DHCP_SERVER_PORT, FLAG_BROADCAST, MessageType, OP_BOOTREQUEST, Option82,
-    Packet, decode,
+    self, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, FLAG_BROADCAST, MessageType, OP_BOOTREQUEST,
+    Option82, Packet,
 };
 
 /// Loopback, multicast, and off-subnet addresses must be rejected across
@@ -21,7 +23,7 @@ use dhcp4::wire::{
 #[test]
 fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
     let mac = [0x02, 1, 2, 3, 4, 6];
-    let mut pool = Pool::new(base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let base_req = Packet {
         op: OP_BOOTREQUEST,
         xid: 1,
@@ -53,7 +55,7 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
             ..base_req
         };
         assert!(
-            pool.handle(&relay, millis(now)).is_none(),
+            pool.handle(&relay, fixtures::millis(now)).is_none(),
             "giaddr={lb} not dropped"
         );
 
@@ -63,7 +65,7 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
             ..base_req
         };
         assert!(
-            pool.handle(&inform, millis(now + 500)).is_none(),
+            pool.handle(&inform, fixtures::millis(now + 500)).is_none(),
             "DHCPINFORM ciaddr={lb} not dropped"
         );
     }
@@ -73,20 +75,28 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
         ciaddr: Ipv4Addr::new(224, 0, 0, 1),
         ..base_req
     };
-    assert!(pool.handle(&inform_mcast, millis(10_000)).is_none());
+    assert!(
+        pool.handle(&inform_mcast, fixtures::millis(10_000))
+            .is_none()
+    );
 
     let inform_offsubnet = Packet {
         ciaddr: Ipv4Addr::new(10, 0, 99, 5),
         ..inform_mcast
     };
-    assert!(pool.handle(&inform_offsubnet, millis(11_000)).is_none());
+    assert!(
+        pool.handle(&inform_offsubnet, fixtures::millis(11_000))
+            .is_none()
+    );
 
     let valid_inform = Packet {
         ciaddr: Ipv4Addr::new(10, 0, 40, 20),
         ..inform_mcast
     };
-    let (target, _, _) = pool.handle(&valid_inform, millis(12_000)).unwrap();
-    assert_eq!(target, ReplyTarget::Unicast(uip(10, 0, 40, 20)));
+    let (target, _, _) = pool
+        .handle(&valid_inform, fixtures::millis(12_000))
+        .unwrap();
+    assert_eq!(target, ReplyTarget::Unicast(fixtures::uip(10, 0, 40, 20)));
 }
 
 /// Ports (67 vs 68, port 0, 65535), BROADCAST flag vs ciaddr unicast, and
@@ -94,7 +104,7 @@ fn loopback_and_offsubnet_rejected_in_giaddr_and_dhcpinform() {
 #[test]
 fn ports_broadcast_unicast_and_relay_routing_are_exact() {
     let payload = b"port-routing-check";
-    let frame = wrap_ipv4_udp(
+    let frame = raw::wrap_ipv4_udp(
         Ipv4Addr::new(10, 0, 40, 1),
         Ipv4Addr::new(10, 0, 40, 10),
         DHCP_SERVER_PORT,
@@ -103,20 +113,20 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
     )
     .unwrap();
     assert_eq!(
-        unwrap_ipv4_udp(&frame, DHCP_CLIENT_PORT),
+        raw::unwrap_ipv4_udp(&frame, DHCP_CLIENT_PORT),
         Some(payload.as_slice())
     );
-    assert_eq!(unwrap_ipv4_udp(&frame, DHCP_SERVER_PORT), None);
-    assert_eq!(unwrap_ipv4_udp(&frame, 0), None);
-    assert_eq!(unwrap_ipv4_udp(&frame, u16::MAX), None);
+    assert_eq!(raw::unwrap_ipv4_udp(&frame, DHCP_SERVER_PORT), None);
+    assert_eq!(raw::unwrap_ipv4_udp(&frame, 0), None);
+    assert_eq!(raw::unwrap_ipv4_udp(&frame, u16::MAX), None);
 
-    let mut pool = Pool::new(base_pool_cfg()).unwrap();
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).unwrap();
     let mac = [0x02, 0, 0, 0, 0, 0x55];
     let ip = Ipv4Addr::new(10, 0, 40, 11);
 
     // Renew an existing lease using ciaddr and no server identifier.
     assert_eq!(
-        pool.load_leases("02:00:00:00:00:55 10.0.40.11 600", secs(0)),
+        pool.load_leases("02:00:00:00:00:55 10.0.40.11 600", fixtures::secs(0)),
         1
     );
     let mut renew = Packet {
@@ -142,12 +152,12 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
         param_req_list: None,
         relay_agent_info: None,
     };
-    let (target, _, _) = pool.handle(&renew, millis(1_000)).unwrap();
+    let (target, _, _) = pool.handle(&renew, fixtures::millis(1_000)).unwrap();
     assert_eq!(target, ReplyTarget::Unicast(UnicastIpv4::new(ip).unwrap()));
 
     // 2. Nonzero ciaddr takes precedence over the broadcast bit (Section 4.1).
     renew.flags = FLAG_BROADCAST;
-    let (target_bcast, _, _) = pool.handle(&renew, millis(2_000)).unwrap();
+    let (target_bcast, _, _) = pool.handle(&renew, fixtures::millis(2_000)).unwrap();
     assert_eq!(
         target_bcast,
         ReplyTarget::Unicast(UnicastIpv4::new(ip).unwrap())
@@ -158,12 +168,12 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
     renew.giaddr = relay_ip;
     renew.relay_agent_info = Option82::from_bytes(&[1, 2, b'e', b'0']);
     let origin = Origin {
-        source: std::net::SocketAddrV4::new(relay_ip, DHCP_SERVER_PORT),
+        source: SocketAddrV4::new(relay_ip, DHCP_SERVER_PORT),
         hops: 1,
     };
-    assert!(pool.handle(&renew, millis(3_000)).is_none());
+    assert!(pool.handle(&renew, fixtures::millis(3_000)).is_none());
     let Some(Action::Reply(target_relay, raw, len)) =
-        pool.handle_from(&renew, origin, millis(3_000), Assign::Directly)
+        pool.handle_from(&renew, origin, fixtures::millis(3_000), Assign::Directly)
     else {
         panic!("missing relayed reply")
     };
@@ -171,7 +181,7 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
         target_relay,
         ReplyTarget::Relay(UnicastIpv4::new(relay_ip).unwrap())
     );
-    let decoded = decode(&raw[..len]).unwrap();
+    let decoded = wire::decode(&raw[..len]).unwrap();
     assert_eq!(decoded.giaddr, relay_ip);
     assert_eq!(
         decoded.relay_agent_info.as_ref().map(Option82::as_bytes),
@@ -182,7 +192,7 @@ fn ports_broadcast_unicast_and_relay_routing_are_exact() {
 #[test]
 fn lan_relay_opt_in_rejects_giaddr_by_default() {
     let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01];
-    let mut no_relay_cfg = base_pool_cfg();
+    let mut no_relay_cfg = fixtures::base_pool_cfg();
     no_relay_cfg.relays.clear();
     let mut no_relay_pool = Pool::new(no_relay_cfg).unwrap();
     let relayed_disc = Packet {
@@ -208,5 +218,9 @@ fn lan_relay_opt_in_rejects_giaddr_by_default() {
         param_req_list: None,
         relay_agent_info: None,
     };
-    assert!(no_relay_pool.handle(&relayed_disc, millis(1_000)).is_none());
+    assert!(
+        no_relay_pool
+            .handle(&relayed_disc, fixtures::millis(1_000))
+            .is_none()
+    );
 }

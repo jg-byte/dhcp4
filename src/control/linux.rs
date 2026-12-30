@@ -2,13 +2,14 @@
 
 //! Asking `dhcp4d` over its management socket.
 
+use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{MAX_RESPONSE_LEN, Request, Response, follow, reload, to_json};
+use super::{MAX_RESPONSE_LEN, Request, Response, reload};
 use crate::cli::CtlAction;
-use crate::seqpacket::{Channel, Received, connect_path};
+use crate::seqpacket::{self, Channel, Received};
 
 /// How long `dhcp4d` has to answer.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -20,7 +21,10 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The socket cannot be reached, or the answer is missing or not one this
 /// protocol defines.
 pub fn query(path: &Path, request: &Request) -> io::Result<Response> {
-    super::protocol::checked_reply(request, ask(&connect_path(path, TIMEOUT)?, request)?)
+    super::protocol::checked_reply(
+        request,
+        ask(&seqpacket::connect_path(path, TIMEOUT)?, request)?,
+    )
 }
 
 fn ask(channel: &Channel, request: &Request) -> io::Result<Response> {
@@ -73,10 +77,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let request = match action {
         CtlAction::Query(request) => *request,
         CtlAction::Reload(file) => {
-            let file =
-                std::fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let file = File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             let result = reload::send(file, |msg| {
-                let channel = connect_path(&socket, TIMEOUT)?;
+                let channel = seqpacket::connect_path(&socket, TIMEOUT)?;
                 exchange(&channel, msg)
             })
             .map_err(failed)?;
@@ -86,8 +89,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| "dhcp4d refused the reload".into());
         }
     };
-    let channel = connect_path(&socket, TIMEOUT).map_err(failed)?;
-    let response = follow(request, |r| ask(&channel, r)).map_err(failed)?;
+    let channel = seqpacket::connect_path(&socket, TIMEOUT).map_err(failed)?;
+    let response = super::follow(request, |r| ask(&channel, r)).map_err(failed)?;
     if let (Request::Inventory { .. } | Request::NamedInventory { .. }, Response::Leases(page)) =
         (request, &response)
     {
@@ -97,7 +100,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    println!("{:#}", to_json(&response));
+    println!("{:#}", super::to_json(&response));
     match response {
         Response::Refused(refusal) => Err(refusal.into()),
         _ => Ok(()),

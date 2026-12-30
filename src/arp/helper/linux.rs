@@ -5,19 +5,19 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
-use rustix::event::{Nsecs, PollFd, PollFlags, Secs, Timespec, poll};
+use rustix::event::{self, Nsecs, PollFd, PollFlags, Secs, Timespec};
 use rustix::io::Errno;
 use rustix::thread::CapabilitySet;
 
-use super::options::{Options, layout};
+use super::options::{self, Options};
 use crate::arp::engine::{Engine, Limits, Link};
 use crate::arp::ipc::{REQUEST_LEN, Request, Response};
 use crate::cli::Identity;
 use crate::config::ArpHelper;
-use crate::netlink::linux::{ArpSocket, adopt_filtered_arp, adopt_iface_arp, bind_filtered_arp};
-use crate::netlink::{IfIndex, IfaceName};
-use crate::privileges::keep_only;
-use crate::seqpacket::{Channel, Received, adopt_channel, connect_nonblocking_crediting};
+use crate::netlink::linux::{ArpSocket, adopt_filtered_arp, adopt_iface_arp};
+use crate::netlink::{IfIndex, IfaceName, linux as netlink_linux};
+use crate::privileges;
+use crate::seqpacket::{self, Channel, Received};
 use crate::server::MonoTime;
 use crate::server::activation::{self, Inherited};
 use crate::sys::Shutdown;
@@ -157,7 +157,7 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
                 .iter()
                 .map(|s| PollFd::new(s.socket(), PollFlags::IN)),
         );
-        match poll(&mut fds, timeout.as_ref()) {
+        match event::poll(&mut fds, timeout.as_ref()) {
             Err(Errno::INTR) => continue,
             Ok(_) => {}
             Err(e) => return Err(io::Error::from(e).into()),
@@ -233,14 +233,16 @@ fn start(options: &Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box
             .links
             .iter()
             .map(|(iface, _)| {
-                bind_filtered_arp(ifindex(iface)?, iface).map_err(|e| format!("arp.{iface}: {e}"))
+                netlink_linux::bind_filtered_arp(ifindex(iface)?, iface)
+                    .map_err(|e| format!("arp.{iface}: {e}"))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        keep_only(CapabilitySet::empty()).map_err(|e| format!("dropping capabilities: {e}"))?;
+        privileges::keep_only(CapabilitySet::empty())
+            .map_err(|e| format!("dropping capabilities: {e}"))?;
         return probe(options, arp, connect(endpoint)?, Some(endpoint.server_uid));
     };
     let (roles, fds): (Vec<_>, Vec<_>) = inherited.into_iter().unzip();
-    let layout = layout(&roles, options)?;
+    let layout = options::layout(&roles, options)?;
     let mut fds: Vec<Option<OwnedFd>> = fds.into_iter().map(Some).collect();
     let mut take = |at: usize| fds[at].take().ok_or("socket taken twice");
 
@@ -263,7 +265,7 @@ fn start(options: &Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box
     } else {
         let fd = take(layout.ipc.ok_or("missing arp-ipc")?)?;
         (
-            adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?,
+            seqpacket::adopt_channel(fd).map_err(|e| format!("arp-ipc: {e}"))?,
             None,
         )
     };
@@ -279,7 +281,7 @@ fn check_uid(endpoint: &ArpHelper) -> Result<(), Box<dyn Error>> {
 }
 
 fn connect(endpoint: &ArpHelper) -> Result<Channel, Box<dyn Error>> {
-    Ok(connect_nonblocking_crediting(&endpoint.socket)
+    Ok(seqpacket::connect_nonblocking_crediting(&endpoint.socket)
         .map_err(|e| format!("connecting to {}: {e}", endpoint.socket.display()))?)
 }
 

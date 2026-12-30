@@ -4,13 +4,15 @@
 
 use std::io;
 use std::net::Ipv4Addr;
+use std::ops::Add;
 use std::time::Duration;
 
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use crate::lease::Ipv4Cidr;
 use crate::netlink::IfaceName;
-use crate::server::AddressState;
+use crate::server::{AddressState, AllocationStats, ClientSubnet};
 use crate::wire::{ClientId, Hostname, UnicastMac};
 
 /// Where `dhcp4d` listens for `dhcp4ctl` when it makes the listener itself.
@@ -227,7 +229,7 @@ pub enum Saving {
 }
 
 /// Counts kept apart add up field by field.
-impl std::ops::Add for Statistics {
+impl Add for Statistics {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
@@ -311,7 +313,7 @@ pub struct PoolStatistics {
     pub server_id: Ipv4Addr,
     /// Client subnet when it does not contain the server. On-link pools
     /// leave these bytes zero to preserve the original version 1 encoding.
-    pub remote_subnet: Option<crate::server::ClientSubnet>,
+    pub remote_subnet: Option<ClientSubnet>,
     /// Only reserved clients may acquire an address.
     pub reservations_only: bool,
     /// Number of addresses excluded by policy.
@@ -319,7 +321,7 @@ pub struct PoolStatistics {
     /// Free addresses available to unreserved clients right now.
     pub dynamic_free: u16,
     /// Allocation counters since startup.
-    pub allocations: crate::server::AllocationStats,
+    pub allocations: AllocationStats,
 }
 
 /// One pool: its configuration and how many of its addresses are in each state.
@@ -864,7 +866,7 @@ fn decode_pool_statistics(r: &[u8]) -> Option<PoolStatistics> {
         remote_subnet: match r[26] {
             0 => None,
             prefix => {
-                let cidr = crate::lease::Ipv4Cidr::new(get_addr(&r[28..32]), prefix)?;
+                let cidr = Ipv4Cidr::new(get_addr(&r[28..32]), prefix)?;
                 if cidr.contains(get_addr(&r[16..20])) {
                     return None;
                 }
@@ -874,7 +876,7 @@ fn decode_pool_statistics(r: &[u8]) -> Option<PoolStatistics> {
         reservations_only: r[20] == 1,
         excluded: get_u16(&r[22..24]),
         dynamic_free: get_u16(&r[24..26]),
-        allocations: crate::server::AllocationStats {
+        allocations: AllocationStats {
             exhaustions: get_u64(&r[32..40]),
             failures: get_u64(&r[40..48]),
         },

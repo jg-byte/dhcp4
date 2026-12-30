@@ -33,9 +33,9 @@ use dhcp4::server::{
     Action, Assign, DEFAULT_RELAY_HOPS, MonoTime, Origin, Pool, PoolConfig, Relay, ReplyTarget,
 };
 use dhcp4::wire::{
-    DnrOption, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE, MessageType,
-    Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_MESSAGE_TYPE,
-    OPT_RELAY_AGENT_INFO, OPT_REQUESTED_IP, OPT_SERVER_ID, decode,
+    self, DnrOption, DomainName, HEADER_LEN, HLEN_ETHERNET, HTYPE_ETHERNET, MAGIC_COOKIE,
+    MessageType, Mtu, OP_BOOTREPLY, OP_BOOTREQUEST, OPT_CLIENT_ID, OPT_END, OPT_MESSAGE_TYPE,
+    OPT_RELAY_AGENT_INFO, OPT_REQUESTED_IP, OPT_SERVER_ID,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -233,7 +233,10 @@ fuzz_target!(|input: Input| {
             }
             Event::Request(r) => {
                 let w = encode_req(r);
-                assert!(decode(&w).is_ok(), "fuzz request encoder produced bad wire");
+                assert!(
+                    wire::decode(&w).is_ok(),
+                    "fuzz request encoder produced bad wire"
+                );
                 w
             }
             Event::Raw(bytes) => bytes.clone(),
@@ -264,7 +267,7 @@ fuzz_target!(|input: Input| {
                 continue;
             }
         };
-        let Ok(pkt) = decode(&wire) else {
+        let Ok(pkt) = wire::decode(&wire) else {
             continue;
         };
         let origin = Origin {
@@ -282,7 +285,7 @@ fuzz_target!(|input: Input| {
             continue;
         };
         assert_eq!(pkt.op, OP_BOOTREQUEST);
-        let reply = decode(&raw[..len]).expect("server emitted undecodable reply");
+        let reply = wire::decode(&raw[..len]).expect("server emitted undecodable reply");
         assert_eq!(reply.op, OP_BOOTREPLY);
         assert_eq!(reply.xid, pkt.xid);
         assert_eq!(reply.mac, pkt.mac);

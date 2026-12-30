@@ -3,15 +3,17 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use super::{Context, answer};
+use serde_json::Value;
+
+use super::Context;
 use crate::control::{
-    Counts, Filter, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response, Saving, States,
-    Statistics, reload,
+    Counts, Filter, Lease, PAGE_LEN, Page, Probing, Query, Refusal, Request, Response, Saving,
+    States, Statistics, reload,
 };
 use crate::netlink::IfaceName;
 use crate::server::runner::Lane;
-use crate::server::{AddressState, MonoTime, Pool, parse_pool_spec};
-use crate::test_support::client_packet;
+use crate::server::{self, AddressState, MonoTime, Pool, PoolConfig, Reply};
+use crate::test_support;
 use crate::wire::{ClientId, MessageType, Packet};
 
 const OWNER: [u8; 6] = [2, 0, 0, 0, 0, 0xaa];
@@ -26,7 +28,7 @@ fn iface(name: &str) -> IfaceName {
 
 /// `lan0`: 10.0.0.10 to .159 (150 addresses), .10 reserved for [`OWNER`].
 fn lanes() -> Vec<Lane> {
-    let (name, cfg) = parse_pool_spec(&format!(
+    let (name, cfg) = server::parse_pool_spec(&format!(
         "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,\
          start=10.0.0.10,end=10.0.0.159,reserve={}=10.0.0.10",
         OWNER.map(|b| format!("{b:02x}")).join(":")
@@ -45,10 +47,10 @@ fn take(
 ) -> Ipv4Addr {
     let discover = Packet {
         client_id: client_id.copied(),
-        ..client_packet(mac, MessageType::Discover)
+        ..test_support::client_packet(mac, MessageType::Discover)
     };
     let offer = pool.step_pool(&discover, now).unwrap();
-    let crate::server::Reply::Offer(ip) = offer.reply else {
+    let Reply::Offer(ip) = offer.reply else {
         panic!("not offered: {offer:?}");
     };
     if !offer_only {
@@ -56,7 +58,7 @@ fn take(
             server_id: Some(pool.config().server_id.get()),
             requested_ip: Some(ip),
             client_id: client_id.copied(),
-            ..client_packet(mac, MessageType::Request)
+            ..test_support::client_packet(mac, MessageType::Request)
         };
         pool.step_pool(&request, now).unwrap();
     }
@@ -77,7 +79,7 @@ fn ctx(privileged: bool) -> Context {
     }
 }
 
-fn leases(response: Response) -> Page<crate::control::Lease> {
+fn leases(response: Response) -> Page<Lease> {
     let Response::Leases(page) = response else {
         panic!("not leases: {response:?}");
     };
@@ -95,11 +97,12 @@ fn pools_count_each_state_and_reservation() {
         &Packet {
             server_id: Some(pool.config().server_id.get()),
             requested_ip: Some(declined),
-            ..client_packet([2, 0, 0, 0, 0, 2], MessageType::Decline)
+            ..test_support::client_packet([2, 0, 0, 0, 0, 2], MessageType::Decline)
         },
         at(1),
     );
-    let Response::Pools(page) = answer(&Request::Pools { cursor: 0 }, &lanes, &ctx(false), at(2))
+    let Response::Pools(page) =
+        super::answer(&Request::Pools { cursor: 0 }, &lanes, &ctx(false), at(2))
     else {
         panic!("not pools");
     };
@@ -126,7 +129,8 @@ fn pools_count_each_state_and_reservation() {
         }
     );
     // Past the last pool, an empty page.
-    let Response::Pools(page) = answer(&Request::Pools { cursor: 1 }, &lanes, &ctx(false), at(2))
+    let Response::Pools(page) =
+        super::answer(&Request::Pools { cursor: 1 }, &lanes, &ctx(false), at(2))
     else {
         panic!("not pools");
     };
@@ -136,18 +140,18 @@ fn pools_count_each_state_and_reservation() {
 #[test]
 fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
     use crate::server::{Action, AllocationStats, ProbeOutcome};
-    let (name, cfg) = parse_pool_spec(
+    let (name, cfg) = server::parse_pool_spec(
         "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,\
          start=10.0.0.10,end=10.0.0.12,exclude=10.0.0.11,reserve=02:00:00:00:00:aa=10.0.0.10",
     )
     .unwrap();
     let mut pool = Pool::try_new(cfg.clone()).unwrap();
-    let mut restricted = Pool::try_new(crate::server::PoolConfig {
+    let mut restricted = Pool::try_new(PoolConfig {
         reservations_only: true,
         ..cfg
     })
     .unwrap();
-    let discover = client_packet([2, 0, 0, 0, 0, 1], MessageType::Discover);
+    let discover = test_support::client_packet([2, 0, 0, 0, 0, 1], MessageType::Discover);
     assert!(restricted.step_pool(&discover, at(0)).is_none());
     let Some(Action::Probe(first)) = pool.handle_probed(&discover, at(0)) else {
         panic!()
@@ -159,14 +163,14 @@ fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
             .is_none()
     );
     take(&mut pool, discover.mac, None, true, at(3));
-    let waiting = client_packet([2, 0, 0, 0, 0, 2], MessageType::Discover);
+    let waiting = test_support::client_packet([2, 0, 0, 0, 0, 2], MessageType::Discover);
     assert!(pool.step_pool(&waiting, at(4)).is_none());
     let lanes = [
         Lane::new(name, vec![pool]),
         Lane::new(iface("lan1"), vec![restricted]),
     ];
     let query = Request::PoolStatistics { cursor: 0 };
-    let response = answer(&query, &lanes, &ctx(false), at(4));
+    let response = super::answer(&query, &lanes, &ctx(false), at(4));
     let json = crate::control::to_json(&Response::decode(&response.encode()).unwrap());
     let rows = &json["items"];
     assert_eq!(rows[0]["dynamicFree"], 0);
@@ -176,7 +180,7 @@ fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
     assert_eq!(rows[1]["reservationsOnly"], true);
     assert_eq!(rows[1]["dynamicFree"], 0);
     assert_eq!(rows[1]["allocationFailures"], 0);
-    let later = crate::control::to_json(&answer(&query, &lanes, &ctx(false), at(34)));
+    let later = crate::control::to_json(&super::answer(&query, &lanes, &ctx(false), at(34)));
     assert_eq!(later["items"][0]["dynamicFree"], 1);
     assert_eq!(later["items"][0]["exhaustions"], 1);
 }
@@ -191,7 +195,7 @@ fn pages_of_leases_cover_every_address_once() {
             filter: Filter::default(),
             cursor,
         };
-        let page = leases(answer(&request, &lanes, &ctx(true), at(1)));
+        let page = leases(super::answer(&request, &lanes, &ctx(true), at(1)));
         assert!(page.items.len() <= PAGE_LEN);
         seen.extend(page.items.iter().map(|l| l.addr));
         match page.next {
@@ -214,7 +218,7 @@ fn filters_select_by_state_reservation_and_interface() {
         at(1),
     );
     let select = |filter| {
-        leases(answer(
+        leases(super::answer(
             &Request::Leases { filter, cursor: 0 },
             &lanes,
             &ctx(true),
@@ -240,7 +244,7 @@ fn filters_select_by_state_reservation_and_interface() {
         ..Filter::default()
     };
     assert_eq!(
-        answer(
+        super::answer(
             &Request::Leases {
                 filter: elsewhere,
                 cursor: 0
@@ -264,7 +268,7 @@ fn address_queries_tell_unknown_from_unassigned_and_active() {
         at(1),
     );
     let ask = |iface_name: &str, addr| {
-        answer(
+        super::answer(
             &Request::Lease(Query::Address(iface(iface_name), addr)),
             &lanes,
             &ctx(true),
@@ -305,31 +309,36 @@ fn identities_are_shown_only_to_privileged_peers() {
         cursor: 0,
     };
 
-    let shown = leases(answer(&all, &lanes, &ctx(true), at(2)));
+    let shown = leases(super::answer(&all, &lanes, &ctx(true), at(2)));
     assert!(!shown.withheld);
     assert_eq!(
         (shown.items[0].mac, shown.items[0].client_id),
         (Some(mac), Some(id))
     );
     for query in [Query::Hardware(mac), Query::Client(id)] {
-        let found = leases(answer(&Request::Lease(query), &lanes, &ctx(true), at(2)));
+        let found = leases(super::answer(
+            &Request::Lease(query),
+            &lanes,
+            &ctx(true),
+            at(2),
+        ));
         assert_eq!(
             found.items.iter().map(|l| l.addr).collect::<Vec<_>>(),
             [bound]
         );
     }
 
-    let hidden = leases(answer(&all, &lanes, &ctx(false), at(2)));
+    let hidden = leases(super::answer(&all, &lanes, &ctx(false), at(2)));
     assert!(hidden.withheld);
     assert_eq!(hidden.items[0], shown.items[0].clone().withheld());
     for query in [Query::Hardware(mac), Query::Client(id)] {
         assert_eq!(
-            answer(&Request::Lease(query), &lanes, &ctx(false), at(2)),
+            super::answer(&Request::Lease(query), &lanes, &ctx(false), at(2)),
             Response::Refused(Refusal::Forbidden)
         );
     }
     let reserved = Request::Lease(Query::Address(iface("lan0"), Ipv4Addr::new(10, 0, 0, 10)));
-    let reserved = &leases(answer(&reserved, &lanes, &ctx(false), at(2))).items[0];
+    let reserved = &leases(super::answer(&reserved, &lanes, &ctx(false), at(2))).items[0];
     assert_eq!((reserved.reserved, reserved.reserved_for), (true, None));
 }
 
@@ -347,7 +356,7 @@ fn status_reports_probing_and_saving_and_statistics_add_up_saves() {
         },
         ..ctx(false)
     };
-    let Response::Status(status) = answer(&Request::Status, &lanes, &context, at(1)) else {
+    let Response::Status(status) = super::answer(&Request::Status, &lanes, &context, at(1)) else {
         panic!("not status");
     };
     assert_eq!(
@@ -367,17 +376,17 @@ fn status_reports_probing_and_saving_and_statistics_add_up_saves() {
         )
     );
     lanes[0].failed_at = Some(at(1));
-    let Response::Status(status) = answer(&Request::Status, &lanes, &context, at(1)) else {
+    let Response::Status(status) = super::answer(&Request::Status, &lanes, &context, at(1)) else {
         panic!("not status");
     };
     assert_eq!(status.saving, Saving::Failing);
     context.saving = false;
-    let Response::Status(status) = answer(&Request::Status, &lanes, &context, at(1)) else {
+    let Response::Status(status) = super::answer(&Request::Status, &lanes, &context, at(1)) else {
         panic!("not status");
     };
     assert_eq!(status.saving, Saving::Off);
     assert_eq!(
-        answer(&Request::Statistics, &lanes, &context, at(1)),
+        super::answer(&Request::Statistics, &lanes, &context, at(1)),
         Response::Statistics(Statistics {
             dhcp_received: 9,
             saves: 3,
@@ -416,12 +425,12 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
     assert_eq!(Access::for_peer(913, 903, Some(912)), Access::Observer);
     for cursor in [0, 1] {
         assert_eq!(
-            answer(&Request::Inventory { cursor }, &lanes, &ctx(false), at(2)),
+            super::answer(&Request::Inventory { cursor }, &lanes, &ctx(false), at(2)),
             Response::Refused(Refusal::Forbidden)
         );
     }
     for role in [reader, ctx(true)] {
-        let page = leases(answer(&request, &lanes, &role, at(2)));
+        let page = leases(super::answer(&request, &lanes, &role, at(2)));
         assert!(page.withheld);
         assert_eq!(page.items.len(), 1);
         let row = &page.items[0];
@@ -433,11 +442,11 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
     }
     for q in [Query::Client(id), Query::Hardware(OWNER)] {
         assert_eq!(
-            answer(&Request::Lease(q), &lanes, &reader, at(2)),
+            super::answer(&Request::Lease(q), &lanes, &reader, at(2)),
             Response::Refused(Refusal::Forbidden)
         );
     }
-    let ordinary = leases(answer(
+    let ordinary = leases(super::answer(
         &Request::Leases {
             filter: Filter::default(),
             cursor: 0,
@@ -452,7 +461,10 @@ fn inventory_is_scoped_to_live_bindings_on_every_page() {
             .iter()
             .all(|l| l.mac.is_none() && l.client_id.is_none() && l.reserved_for.is_none())
     );
-    assert_eq!(leases(answer(&request, &lanes, &reader, at(700))).items, []);
+    assert_eq!(
+        leases(super::answer(&request, &lanes, &reader, at(700))).items,
+        []
+    );
 }
 
 #[test]
@@ -474,7 +486,7 @@ fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
     let mut renew = Packet {
         ciaddr: ip,
         client_id: Some(id),
-        ..client_packet(mac, MessageType::Request)
+        ..test_support::client_packet(mac, MessageType::Request)
     };
     let ask = |lane: &mut Lane, pkt: &Packet, name, now| {
         lane.handle::<dyn LeaseStore>((pkt, name), origin, now, Assign::Directly, None)
@@ -482,7 +494,7 @@ fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
     assert!(ask(lane, &renew, Some("printer"), at(1)).is_some());
     let request = Request::NamedInventory { cursor: 0 };
     assert_eq!(
-        answer(&request, &links, &ctx(false), at(1)),
+        super::answer(&request, &links, &ctx(false), at(1)),
         Response::Refused(Refusal::Forbidden)
     );
     let reader = Context {
@@ -526,7 +538,7 @@ fn displaced_clients_are_private_even_before_their_lease_expires() {
     let mut monitor = ctx(false);
     monitor.access = super::Access::Inventory;
     for role in [monitor, ctx(true)] {
-        let page = leases(answer(&request, &lanes, &role, at(1)));
+        let page = leases(super::answer(&request, &lanes, &role, at(1)));
         assert_eq!(page.items.len(), 1);
         let row = &page.items[0];
         assert_eq!(row.state, AddressState::Quarantined);
@@ -534,22 +546,20 @@ fn displaced_clients_are_private_even_before_their_lease_expires() {
             (row.mac, row.client_id, row.reserved_for),
             (None, None, None)
         );
-        assert_eq!(leases(answer(&request, &lanes, &role, at(300))).items, []);
+        assert_eq!(
+            leases(super::answer(&request, &lanes, &role, at(300))).items,
+            []
+        );
     }
     for q in [Query::Hardware(old), Query::Client(id)] {
         assert_eq!(
-            leases(answer(&Request::Lease(q), &lanes, &ctx(true), at(1))).items,
+            leases(super::answer(&Request::Lease(q), &lanes, &ctx(true), at(1))).items,
             []
         );
     }
 }
 
-fn reload(
-    lanes: &mut [Lane],
-    context: &Context,
-    now: MonoTime,
-    doc: &serde_json::Value,
-) -> serde_json::Value {
+fn reload(lanes: &mut [Lane], context: &Context, now: MonoTime, doc: &Value) -> Value {
     let result = reload::send(doc.to_string().as_bytes(), |message| {
         let reply = super::dispatch(message, lanes, context, now, true);
         assert!(reply.end_batch);
@@ -694,7 +704,7 @@ fn reload_requires_owner_explicit_enable_and_an_unambiguous_document() {
 
 #[test]
 fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
-    let (name, cfg) = parse_pool_spec(
+    let (name, cfg) = server::parse_pool_spec(
         "iface=lan0,server=10.0.0.1,cidr=10.0.0.0/24,lease=600s,start=10.0.0.10,end=10.0.0.159,\
          reserve=02:00:00:00:00:fe=10.0.0.200,reserve=02:00:00:00:00:fd=10.0.0.201",
     )
@@ -719,7 +729,7 @@ fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
         if matches!(req, Request::Inventory { cursor } if *cursor != 0) {
             assert_eq!(reload(&mut links, &ctx(true), at(1), &doc)["applied"], true);
         }
-        Ok(answer(req, &links, &ctx(true), at(1)))
+        Ok(super::answer(req, &links, &ctx(true), at(1)))
     })
     .unwrap();
     assert_eq!(expected.len(), PAGE_LEN + 1);
@@ -737,7 +747,7 @@ fn reload_between_inventory_pages_keeps_the_cursor_on_the_same_address() {
 fn shared_server_ids_require_the_client_subnet_for_reload() {
     use serde_json::json;
     let mut links = lanes();
-    let (_, cfg) = parse_pool_spec(
+    let (_, cfg) = server::parse_pool_spec(
         "iface=lan0,server=10.0.0.1,cidr=10.1.0.0/24,lease=1h,relay=10.0.0.2=10.1.0.1,\
          start=10.1.0.10,end=10.1.0.20,reserve=02:00:00:00:00:aa=10.1.0.10",
     )
@@ -747,7 +757,7 @@ fn shared_server_ids_require_the_client_subnet_for_reload() {
         Request::Pools { cursor: 0 },
         Request::PoolStatistics { cursor: 0 },
     ] {
-        let encoded = answer(&query, &links, &ctx(true), at(0)).encode();
+        let encoded = super::answer(&query, &links, &ctx(true), at(0)).encode();
         let rows = crate::control::to_json(&Response::decode(&encoded).unwrap());
         assert_eq!(rows["items"][1]["serverId"], "10.0.0.1");
         assert_eq!(rows["items"][1]["cidr"], "10.1.0.0/24");

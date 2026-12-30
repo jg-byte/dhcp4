@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::arp::ipc::{Outcome, Token};
 use crate::server::clock::Lifetime;
-use crate::server::{MonoTime, PROBE_HOLD, PendingOffer, ProbeOutcome};
+use crate::server::{MonoTime, PROBE_HOLD, PendingOffer, PoolId, ProbeOutcome};
 
 /// The most probes waiting on the helper at once. The helper enforces its own limits too.
 pub(super) const MAX_PENDING: usize = 32;
@@ -77,7 +77,7 @@ impl Probes {
 
     /// A different server can have an identical IPC token. Check the pool
     /// before consuming a response from a portable adapter.
-    pub fn owns(&self, token: Token, pool: crate::server::PoolId) -> bool {
+    pub fn owns(&self, token: Token, pool: PoolId) -> bool {
         self.pending
             .iter()
             .any(|p| p.token == token && p.probe.offer.pool() == pool)

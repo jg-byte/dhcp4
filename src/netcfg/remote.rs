@@ -3,16 +3,19 @@
 //! `dhcp4c`'s end of the connection to `dhcp4net`: the changes it would
 //! otherwise make over `rtnetlink` itself, with the same results.
 
+use std::fmt::Display;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
+use rustix::io::Errno;
+
 use super::{HELLO_LEN, Hello, Outcome, RESPONSE_LEN, Request};
 use crate::config::NetHelper;
 use crate::lease::{Mtu, PrefixLen, UnicastIpv4};
 use crate::netlink::{ConfigError, IfIndex, Ipv4Assignment};
-use crate::seqpacket::{Channel, Received, connect_path_crediting};
+use crate::seqpacket::{self, Channel, Received};
 use crate::wire::UnicastMac;
 
 /// How long one request may take, its answer included. Installing a lease
@@ -37,7 +40,7 @@ fn closed() -> io::Error {
     )
 }
 
-fn malformed(what: impl std::fmt::Display) -> io::Error {
+fn malformed(what: impl Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("dhcp4net sent {what}"))
 }
 
@@ -63,7 +66,7 @@ impl Remote {
                 "dhcp4c must run as netHelper.clientUid",
             ));
         }
-        let channel = connect_path_crediting(&helper.socket, TIMEOUT)?;
+        let channel = seqpacket::connect_path_crediting(&helper.socket, TIMEOUT)?;
         let mut buf = [0; HELLO_LEN + 1];
         let (received, sender) = channel.recv_with_sender(&mut buf)?.ok_or_else(timed_out)?;
         let len = message_len(received)?;
@@ -247,17 +250,14 @@ fn timed_out() -> io::Error {
 ///
 /// The kernel refused to change this thread's capabilities.
 pub fn drop_net_admin() -> io::Result<()> {
-    use rustix::thread::{
-        CapabilitySet, CapabilitySets, capabilities, configure_capability_in_ambient_set,
-        set_capabilities,
-    };
-    let current = capabilities(None)?;
+    use rustix::thread::{self, CapabilitySet, CapabilitySets};
+    let current = thread::capabilities(None)?;
     let without = |set: CapabilitySet| set.difference(CapabilitySet::NET_ADMIN);
-    match configure_capability_in_ambient_set(CapabilitySet::NET_ADMIN, false) {
-        Ok(()) | Err(rustix::io::Errno::INVAL) => {}
+    match thread::configure_capability_in_ambient_set(CapabilitySet::NET_ADMIN, false) {
+        Ok(()) | Err(Errno::INVAL) => {}
         Err(e) => return Err(e.into()),
     }
-    set_capabilities(
+    thread::set_capabilities(
         None,
         CapabilitySets {
             effective: without(current.effective),
@@ -265,7 +265,7 @@ pub fn drop_net_admin() -> io::Result<()> {
             inheritable: without(current.inheritable),
         },
     )?;
-    if capabilities(None)?
+    if thread::capabilities(None)?
         .permitted
         .contains(CapabilitySet::NET_ADMIN)
     {

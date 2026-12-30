@@ -4,11 +4,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::{
-    InvalidLeaseDuration, Ipv4Cidr, LeaseDeadline, MAX_LEASE_SECS, PrefixLen, compute_timers,
-    is_usable_unicast_ipv4, mask_to_prefix, parse_lease_duration, renew_backoff_secs,
-    retry_backoff_secs, validate_lease,
-};
+use super::{InvalidLeaseDuration, Ipv4Cidr, LeaseDeadline, MAX_LEASE_SECS, PrefixLen};
 use crate::wire::{Mtu, OP_BOOTREPLY, Packet};
 
 #[test]
@@ -39,33 +35,40 @@ fn kernel_lifetime_spends_probe_and_queue_time_and_rejects_unusable_deadlines() 
 
 #[test]
 fn backoff_scales_and_clamps() {
-    assert!((3..=5).contains(&retry_backoff_secs(0, 1)));
-    assert!((7..=9).contains(&retry_backoff_secs(1, 1)));
-    assert!((15..=17).contains(&retry_backoff_secs(2, 1)));
-    assert!((31..=33).contains(&retry_backoff_secs(3, 1)));
-    assert!((63..=65).contains(&retry_backoff_secs(4, 1)));
-    assert!((63..=65).contains(&retry_backoff_secs(255, 2)));
+    assert!((3..=5).contains(&super::retry_backoff_secs(0, 1)));
+    assert!((7..=9).contains(&super::retry_backoff_secs(1, 1)));
+    assert!((15..=17).contains(&super::retry_backoff_secs(2, 1)));
+    assert!((31..=33).contains(&super::retry_backoff_secs(3, 1)));
+    assert!((63..=65).contains(&super::retry_backoff_secs(4, 1)));
+    assert!((63..=65).contains(&super::retry_backoff_secs(255, 2)));
 
-    assert_eq!(renew_backoff_secs(0), 60);
-    assert_eq!(renew_backoff_secs(119), 60);
-    assert_eq!(renew_backoff_secs(120), 60);
-    assert_eq!(renew_backoff_secs(121), 60);
-    assert_eq!(renew_backoff_secs(122), 61);
-    assert_eq!(renew_backoff_secs(3600), 1800);
-    assert_eq!(renew_backoff_secs(u64::MAX), u64::MAX / 2);
+    assert_eq!(super::renew_backoff_secs(0), 60);
+    assert_eq!(super::renew_backoff_secs(119), 60);
+    assert_eq!(super::renew_backoff_secs(120), 60);
+    assert_eq!(super::renew_backoff_secs(121), 60);
+    assert_eq!(super::renew_backoff_secs(122), 61);
+    assert_eq!(super::renew_backoff_secs(3600), 1800);
+    assert_eq!(super::renew_backoff_secs(u64::MAX), u64::MAX / 2);
 }
 
 #[test]
 fn rejects_bad_masks_and_ips_and_allows_cgnat() {
-    assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
-    assert_eq!(mask_to_prefix(Ipv4Addr::new(255, 0, 255, 0)), None);
-    assert!(!is_usable_unicast_ipv4(Ipv4Addr::LOCALHOST));
-    assert!(!is_usable_unicast_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
-    assert!(!is_usable_unicast_ipv4(Ipv4Addr::new(192, 88, 99, 1)));
-    assert!(!is_usable_unicast_ipv4(Ipv4Addr::new(224, 0, 0, 1)));
-    assert!(!is_usable_unicast_ipv4(Ipv4Addr::new(240, 0, 0, 1)));
+    assert_eq!(
+        super::mask_to_prefix(Ipv4Addr::new(255, 255, 255, 0)),
+        Some(24)
+    );
+    assert_eq!(super::mask_to_prefix(Ipv4Addr::new(255, 0, 255, 0)), None);
+    assert!(!super::is_usable_unicast_ipv4(Ipv4Addr::LOCALHOST));
+    assert!(!super::is_usable_unicast_ipv4(Ipv4Addr::new(
+        169, 254, 1, 1
+    )));
+    assert!(!super::is_usable_unicast_ipv4(Ipv4Addr::new(
+        192, 88, 99, 1
+    )));
+    assert!(!super::is_usable_unicast_ipv4(Ipv4Addr::new(224, 0, 0, 1)));
+    assert!(!super::is_usable_unicast_ipv4(Ipv4Addr::new(240, 0, 0, 1)));
     // RFC 6598 CGNAT must be allowed on WAN.
-    assert!(is_usable_unicast_ipv4(Ipv4Addr::new(100, 64, 0, 10)));
+    assert!(super::is_usable_unicast_ipv4(Ipv4Addr::new(100, 64, 0, 10)));
 }
 
 #[test]
@@ -87,35 +90,62 @@ fn cidr_network_broadcast_and_prefix() {
 #[test]
 fn parses_lease_durations() {
     assert_eq!(
-        parse_lease_duration("43200").map(NonZeroU32::get),
+        super::parse_lease_duration("43200").map(NonZeroU32::get),
         Ok(43_200)
     );
-    assert_eq!(parse_lease_duration("60s").map(NonZeroU32::get), Ok(60));
-    assert_eq!(parse_lease_duration("30m").map(NonZeroU32::get), Ok(1_800));
-    assert_eq!(parse_lease_duration("12h").map(NonZeroU32::get), Ok(43_200));
-    assert_eq!(parse_lease_duration("7d").map(NonZeroU32::get), Ok(604_800));
+    assert_eq!(
+        super::parse_lease_duration("60s").map(NonZeroU32::get),
+        Ok(60)
+    );
+    assert_eq!(
+        super::parse_lease_duration("30m").map(NonZeroU32::get),
+        Ok(1_800)
+    );
+    assert_eq!(
+        super::parse_lease_duration("12h").map(NonZeroU32::get),
+        Ok(43_200)
+    );
+    assert_eq!(
+        super::parse_lease_duration("7d").map(NonZeroU32::get),
+        Ok(604_800)
+    );
 
-    assert_eq!(parse_lease_duration(""), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("0"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("1s"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("59s"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("0h"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("h"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("-10s"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("+10s"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("10w"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("8d"), Err(InvalidLeaseDuration));
-    assert_eq!(parse_lease_duration("100000d"), Err(InvalidLeaseDuration));
+    assert_eq!(super::parse_lease_duration(""), Err(InvalidLeaseDuration));
+    assert_eq!(super::parse_lease_duration("0"), Err(InvalidLeaseDuration));
+    assert_eq!(super::parse_lease_duration("1s"), Err(InvalidLeaseDuration));
+    assert_eq!(
+        super::parse_lease_duration("59s"),
+        Err(InvalidLeaseDuration)
+    );
+    assert_eq!(super::parse_lease_duration("0h"), Err(InvalidLeaseDuration));
+    assert_eq!(super::parse_lease_duration("h"), Err(InvalidLeaseDuration));
+    assert_eq!(
+        super::parse_lease_duration("-10s"),
+        Err(InvalidLeaseDuration)
+    );
+    assert_eq!(
+        super::parse_lease_duration("+10s"),
+        Err(InvalidLeaseDuration)
+    );
+    assert_eq!(
+        super::parse_lease_duration("10w"),
+        Err(InvalidLeaseDuration)
+    );
+    assert_eq!(super::parse_lease_duration("8d"), Err(InvalidLeaseDuration));
+    assert_eq!(
+        super::parse_lease_duration("100000d"),
+        Err(InvalidLeaseDuration)
+    );
 }
 
 #[test]
 fn rejects_sub_minute_wire_leases_instead_of_extending_them() {
-    assert_eq!(compute_timers(0, None, None), None);
-    assert_eq!(compute_timers(1, None, None), None);
-    assert_eq!(compute_timers(59, None, None), None);
-    assert_eq!(compute_timers(60, None, None), Some((60, 30, 53)));
+    assert_eq!(super::compute_timers(0, None, None), None);
+    assert_eq!(super::compute_timers(1, None, None), None);
+    assert_eq!(super::compute_timers(59, None, None), None);
+    assert_eq!(super::compute_timers(60, None, None), Some((60, 30, 53)));
     assert_eq!(
-        compute_timers(u32::MAX, None, None),
+        super::compute_timers(u32::MAX, None, None),
         Some((MAX_LEASE_SECS, MAX_LEASE_SECS / 2, 529_200))
     );
 }
@@ -141,7 +171,7 @@ fn server_renewal_times_are_used_when_in_order() {
             rebinding_time: hint_t2,
             ..reply()
         };
-        let timers = validate_lease(&reply, reply.xid, reply.mac, None)
+        let timers = super::validate_lease(&reply, reply.xid, reply.mac, None)
             .unwrap()
             .timers;
         assert_eq!(
@@ -190,7 +220,7 @@ fn validate_lease_ignores_out_of_range_mtu() {
             mtu: Some(bad_mtu),
             ..base
         };
-        let lease = validate_lease(&pkt, base.xid, base.mac, None).unwrap();
+        let lease = super::validate_lease(&pkt, base.xid, base.mac, None).unwrap();
         assert_eq!(lease.mtu, None, "bad MTU {bad_mtu} should be ignored");
     }
 
@@ -198,6 +228,6 @@ fn validate_lease_ignores_out_of_range_mtu() {
         mtu: Some(1492),
         ..base
     };
-    let lease = validate_lease(&good, base.xid, base.mac, None).unwrap();
+    let lease = super::validate_lease(&good, base.xid, base.mac, None).unwrap();
     assert_eq!(lease.mtu, Mtu::new(1492));
 }

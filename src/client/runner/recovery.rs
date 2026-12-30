@@ -3,14 +3,17 @@
 //! Durable client state, rollback on failed installation and resolver publication.
 
 use std::ffi::OsString;
+use std::fs::Permissions;
 use std::io::{self, Write as _};
+use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use crate::client::AppliedLease;
 use crate::dir::Dir;
-use crate::lease::{Mtu, PrefixLen, UnicastIpv4};
-use crate::netlink::IfIndex;
+use crate::lease::{Lease, Mtu, PrefixLen, UnicastIpv4};
+use crate::netlink::{IfIndex, IfaceName};
+use crate::wire::ResolverOptions;
 
 /// A file reached through its directory, which is opened once, so later
 /// access cannot be redirected by changes to the path above the file.
@@ -249,12 +252,12 @@ pub(super) fn update_network(
 
 #[derive(Default)]
 pub(super) struct Resolver {
-    servers: Vec<std::net::Ipv4Addr>,
+    servers: Vec<Ipv4Addr>,
     domain: Option<String>,
 }
 
 impl Resolver {
-    pub(super) fn merge(&mut self, options: crate::wire::ResolverOptions<'_>) {
+    pub(super) fn merge(&mut self, options: ResolverOptions<'_>) {
         if options.has_dns() {
             self.servers = options.dns_servers().collect();
         }
@@ -266,8 +269,8 @@ impl Resolver {
     pub(super) fn publish(
         &self,
         file: &DirFile,
-        iface: &crate::netlink::IfaceName,
-        lease: crate::lease::Lease,
+        iface: &IfaceName,
+        lease: Lease,
         remaining: u64,
     ) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
@@ -296,7 +299,7 @@ impl Resolver {
         file.dir.replace(&file.name, &temp, PRIVATE_MODE, |out| {
             serde_json::to_writer(&mut *out, &json)?;
             out.write_all(b"\n")?;
-            out.set_permissions(std::fs::Permissions::from_mode(LEASE_FILE_MODE))
+            out.set_permissions(Permissions::from_mode(LEASE_FILE_MODE))
         })
     }
 }

@@ -4,7 +4,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{MAX_OPTION_LEN, write_dnr_option};
+use super::MAX_OPTION_LEN;
 
 /// For names of up to five bytes, one address and no service parameters, the
 /// encoder never panics, and accepted names give exact length fields, the
@@ -20,7 +20,7 @@ fn dnr_encode_respects_rfc9463_lengths_and_never_panics() {
     kani::assume(len <= raw.len());
 
     let mut buf = [0u8; 20];
-    let res = write_dnr_option(priority, &raw[..len], &[ip], &[], &mut buf);
+    let res = super::write_dnr_option(priority, &raw[..len], &[ip], &[], &mut buf);
     kani::cover!(
         res.is_some(),
         "valid ADN produces RFC 9463 Option 162 payload"

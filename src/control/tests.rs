@@ -4,13 +4,13 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use super::protocol::{
-    Counts, DecodeError, Filter, HEADER_LEN, LEASE_LEN, Lease, MAX_RESPONSE_LEN, PAGE_LEN, Page,
-    Pool, Probing, Query, REQUEST_LEN, Refusal, Request, Response, Saving, States, Statistics,
-    Status, VERSION, follow,
+    self, Counts, DecodeError, Filter, HEADER_LEN, LEASE_LEN, Lease, MAX_RESPONSE_LEN, PAGE_LEN,
+    Page, Pool, Probing, Query, REQUEST_LEN, Refusal, Request, Response, Saving, States,
+    Statistics, Status, VERSION,
 };
 use crate::netlink::IfaceName;
 use crate::server::AddressState;
-use crate::wire::ClientId;
+use crate::wire::{ClientId, Hostname};
 
 fn iface(name: &str) -> IfaceName {
     IfaceName::parse(name).unwrap()
@@ -77,7 +77,7 @@ fn lease(state: AddressState) -> Lease {
 
 fn named_lease() -> Lease {
     Lease {
-        hostname: crate::wire::Hostname::parse("printer"),
+        hostname: Hostname::parse("printer"),
         client_id: None,
         reserved_for: None,
         ..lease(AddressState::Bound)
@@ -397,7 +397,7 @@ fn page_of(cursor: u32, next: Option<u32>) -> Response {
 #[test]
 fn following_pages_joins_them_into_one_answer() {
     let mut asked = Vec::new();
-    let whole = follow(
+    let whole = protocol::follow(
         Request::Leases {
             filter: Filter::default(),
             cursor: 0,
@@ -424,7 +424,7 @@ fn following_pages_joins_them_into_one_answer() {
     );
     // One answer is the whole of a request without pages.
     assert_eq!(
-        follow(Request::Status, |_| Ok(Response::Refused(
+        protocol::follow(Request::Status, |_| Ok(Response::Refused(
             Refusal::Forbidden
         )))
         .unwrap(),
@@ -442,7 +442,7 @@ fn inventory_checks_each_page_before_joining() {
         withheld: true,
     });
     let fetch = |last: Response| {
-        follow(request, |asked| match asked {
+        protocol::follow(request, |asked| match asked {
             Request::Inventory { cursor: 0 } => Ok(first.clone()),
             Request::Inventory { cursor: 1 } => Ok(last.clone()),
             _ => panic!("unexpected request {asked:?}"),
@@ -458,7 +458,7 @@ fn inventory_checks_each_page_before_joining() {
     assert!(fetch(page(bound.clone(), true)).is_ok());
     assert!(fetch(page(named_lease(), true)).is_err());
     assert!(
-        follow(
+        protocol::follow(
             Request::Leases {
                 filter: Filter::default(),
                 cursor: 0
@@ -563,7 +563,7 @@ fn following_stops_at_pages_that_do_not_follow() {
         })),
         _ => panic!("asked again"),
     };
-    let e = follow(request, backwards).unwrap_err();
+    let e = protocol::follow(request, backwards).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
     let mut calls = 0;
     let switching = |_: &Request| {
@@ -579,7 +579,7 @@ fn following_stops_at_pages_that_do_not_follow() {
         })
     };
     assert_eq!(
-        follow(request, switching).unwrap_err().kind(),
+        protocol::follow(request, switching).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
     let mut calls = 0;
@@ -596,7 +596,7 @@ fn following_stops_at_pages_that_do_not_follow() {
         cursor: 0,
     };
     assert_eq!(
-        follow(request, refusing).unwrap(),
+        protocol::follow(request, refusing).unwrap(),
         Response::Refused(Refusal::NoSuchInterface)
     );
 }

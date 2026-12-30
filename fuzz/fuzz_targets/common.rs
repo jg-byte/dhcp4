@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+use std::net::Ipv4Addr;
+
 use dhcp4::wire::{HEADER_LEN, OPT_END, OPT_PAD};
 
 /// One option occurrence: code, offset of the code byte, payload.
@@ -39,8 +41,8 @@ pub fn find<'a>(opts: &[Opt<'a>], code: u8) -> Option<&'a [u8]> {
     opts.iter().find(|o| o.code == code).map(|o| o.data)
 }
 
-pub fn ipv4(data: &[u8]) -> std::net::Ipv4Addr {
-    std::net::Ipv4Addr::new(data[0], data[1], data[2], data[3])
+pub fn ipv4(data: &[u8]) -> Ipv4Addr {
+    Ipv4Addr::new(data[0], data[1], data[2], data[3])
 }
 
 pub fn u32_be(data: &[u8]) -> u32 {

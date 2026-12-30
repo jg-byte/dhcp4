@@ -2,6 +2,8 @@
 
 //! Standalone DHCPv4 service settings. Parsing and validation require no network access.
 
+use std::fmt::{Display, Formatter};
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -17,7 +19,7 @@ fn deserialize_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: FromStr,
-    T::Err: std::fmt::Display,
+    T::Err: Display,
 {
     String::deserialize(deserializer)?
         .parse()
@@ -65,11 +67,11 @@ pub(crate) struct Object<T>(pub T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        struct Named<T>(std::marker::PhantomData<T>);
+        struct Named<T>(PhantomData<T>);
         impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
             type Value = T;
 
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a JSON object")
             }
 
@@ -77,8 +79,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
                 T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
             }
         }
-        de.deserialize_map(Named(std::marker::PhantomData))
-            .map(Self)
+        de.deserialize_map(Named(PhantomData)).map(Self)
     }
 }
 

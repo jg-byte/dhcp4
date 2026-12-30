@@ -10,8 +10,8 @@ use crate::server::{
     ProbeOutcome, RateLimiter, Reply, ReplyDecision, ReplyTarget,
 };
 use crate::wire::{
-    MAX_PACKET_LEN, MessageType, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU, OPT_NTP_SERVER,
-    OPT_ROUTER, OPT_V4_DNR, Option82, Packet, ReplyOptions, encode_reply,
+    self, MAX_PACKET_LEN, MessageType, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU, OPT_NTP_SERVER,
+    OPT_ROUTER, OPT_V4_DNR, Option82, Packet, ReplyOptions,
 };
 
 impl Reply {
@@ -191,7 +191,7 @@ impl<L> Pool<L> {
 
     fn encode(&self, d: ReplyDecision, pkt: &Packet) -> (ReplyTarget, [u8; MAX_PACKET_LEN], usize) {
         let (yiaddr, opts) = d.reply.wire_fields(self, pkt);
-        let (raw, len) = encode_reply(pkt.xid, d.flags, pkt.mac, yiaddr, &opts);
+        let (raw, len) = wire::encode_reply(pkt.xid, d.flags, pkt.mac, yiaddr, &opts);
         (d.target, raw, len)
     }
 

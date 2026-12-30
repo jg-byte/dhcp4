@@ -34,6 +34,8 @@
 //! ARP helper opens a Unix connection. Missing, extra and mismatched
 //! inherited sockets are startup errors.
 
+use core::fmt::{Display, Formatter};
+
 use crate::netlink::IfaceName;
 
 /// First inherited descriptor (`SD_LISTEN_FDS_START`).
@@ -108,8 +110,8 @@ impl SocketRole {
 }
 
 /// The canonical `LISTEN_FDNAMES` entry for the role.
-impl core::fmt::Display for SocketRole {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Display for SocketRole {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Dhcp(iface) => write!(f, "{}{iface}", Self::DHCP),
             Self::Arp(iface) => write!(f, "{}{iface}", Self::ARP),

@@ -5,16 +5,13 @@
 use std::error::Error;
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::BorrowedFd;
 
 use crate::client::AppliedLease;
-use crate::client::runner::recovery::{
-    Change, DirFile, RecoveryRecord, load_or_discard_corrupt_recovery_record, update_network,
-    write_recovery_record_atomic,
-};
+use crate::client::runner::recovery::{self, Change, DirFile, RecoveryRecord};
 use crate::config::ClientOptions;
 use crate::lease::{Mtu, UnicastIpv4};
-use crate::netcfg::remote::{Remote, drop_net_admin};
+use crate::netcfg::remote::{self, Remote};
 use crate::netlink::linux::NetlinkSocket;
 use crate::netlink::{IfIndex, Ipv4Assignment};
 use crate::wire::UnicastMac;
@@ -45,7 +42,7 @@ impl Network {
                 format!("connecting to dhcp4net at {}: {e}", helper.socket.display())
             })?;
             // Drop this capability as soon as the helper's greeting is verified.
-            drop_net_admin().map_err(|e| format!("giving up CAP_NET_ADMIN: {e}"))?;
+            remote::drop_net_admin().map_err(|e| format!("giving up CAP_NET_ADMIN: {e}"))?;
             Backend::Helper(remote)
         } else {
             Backend::Direct(NetlinkSocket::open()?)
@@ -60,6 +57,8 @@ impl Network {
 
     /// A disconnect must wake the event loop even while waiting for carrier.
     pub(super) fn helper_fd(&self) -> Option<BorrowedFd<'_>> {
+        use std::os::fd::AsFd as _;
+
         match &self.backend {
             Backend::Direct(_) => None,
             Backend::Helper(remote) => Some(remote.as_fd()),
@@ -132,7 +131,7 @@ impl Network {
         let Some(file) = &self.state_file else {
             return Ok(None);
         };
-        let Some(record) = load_or_discard_corrupt_recovery_record(file)? else {
+        let Some(record) = recovery::load_or_discard_corrupt_recovery_record(file)? else {
             return Ok(None);
         };
         if record.ifindex != self.ifindex {
@@ -157,14 +156,14 @@ impl Network {
         next: AppliedLease,
         live: impl Fn() -> bool,
     ) -> io::Result<bool> {
-        update_network(previous, next, |change| self.change(change), live)
+        recovery::update_network(previous, next, |change| self.change(change), live)
     }
 
     fn change(&mut self, change: Change) -> io::Result<()> {
         match change {
             Change::Save(applied, restore) => {
                 if let Some(file) = &self.state_file {
-                    write_recovery_record_atomic(file, self.record(applied, restore))?;
+                    recovery::write_recovery_record_atomic(file, self.record(applied, restore))?;
                 }
                 Ok(())
             }

@@ -6,18 +6,16 @@ use std::os::fd::BorrowedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustix::event::{Nsecs, PollFd, PollFlags, Secs, Timespec, poll};
+use rustix::event::{self, Nsecs, PollFd, PollFlags, Secs, Timespec};
 use rustix::io::Errno;
 use rustix::net::{SocketType, eth};
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::frame::{
-    ETH_TYPE_ARP, EthArpFrame, Observation, PROBE_NUM, build_arp_announce_frame,
-    build_arp_probe_frame, conflicts,
-};
+use super::frame::{self, ETH_TYPE_ARP, EthArpFrame, Observation, PROBE_NUM};
 use crate::lease::UnicastIpv4;
 use crate::netlink::IfIndex;
 use crate::netlink::linux::{BoundPacketSocket, UnboundPacketSocket};
+use crate::sys::Shutdown;
 
 /// RFC 5227 Section 2.1.1 maximum initial jitter delay.
 const MAX_INITIAL_DELAY_MS: u64 = 1_000;
@@ -38,7 +36,7 @@ pub(crate) fn probe_jitter_ms(sample: u32) -> u64 {
 #[derive(Clone, Copy)]
 pub(crate) enum Stop<'a> {
     Flag(&'a AtomicBool),
-    Signal(&'a crate::sys::Shutdown),
+    Signal(&'a Shutdown),
 }
 
 impl Stop<'_> {
@@ -61,9 +59,9 @@ impl Stop<'_> {
             tv_sec: Secs::try_from(remaining.as_secs()).unwrap_or(Secs::MAX),
             tv_nsec: Nsecs::from(remaining.subsec_nanos()),
         };
-        match poll(&mut fds, Some(&timeout)) {
+        match event::poll(&mut fds, Some(&timeout)) {
             Ok(_) => Ok(fds[0].revents().is_empty() && !fds[1].revents().is_empty()),
-            Err(rustix::io::Errno::INTR) => Ok(false),
+            Err(Errno::INTR) => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
@@ -93,7 +91,7 @@ pub(crate) fn recv_conflict(
         return Ok(false);
     };
     Ok(frame.eth_type.get() == ETH_TYPE_ARP
-        && conflicts(frame.arp.as_bytes(), our_mac, target_ip, phase))
+        && frame::conflicts(frame.arp.as_bytes(), our_mac, target_ip, phase))
 }
 
 fn poll_for_conflict(
@@ -166,7 +164,7 @@ impl Stop<'_> {
             return Ok(true);
         }
 
-        let frame = build_arp_probe_frame(our_mac, target_ip.get());
+        let frame = frame::build_arp_probe_frame(our_mac, target_ip.get());
         for n in 1..=PROBE_NUM {
             if self.requested() {
                 return Ok(false);
@@ -196,7 +194,7 @@ fn sleep_interruptible(dur: Duration, stop: Stop<'_>, sig_rx: BorrowedFd<'_>) ->
             tv_nsec: Nsecs::from(remaining.subsec_nanos()),
         };
         let mut fds = [PollFd::new(&sig_rx, PollFlags::IN)];
-        match poll(&mut fds, Some(&ts)) {
+        match event::poll(&mut fds, Some(&ts)) {
             Ok(n) if n > 0 => break,
             Ok(_) | Err(Errno::INTR) => {}
             Err(e) => return Err(io::Error::from(e)),
@@ -237,7 +235,7 @@ impl Stop<'_> {
             owned = socket.bind_ifindex(ifindex, None)?;
             &owned
         };
-        let frame = build_arp_announce_frame(our_mac, ip.get());
+        let frame = frame::build_arp_announce_frame(our_mac, ip.get());
         for i in 0..ANNOUNCE_NUM {
             if i > 0 {
                 sleep_interruptible(ANNOUNCE_INTERVAL, self, sig_rx)?;

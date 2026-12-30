@@ -4,11 +4,15 @@
 //! observe the production timer and reply decisions without installing a
 //! lease or constructing a running session.
 
+use std::convert::Infallible;
+use std::time::Duration;
+
 use super::{
     AcquireState, ClientConfig, ClientRequest, LeaseAge, LeasePhase, LeaseState, Offer, State,
     Tick, TimerInput, TransactionId,
 };
 use crate::lease::{Lease, UnicastIpv4};
+use crate::wire::Packet;
 
 impl State {
     /// The starting state, without a lease.
@@ -111,7 +115,7 @@ impl State {
     }
 
     fn tick(mut self, age: LeaseAge, input: TimerInput, fresh_xid: u32) -> (Self, Action) {
-        let fresh = || Ok::<_, std::convert::Infallible>(TransactionId::new(fresh_xid));
+        let fresh = || Ok::<_, Infallible>(TransactionId::new(fresh_xid));
         let Ok(tick) = match &mut self {
             Self::Acquiring(state) => state.tick(input.retry_due, fresh),
             Self::Leased(state) => state.phase.tick(state.lease, age, input, fresh),
@@ -147,16 +151,12 @@ impl State {
     pub(super) fn next_timeout_secs(&self, lease_elapsed_secs: u64, pacer_wait_secs: u64) -> u64 {
         self.timeout(
             LeaseAge::from_secs(lease_elapsed_secs),
-            std::time::Duration::from_secs(pacer_wait_secs),
+            Duration::from_secs(pacer_wait_secs),
         )
         .as_secs()
     }
 
-    pub(super) fn on_packet(
-        self,
-        cfg: &ClientConfig<'_>,
-        packet: &crate::wire::Packet,
-    ) -> (Self, Action) {
+    pub(super) fn on_packet(self, cfg: &ClientConfig<'_>, packet: &Packet) -> (Self, Action) {
         use super::reply::Response;
 
         match self.receive(cfg, packet) {

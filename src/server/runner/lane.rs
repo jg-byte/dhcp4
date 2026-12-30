@@ -3,18 +3,17 @@
 //! One transaction per receiving interface, including any remote subnets.
 
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use super::names;
 use crate::netlink::IfaceName;
-use crate::server::protocol::route;
 use crate::server::transaction::{Staged, Target};
 use crate::server::{
     Action, Assign, LeaseBatch, LeaseChange, LeaseRecord, LeaseState, LeaseStore, Lifetime,
-    LocalRateLimiter, MonoTime, Origin, Pool, RateLimiter,
+    LocalRateLimiter, MonoTime, Origin, Pool, RateLimiter, protocol,
 };
-use crate::wire::Packet;
+use crate::wire::{DecodeError, Packet};
 
 /// A claim outside every configured pool still protects its address if the
 /// subnet returns. Only expiry can change it while this configuration runs.
@@ -83,10 +82,7 @@ pub(super) struct Incoming<'a> {
 }
 
 impl<'a> Incoming<'a> {
-    pub(super) fn decode(
-        bytes: &'a [u8],
-        source: std::net::SocketAddrV4,
-    ) -> Result<Self, crate::wire::DecodeError> {
+    pub(super) fn decode(bytes: &'a [u8], source: SocketAddrV4) -> Result<Self, DecodeError> {
         let (packet, hostname) = crate::wire::decode_server(bytes)?;
         // RFC 2131 section 2 places hops in the fourth byte of the header.
         Ok(Self {
@@ -245,7 +241,7 @@ impl<L> Lane<L> {
             return None;
         }
         let renewal = self.names.renewal(&self.pools, pkt, now);
-        let (pool, request) = route(&mut self.pools, pkt, origin, now)?;
+        let (pool, request) = protocol::route(&mut self.pools, pkt, origin, now)?;
         let decision = if let Some(store) = store {
             let decision = request.decide_into(assign, Target::Transaction(&mut self.staged));
             if !self.commit_leases(now, store, CommitMode::IfDue) {

@@ -12,8 +12,8 @@ use dhcp4::client::{
     TimerInput, TransactionId,
 };
 use dhcp4::lease::Ipv4Cidr;
-use dhcp4::raw::{internet_checksum, with_checksum_status};
-use dhcp4::wire::{DHCP_CLIENT_PORT, MessageType, OP_BOOTREPLY, decode};
+use dhcp4::raw;
+use dhcp4::wire::{self, DHCP_CLIENT_PORT, MessageType, OP_BOOTREPLY};
 use libfuzzer_sys::fuzz_target;
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
@@ -27,7 +27,7 @@ fn check_payload(frame: &[u8], payload: &[u8], partial: bool) {
     let ihl = usize::from(frame[0] & 15) * 4;
     let total = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
     assert!(ihl >= 20 && total <= frame.len());
-    assert_eq!(internet_checksum(&frame[..ihl]), 0);
+    assert_eq!(raw::internet_checksum(&frame[..ihl]), 0);
     let udp = &frame[ihl..total];
     assert_eq!(u16::from_be_bytes([udp[2], udp[3]]), DHCP_CLIENT_PORT);
     let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
@@ -37,7 +37,7 @@ fn check_payload(frame: &[u8], payload: &[u8], partial: bool) {
         let mut datagram = frame[12..20].to_vec();
         datagram.extend_from_slice(&[0, 17, udp[4], udp[5]]);
         datagram.extend_from_slice(&udp[..udp_len]);
-        assert_eq!(internet_checksum(&datagram), 0);
+        assert_eq!(raw::internet_checksum(&datagram), 0);
     }
 }
 
@@ -59,11 +59,11 @@ fn receive(input: &[u8]) -> Option<Phase> {
     assert!(matches!(timer, Timer::Send(_)));
     assert_eq!(client.phase(), Phase::Selecting);
     for (frame, partial) in [(first, flags & 1 != 0), (second, flags & 2 != 0)] {
-        let Some(payload) = with_checksum_status(frame, DHCP_CLIENT_PORT, partial) else {
+        let Some(payload) = raw::with_checksum_status(frame, DHCP_CLIENT_PORT, partial) else {
             continue;
         };
         check_payload(frame, payload, partial);
-        let Ok(packet) = decode(payload) else {
+        let Ok(packet) = wire::decode(payload) else {
             continue;
         };
         let before = (client.phase(), client.offer(), client.transaction_id());

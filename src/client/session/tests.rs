@@ -6,8 +6,7 @@ use super::{
     AppliedLease, BootTime, ClientConfig, ClientRequest, InstallPolicy, Phase, Received, Session,
     Start, State, Timer, TimerInput, Transmission,
 };
-use crate::client::tests::{ack_for, sample_lease};
-use crate::client::{RenewTarget, TransactionId};
+use crate::client::{RenewTarget, TransactionId, tests as client_tests};
 use crate::lease::{Lease, LeaseTimers, Mtu};
 use crate::wire::{MessageType, Packet};
 
@@ -20,7 +19,7 @@ pub(super) fn at(secs: u64) -> BootTime {
 pub(super) fn packet(lease: Lease, xid: u32, kind: MessageType) -> Packet {
     Packet {
         msg_type: kind,
-        ..ack_for(lease, MAC, xid, lease.ip.get())
+        ..client_tests::ack_for(lease, MAC, xid, lease.ip.get())
     }
 }
 
@@ -69,7 +68,7 @@ pub(super) fn bound(lease: Lease, now: BootTime) -> Session<'static> {
 
 #[test]
 fn retries_and_rebinding_do_not_move_the_lease_origin() {
-    let lease = sample_lease();
+    let lease = client_tests::sample_lease();
     let mut session = Session::new(
         ClientConfig::new(MAC),
         Some(lease.ip),
@@ -105,7 +104,7 @@ fn retries_and_rebinding_do_not_move_the_lease_origin() {
 
 #[test]
 fn selecting_request_and_retries_echo_the_last_discover_secs() {
-    let lease = sample_lease();
+    let lease = client_tests::sample_lease();
     let mut session = Session::new(ClientConfig::new(MAC), None, InstallPolicy::default());
     let offer = packet(lease, 7, MessageType::Offer);
     for elapsed in [0, 7, 70_000] {
@@ -140,7 +139,7 @@ fn binding_retains_only_the_installed_mtu_and_keeps_the_dhcp_gateway() {
     ] {
         let lease = Lease {
             mtu: Mtu::new(offered),
-            ..sample_lease()
+            ..client_tests::sample_lease()
         };
         let mut session = Session::new(
             ClientConfig::new(MAC),
@@ -162,7 +161,7 @@ fn binding_retains_only_the_installed_mtu_and_keeps_the_dhcp_gateway() {
 
 #[test]
 fn matching_ack_cannot_win_at_or_after_expiry() {
-    let lease = sample_lease();
+    let lease = client_tests::sample_lease();
     let ack = packet(lease, 7, MessageType::Ack);
     let ns = Duration::from_nanos(1);
     for (start, wait) in [(1800, Duration::ZERO), (3150, ns)] {
@@ -198,7 +197,7 @@ fn matching_ack_cannot_win_at_or_after_expiry() {
 
 #[test]
 fn an_unusable_initial_ack_never_reaches_the_installer() {
-    let lease = sample_lease();
+    let lease = client_tests::sample_lease();
     let mut session = Session::new(
         ClientConfig::new(MAC),
         Some(lease.ip),
@@ -224,7 +223,7 @@ fn an_unusable_initial_ack_never_reaches_the_installer() {
 
 #[test]
 fn late_short_ack_and_failed_updates_leave_the_longer_binding_intact() {
-    let lease = sample_lease();
+    let lease = client_tests::sample_lease();
     let mut session = bound(lease, at(0));
     let original = session.applied();
 
@@ -258,7 +257,7 @@ fn late_short_ack_and_failed_updates_leave_the_longer_binding_intact() {
 
 #[test]
 fn fresh_id_failure_changes_neither_phase_nor_request_time() {
-    let mut session = bound(sample_lease(), at(0));
+    let mut session = bound(client_tests::sample_lease(), at(0));
     let state = session.state();
     assert!(
         session
@@ -269,7 +268,7 @@ fn fresh_id_failure_changes_neither_phase_nor_request_time() {
     let tx = send(&mut session, at(1810), Some(Start::Renewal));
     assert_eq!(tx.secs, 0);
     assert_eq!(
-        accept(&mut session, sample_lease(), at(1815))
+        accept(&mut session, client_tests::sample_lease(), at(1815))
             .expires_at
             .boot_time(),
         at(5410).0
