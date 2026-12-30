@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Review suggestions only. Changing a signature also requires checking callers.
+id: flexible-borrow
+language: Rust
+severity: warning
+message: Consider borrowing the contents with &str, &[T], &T or Option<&T>.
+rule:
+  kind: reference_type
+  any:
+    - inside: { kind: parameter, field: type }
+    - inside: { kind: function_item, field: return_type }
+  not:
+    has: { kind: mutable_specifier }
+  has:
+    field: type
+    any:
+      - regex: '^(.*::)?(String|PathBuf|OsString)$'
+      - kind: generic_type
+        has: { field: type, regex: '^(.*::)?(Vec|Box|Option|Rc|Arc)$' }
+---
+id: fallible-constructor
+language: Rust
+severity: warning
+message: Use try_new for a constructor that returns Result.
+rule:
+  kind: function_item
+  inside:
+    kind: declaration_list
+    inside:
+      kind: impl_item
+      not:
+        has: { field: trait, regex: '.' }
+  all:
+    - has: { field: name, regex: '^new$' }
+    - has:
+        field: return_type
+        kind: generic_type
+        has: { field: type, regex: '^(.*::)?Result$' }
+---
+id: mutable-getter
+language: Rust
+severity: warning
+message: Use the _mut suffix for a mutable field getter.
+rule:
+  kind: function_item
+  all:
+    - has: { field: name, not: { regex: '_mut$' } }
+    - has:
+        field: return_type
+        kind: reference_type
+        has: { kind: mutable_specifier }
+    - has:
+        field: body
+        has: { pattern: '&mut self.$FIELD' }
+---
+id: dynamic-parameter
+language: Rust
+severity: hint
+message: Check whether a generic parameter would avoid dynamic dispatch here.
+rule:
+  kind: dynamic_type
+  any:
+    - inside:
+        kind: reference_type
+        inside: { kind: parameter, field: type }
+    - inside:
+        kind: type_arguments
+        inside:
+          kind: generic_type
+          has: { field: type, regex: '^(.*::)?Box$' }
+          inside: { kind: parameter, field: type }
+---
+id: shared-ownership
+language: Rust
+severity: hint
+message: Check whether this value needs shared ownership or can be borrowed.
+rule:
+  kind: generic_type
+  has: { field: type, regex: '^(.*::)?(Arc|Rc)$' }
+  inside:
+    field: type
+    any:
+      - kind: field_declaration
+      - kind: parameter
+---
+id: field-getter
+language: Rust
+severity: warning
+message: A simple getter should use the field name without get_.
+rule:
+  kind: function_item
+  all:
+    - has: { field: name, regex: '^get_' }
+    - has:
+        field: body
+        has:
+          any:
+            - pattern: self.$FIELD
+            - pattern: '&self.$FIELD'
+  inside:
+    kind: declaration_list
+    inside:
+      kind: impl_item
+      not:
+        has: { field: trait, regex: '.' }
+---
+id: take-accessor
+language: Rust
+severity: warning
+message: Use take_ for an accessor that clears a field and returns its value.
+rule:
+  kind: function_item
+  all:
+    - has: { field: name, regex: '^(get|set|replace)_' }
+    - has:
+        field: body
+        has: { pattern: self.$FIELD.take() }
+---
+id: replace-accessor
+language: Rust
+severity: warning
+message: Use replace_ when a setter returns the previous value.
+rule:
+  kind: function_item
+  all:
+    - has: { field: name, regex: '^set_' }
+    - has:
+        field: body
+        has:
+          any:
+            - pattern: self.$FIELD.replace($X)
+            - pattern: mem::replace(&mut self.$FIELD, $X)
+            - pattern: std::mem::replace(&mut self.$FIELD, $X)
+---
+id: type-lifetime
+language: Rust
+severity: warning
+message: Give a lifetime on a type a descriptive name.
+rule:
+  kind: lifetime_parameter
+  has: { field: name, regex: "^'[a-zA-Z]$" }
+  inside:
+    kind: type_parameters
+    inside:
+      any:
+        - kind: struct_item
+        - kind: enum_item
+        - kind: type_item
+        - kind: trait_item
+---
+id: boolean-parameters
+language: Rust
+severity: hint
+message: Consider an enum or named options if these flags are ambiguous at call sites.
+rule:
+  kind: parameters
+  has:
+    kind: parameter
+    has: { field: type, regex: '^bool$' }
+    precedes:
+      stopBy: end
+      kind: parameter
+      has: { field: type, regex: '^bool$' }
+---
+id: tuple-struct
+language: Rust
+severity: hint
+message: Consider named fields for a tuple struct with multiple values.
+rule:
+  kind: ordered_field_declaration_list
+  inside: { kind: struct_item }
+  has:
+    field: type
+    regex: '.'
+    follows: { regex: '^,$', stopBy: end }

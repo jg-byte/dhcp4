@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: GPL-3.0-only
+id: mixed-import
+language: Rust
+severity: warning
+message: Import from one module at a time. Run make fmt to regroup imports.
+rule:
+  kind: use_list
+  has:
+    any:
+      - kind: scoped_identifier
+      - kind: scoped_use_list
+      - kind: use_as_clause
+        has: { kind: scoped_identifier }
+---
+id: module-glob
+language: Rust
+severity: warning
+message: Name the imports. Reserve globs for inline parent imports, local enum variants, preludes and re-exports.
+rule:
+  kind: use_wildcard
+  inside:
+    kind: use_declaration
+    stopBy: end
+    not:
+      has: { kind: visibility_modifier }
+  not:
+    any:
+      - regex: '(^|::)prelude::\*$'
+      - inside: { kind: function_item, stopBy: end }
+      - all:
+          - regex: '^super::\*$'
+          - inside: { kind: mod_item, stopBy: end }
+---
+id: non-leaf-api
+files: ['src/**/*.rs']
+ignores: ['**/tests.rs', '**/tests/**']
+language: Rust
+severity: hint
+message: Consider putting the implementation in a leaf module and re-exporting it here.
+rule:
+  kind: source_file
+  all:
+    - has:
+        kind: mod_item
+        has: { field: name, not: { regex: '^(test|tests|properties|proofs|testing|test_support)$' } }
+    - has:
+        any:
+          - kind: impl_item
+          - kind: struct_item
+          - kind: enum_item
+          - kind: trait_item
+---
+id: macro-definition
+language: Rust
+severity: hint
+message: Check that ordinary Rust cannot express this clearly. Keep macro_rules! limited to simple generation.
+rule:
+  kind: macro_definition
+---
+id: code-generation
+language: Rust
+severity: hint
+message: Check that ordinary Rust or a simple macro_rules! definition would be insufficient.
+rule:
+  any:
+    - kind: attribute
+      has: { kind: identifier, regex: '^proc_macro(_attribute|_derive)?$' }
+    - kind: macro_invocation
+      has: { field: macro, regex: '^include$' }
+---
+id: generated-docs
+language: Rust
+severity: hint
+message: Prefer /// or //! comments when the documentation can be written directly.
+rule:
+  kind: attribute
+  has: { kind: identifier, regex: '^doc$' }
+  regex: '^doc\s*='
+---
+# Syntax alone cannot resolve aliases, shadowing, or a function's defining crate.
+id: imported-function
+language: Rust
+severity: hint
+message: Prefer calling a free function through its module unless the name is already unambiguous.
+rule:
+  kind: identifier
+  pattern: $NAME
+  any:
+    - inside:
+        kind: scoped_identifier
+        field: name
+        inside: { kind: use_declaration, field: argument }
+    - inside: { kind: use_list }
+  all:
+    - inside:
+        kind: use_declaration
+        stopBy: end
+        not:
+          has: { kind: visibility_modifier }
+    - inside:
+        kind: source_file
+        stopBy: end
+        not:
+          has:
+            kind: function_item
+            has: { field: name, pattern: $NAME }
+        has:
+          kind: call_expression
+          stopBy: end
+          has: { field: function, pattern: $NAME }
+constraints:
+  NAME: { regex: '^[a-z]' }

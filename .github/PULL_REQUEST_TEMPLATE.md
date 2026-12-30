@@ -4,7 +4,7 @@
 
 ## Verification
 
-- [ ] `cargo fmt --all -- --check`
+- [ ] `make check-fmt`
 - [ ] `cargo clippy --locked --all-targets -- -D warnings`
 - [ ] `cargo test --locked`
 - [ ] `make check-examples`
