@@ -2,7 +2,6 @@
 
 //! DHCP and ARP socket ownership across repeated acquisitions.
 
-use std::error::Error;
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -41,8 +40,9 @@ impl Sockets {
         inherited: Vec<(SocketRole, OwnedFd)>,
         args: &ClientOptions,
         ifindex: IfIndex,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> io::Result<Self> {
         let iface = args.iface;
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
         let (mut udp, mut packet, mut arp) = (None, None, None);
         for (role, fd) in inherited {
             let slot = match role {
@@ -50,33 +50,37 @@ impl Sockets {
                 SocketRole::Packet(name) if name == iface => &mut packet,
                 SocketRole::Arp(name) if name == iface && args.acd => &mut arp,
                 SocketRole::Arp(name) if name == iface => {
-                    return Err(
-                        format!("{role}: inherited, but conflict detection (acd) is off").into(),
-                    );
+                    return Err(invalid(format!(
+                        "{role}: inherited, but conflict detection (acd) is off"
+                    )));
                 }
-                _ => return Err(format!("{role}: not a dhcp4c socket for {iface}").into()),
+                _ => return Err(invalid(format!("{role}: not a dhcp4c socket for {iface}"))),
             };
             *slot = Some(fd);
         }
-        let missing = |role: SocketRole| format!("{role}: missing from the inherited sockets");
+        let missing =
+            |role: SocketRole| invalid(format!("{role}: missing from the inherited sockets"));
+        let failed = |role: SocketRole, error: io::Error| {
+            io::Error::new(error.kind(), format!("{role}: {error}"))
+        };
         let udp = netlink_linux::adopt_iface_udp(
             udp.ok_or_else(|| missing(SocketRole::Dhcp(iface)))?,
             &iface,
             DHCP_CLIENT_PORT,
         )
-        .map_err(|e| format!("{}: {e}", SocketRole::Dhcp(iface)))?;
+        .map_err(|e| failed(SocketRole::Dhcp(iface), e))?;
         let packet = netlink_linux::adopt_client_packet(
             packet.ok_or_else(|| missing(SocketRole::Packet(iface)))?,
             ifindex,
         )
         .and_then(PacketSocket::adopt)
-        .map_err(|e| format!("{}: {e}", SocketRole::Packet(iface)))?;
+        .map_err(|e| failed(SocketRole::Packet(iface), e))?;
         let arp = match arp {
             Some(fd) => Some(
                 netlink_linux::adopt_client_arp(fd, &iface, ifindex)
-                    .map_err(|e| format!("{}: {e}", SocketRole::Arp(iface)))?,
+                    .map_err(|e| failed(SocketRole::Arp(iface), e))?,
             ),
-            None if args.acd => return Err(missing(SocketRole::Arp(iface)).into()),
+            None if args.acd => return Err(missing(SocketRole::Arp(iface))),
             None => None,
         };
         Ok(Self {

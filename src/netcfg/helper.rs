@@ -91,6 +91,14 @@ fn execute(
     }
 }
 
+fn lookup_index(netlink: &mut NetlinkSocket, iface: &IfaceName) -> io::Result<IfIndex> {
+    let link = netlink.link(LinkQuery::Name(iface)).map_err(|error| {
+        let error = io::Error::from(error);
+        io::Error::new(error.kind(), format!("looking up {iface}: {error}"))
+    })?;
+    Ok(link.ifindex)
+}
+
 /// What a wakeup found ready.
 struct Ready {
     link: bool,
@@ -142,26 +150,27 @@ impl Helper<'_> {
     /// with: removed, renamed, or with events lost that could say so. The
     /// supervisor restarts it, to look the interface up afresh, and `dhcp4c`
     /// refuses a helper whose greeting names another index than its own.
-    fn check_link(&mut self) -> Result<(), Box<dyn Error>> {
+    fn check_link(&mut self) -> io::Result<()> {
         let iface = &self.iface;
         if self
             .monitor
             .drain_removal()
-            .map_err(|e| format!("watching {iface}: {e}"))?
+            .map_err(|e| io::Error::new(e.kind(), format!("watching {iface}: {e}")))?
         {
-            return Err(format!("{iface} was removed").into());
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{iface} was removed"),
+            ));
         }
-        let ifindex = self
-            .netlink
-            .link(LinkQuery::Name(iface))
-            .map_err(|e| format!("looking up {iface}: {e}"))?
-            .ifindex;
+        let ifindex = lookup_index(&mut self.netlink, iface)?;
         if ifindex != self.hello.ifindex {
-            return Err(format!(
-                "{iface} is now interface {ifindex}, not {}",
-                self.hello.ifindex
-            )
-            .into());
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{iface} is now interface {ifindex}, not {}",
+                    self.hello.ifindex
+                ),
+            ));
         }
         Ok(())
     }
@@ -188,7 +197,7 @@ impl Helper<'_> {
 
     /// Answer a waiting request. `false` if the connection is to be dropped:
     /// closed, or broken by the peer, which is not trusted.
-    fn answer(&mut self, channel: &Channel) -> Result<bool, Box<dyn Error>> {
+    fn answer(&mut self, channel: &Channel) -> io::Result<bool> {
         let mut buf = [0; REQUEST_LEN + 1];
         let len = match channel.recv(&mut buf) {
             Ok(Some(Received::Message(len))) => len,
@@ -248,7 +257,7 @@ impl Helper<'_> {
     /// left open, by a stuck process or a leaked descriptor, cannot keep a
     /// restarted `dhcp4c` out. Requests are answered whole, one at a time, so
     /// none is cut short by the switch.
-    fn run(mut self) -> Result<(), Box<dyn Error>> {
+    fn run(mut self) -> io::Result<()> {
         let mut current: Option<Channel> = None;
         loop {
             let Some(ready) = self.wait(current.as_ref())? else {
@@ -278,15 +287,17 @@ impl Helper<'_> {
 
 /// Keep only `CAP_NET_ADMIN`, whatever the launcher granted, so that nothing
 /// else is at hand if this process is ever subverted.
-fn keep_only_net_admin() -> Result<(), Box<dyn Error>> {
+fn keep_only_net_admin() -> io::Result<()> {
     if !thread::capabilities(None)?
         .effective
         .contains(CapabilitySet::NET_ADMIN)
     {
-        return Err("needs CAP_NET_ADMIN to change the interface".into());
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "needs CAP_NET_ADMIN to change the interface",
+        ));
     }
-    privileges::keep_only(CapabilitySet::NET_ADMIN)?;
-    Ok(())
+    privileges::keep_only(CapabilitySet::NET_ADMIN)
 }
 
 /// Run until `SIGTERM` or `SIGINT`, or failure.
@@ -359,10 +370,7 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
     keep_only_net_admin()?;
     let shutdown = Shutdown::try_new()?;
     let mut netlink = NetlinkSocket::open()?;
-    let ifindex = netlink
-        .link(LinkQuery::Name(&options.iface))
-        .map_err(|e| format!("looking up {}: {e}", options.iface))?
-        .ifindex;
+    let ifindex = lookup_index(&mut netlink, &options.iface)?;
     let policy = Policy {
         accept_mtu: options.accept_mtu,
         require_gateway: options.require_gateway,
@@ -388,7 +396,7 @@ fn serve(options: &ClientOptions, inherited: Vec<Inherited>) -> Result<(), Box<d
     };
     // The interface may have gone before the monitor was watching.
     helper.check_link()?;
-    helper.run()
+    helper.run().map_err(Into::into)
 }
 
 /// Run from process arguments.

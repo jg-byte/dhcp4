@@ -140,7 +140,7 @@ impl Helper {
     }
 }
 
-fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error>> {
+fn serve(helper: &mut Helper, shutdown: &Shutdown) -> io::Result<Stop> {
     let start = Instant::now();
     loop {
         let now = MonoTime::new(start.elapsed());
@@ -160,7 +160,7 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
         match event::poll(&mut fds, timeout.as_ref()) {
             Err(Errno::INTR) => continue,
             Ok(_) => {}
-            Err(e) => return Err(io::Error::from(e).into()),
+            Err(e) => return Err(e.into()),
         }
         if !fds[0].revents().is_empty() {
             return Ok(Stop::Signal);
@@ -184,7 +184,10 @@ fn serve(helper: &mut Helper, shutdown: &Shutdown) -> Result<Stop, Box<dyn Error
                     helper.engine.fail(link, |r| outbox.push(r));
                     let _ = helper.flush();
                     let iface = helper.engine.links()[link].iface;
-                    return Err(format!("{iface}: reading ARP: {e}").into());
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("{iface}: reading ARP: {e}"),
+                    ));
                 }
             }
         }
@@ -255,7 +258,7 @@ fn start(options: Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<
             .map_err(|e| format!("dropping capabilities: {e}"))?;
         let channel = connect(endpoint)?;
         let server_uid = endpoint.server_uid;
-        return probe(options, arp, channel, Some(server_uid));
+        return probe(options, arp, channel, Some(server_uid)).map_err(Into::into);
     };
     let (roles, fds): (Vec<_>, Vec<_>) = inherited.into_iter().unzip();
     let layout = options::layout(&roles, &options)?;
@@ -286,20 +289,24 @@ fn start(options: Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<
             None,
         )
     };
-    probe(options, arp, channel, server_uid)
+    probe(options, arp, channel, server_uid).map_err(Into::into)
 }
 
 /// The server accepts only this user, so fail before opening anything.
-fn check_uid(endpoint: &ArpHelper) -> Result<(), Box<dyn Error>> {
+fn check_uid(endpoint: &ArpHelper) -> io::Result<()> {
     if rustix::process::getuid().as_raw() != endpoint.helper_uid {
-        return Err("dhcp4arp must run as arpHelper.helperUid".into());
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "dhcp4arp must run as arpHelper.helperUid",
+        ));
     }
     Ok(())
 }
 
-fn connect(endpoint: &ArpHelper) -> Result<Channel, Box<dyn Error>> {
-    Ok(seqpacket::connect_nonblocking_crediting(&endpoint.socket)
-        .map_err(|e| format!("connecting to {}: {e}", endpoint.socket.display()))?)
+fn connect(endpoint: &ArpHelper) -> io::Result<Channel> {
+    let path = &endpoint.socket;
+    seqpacket::connect_nonblocking_crediting(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("connecting to {}: {e}", path.display())))
 }
 
 /// Probe on `arp`, one socket per link in [`Options::links`] order.
@@ -308,7 +315,7 @@ fn probe(
     arp: Vec<ArpSocket>,
     channel: Channel,
     server_uid: Option<u32>,
-) -> Result<(), Box<dyn Error>> {
+) -> io::Result<()> {
     let links: Vec<Link> = options
         .links
         .into_iter()
@@ -330,7 +337,7 @@ fn probe(
     match serve(&mut helper, &shutdown)? {
         Stop::Signal => {}
         Stop::Closed => eprintln!("dhcp4arp: dhcp4d closed the channel; exiting"),
-        Stop::ReadError(error) => return Err(error.into()),
+        Stop::ReadError(error) => return Err(error),
     }
     Ok(())
 }

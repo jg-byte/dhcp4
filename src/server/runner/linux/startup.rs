@@ -124,7 +124,8 @@ pub fn run_with_lease_store<L: RateLimiter, S: LeaseStore + ?Sized>(
     store: &mut S,
 ) -> Result<(), Box<dyn Error>> {
     let inherited = activation::inherited()?;
-    BoundServer::bind(args, inherited, Vec::new())?.serve(Some(store))
+    BoundServer::bind(args, inherited, Vec::new())?.serve(Some(store))?;
+    Ok(())
 }
 
 fn run_lanes<L: RateLimiter>(
@@ -145,7 +146,8 @@ fn run_lanes<L: RateLimiter>(
             let mut store = FileLeaseStore::open(&dir, boot_id(), SystemBootClock)?;
             server.serve(Some(&mut store))
         }
-    }
+    }?;
+    Ok(())
 }
 
 /// The sockets and pools are in the same interface order. No leases have
@@ -250,9 +252,8 @@ impl<L: RateLimiter> BoundServer<L> {
         })
     }
 
-    fn serve<S: LeaseStore + ?Sized>(self, store: Option<&mut S>) -> Result<(), Box<dyn Error>> {
+    fn serve<S: LeaseStore + ?Sized>(self, store: Option<&mut S>) -> io::Result<()> {
         let server = Server::start(self.lanes, self.helper.is_some(), store)?;
-        Runner::new(server, &self.sockets).run(self.helper, self.management, &self.shutdown)?;
-        Ok(())
+        Runner::new(server, &self.sockets).run(self.helper, self.management, &self.shutdown)
     }
 }
