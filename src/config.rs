@@ -5,7 +5,7 @@
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
 use crate::netlink::{DEFAULT_ROUTE_METRIC, IfaceName};
 use crate::server::{LocalRateLimiter, Pool, PoolConfig, PoolError, PoolSpec, RateLimiter};
-use crate::wire::{ClientId, DomainName, Hostname, UnicastMac, VendorClass};
+use crate::wire::{ClientId, DomainName, Hostname, Mtu, UnicastMac, VendorClass};
 use serde::Deserialize;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,15 @@ deserialize_text!(
     VendorClass,
 );
 
+// The JSON representation is a number, while the CLI takes text.
+impl<'de> Deserialize<'de> for Mtu {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        u16::deserialize(de)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Serde also accepts positional arrays for structs. Require named fields
 /// for policy documents, including an explicit reservations field to clear.
 pub(crate) struct Object<T>(pub T);
@@ -59,6 +68,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
         de.deserialize_map(Named(std::marker::PhantomData))
             .map(Self)
     }
+}
+
+fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Object<T>>::deserialize(de)?.map(|Object(value)| value))
 }
 
 /// Configuration errors occur before the service accesses any network interfaces.
@@ -171,6 +188,9 @@ const fn default_route_metric() -> NonZeroU32 {
 }
 
 /// Settings for one DHCPv4 client. Identity options are omitted by default.
+///
+/// Use [`ClientOptions::from_json`] for a configuration document. It requires
+/// named fields and validates the combination of settings after deserialization.
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
@@ -217,6 +237,7 @@ pub struct ClientOptions {
     pub accept_overload: bool,
     /// Make every netlink change through `dhcp4net`, so `dhcp4c` needs no
     /// `CAP_NET_ADMIN`.
+    #[serde(default, deserialize_with = "optional_object")]
     pub net_helper: Option<NetHelper>,
 }
 
@@ -261,7 +282,7 @@ impl ClientOptions {
 
     /// Parse a JSON document and check all options offline.
     pub fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let options: Self = serde_json::from_slice(bytes)?;
+        let Object(options): Object<Self> = serde_json::from_slice(bytes)?;
         options.validate()?;
         Ok(options)
     }
@@ -320,6 +341,7 @@ struct ServerFile {
     lease_backend: Option<LeaseBackend>,
     #[serde(default)]
     arp_probe: bool,
+    #[serde(default, deserialize_with = "optional_object")]
     arp_helper: Option<ArpHelper>,
     #[serde(default)]
     control: bool,
@@ -564,3 +586,6 @@ impl<L> ServerOptions<L> {
         self.storage.as_ref().map(|(_, choice)| *choice)
     }
 }
+
+#[cfg(test)]
+mod tests;

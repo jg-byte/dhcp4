@@ -15,6 +15,11 @@ pub const MIN_LEASE_SECS: u32 = 60;
 /// Maximum accepted lease duration (7 days).
 pub const MAX_LEASE_SECS: u32 = 7 * 86_400;
 
+/// Both textual and programmatic pool settings must be in range.
+/// An incoming DHCP lease can instead be capped at the maximum.
+pub(crate) const CONFIGURED_LEASE_SECS: std::ops::RangeInclusive<u32> =
+    MIN_LEASE_SECS..=MAX_LEASE_SECS;
+
 /// Absolute expiry in the local `CLOCK_BOOTTIME` domain. Waiting for an ACK,
 /// probing for conflicts, and crossing the helper socket all cost lease time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,7 +380,7 @@ pub fn parse_lease_duration(s: &str) -> Result<NonZeroU32, InvalidLeaseDuration>
     }
     let val: u32 = digits.parse().map_err(|_| InvalidLeaseDuration)?;
     let secs = val.checked_mul(mult).ok_or(InvalidLeaseDuration)?;
-    if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&secs) {
+    if !CONFIGURED_LEASE_SECS.contains(&secs) {
         return Err(InvalidLeaseDuration);
     }
     NonZeroU32::new(secs).ok_or(InvalidLeaseDuration)

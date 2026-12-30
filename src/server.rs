@@ -142,7 +142,8 @@ pub const MAX_RELAY_HOPS: u8 = 16;
 ///
 /// This authorizes, it does not authenticate: anyone able to send from
 /// `source` passes. Filter relay-facing links so that only the relay can.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Relay {
     /// Address the relay sends from.
     pub source: UnicastIpv4,
@@ -644,7 +645,7 @@ impl<L: RateLimiter> Pool<L> {
     /// Validate and construct a pre-allocated lease pool that admits requests
     /// through `limiter`.
     pub fn try_with_rate_limiter(cfg: PoolConfig, limiter: L) -> Result<Self, PoolError> {
-        if !(MIN_LEASE_SECS..=MAX_LEASE_SECS).contains(&cfg.lease_secs.get()) {
+        if !crate::lease::CONFIGURED_LEASE_SECS.contains(&cfg.lease_secs.get()) {
             return Err(PoolError::Lease);
         }
         let subnet = cfg.subnet.cidr();
