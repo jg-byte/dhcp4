@@ -14,6 +14,8 @@ The client omits hostname, vendor class and client ID by default. It ignores
 static route options. Configure `denyCidrs` for networks that must remain
 separate from the uplink. `stateFile` enables recovery after a restart and
 `leaseFile` publishes lease metadata, including DNS servers, for other services.
+The [RFC 7844 matrix](RFC-7844.md) covers client identifiers, saved addresses
+and the privacy implications of these settings.
 
 `dhcp4d` separates pools by interface and can serve configured relays. Each
 pool supports MAC reservations, DNS, NTP and encrypted resolver discovery

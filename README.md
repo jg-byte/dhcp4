@@ -87,7 +87,9 @@ Installation and start commands: [examples](examples/README.md).
 - [Examples](examples/README.md)
 - [Configuration reference](docs/CONFIGURATION.md)
 - [Deployment guide](docs/DEPLOYMENT.md)
-- [RFC conformance tracker](docs/RFC-CONFORMANCE.md): protocol support and limitations
+- [DHCPv4 RFC conformance matrix](docs/RFC-CONFORMANCE.md)
+- [RFC 7844 privacy baseline and coverage](docs/RFC-7844.md)
+- [Verification and fault handling](docs/VERIFICATION.md)
 - [Compare with udhcp and dnsmasq](docs/COMPARISON.md)
 - Contributions are welcome: see [Contributing](.github/CONTRIBUTING.md)
 - [Report a vulnerability](.github/SECURITY.md) · [GPL-3.0-only](LICENSE)
