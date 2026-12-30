@@ -184,7 +184,7 @@ impl Sockets {
 
     /// Only poll for packets when the state machine is expecting replies.
     pub(super) fn dhcp_fd(&self, state: State) -> Option<BorrowedFd<'_>> {
-        state.active_xid()?;
+        state.transaction_id()?;
         match state {
             State::Acquiring(_) => self.packet().map(AsFd::as_fd),
             State::Leased(_) => Some(self.udp.as_fd()),

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::wire::{MessageType, OP_BOOTREPLY, Packet};
 
 pub(super) fn sample_lease() -> Lease {
     use crate::lease::{LeaseTimers, Mtu, PrefixLen};
@@ -55,7 +56,7 @@ fn early_renewal_keeps_the_lease_and_its_original_deadlines() {
     assert_eq!(
         action,
         Action::Send(ClientRequest::Renew {
-            xid: 7,
+            xid: TransactionId::new(7),
             ciaddr: lease.ip,
             target: RenewTarget::Unicast(lease.server_id),
             remaining_secs: t2 - 10,
@@ -64,7 +65,10 @@ fn early_renewal_keeps_the_lease_and_its_original_deadlines() {
     );
     assert_eq!(renewing.on_renew(11, 8), (renewing, Action::None));
     assert_eq!(
-        renewing.on_reply(ServerReply::Ack(lease)),
+        renewing.on_packet(
+            &ClientConfig::new([2; 6]),
+            &ack_for(lease, [2; 6], 7, lease.ip.get())
+        ),
         (bound, Action::ApplyLease(lease))
     );
     let (rebinding, _) = renewing.on_tick(t2, false, 0);
@@ -162,7 +166,7 @@ fn wan_waking_at_t2_rebinds_directly_and_only_then_accepts_another_server() {
         (
             rebinding,
             Action::Send(ClientRequest::Renew {
-                xid,
+                xid: TransactionId::new(xid),
                 ciaddr: lease.ip,
                 target: RenewTarget::Broadcast,
                 remaining_secs,
@@ -201,14 +205,17 @@ fn wan_retries_keep_the_active_transaction_and_destination() {
             State::selecting(xid, 0),
             0,
             State::selecting(xid, 1),
-            ClientRequest::Discover { xid, attempt: 1 },
+            ClientRequest::Discover {
+                xid: TransactionId::new(xid),
+                attempt: 1,
+            },
         ),
         (
             State::requesting(xid, offer, 0),
             0,
             State::requesting(xid, offer, 1),
             ClientRequest::Request {
-                xid,
+                xid: TransactionId::new(xid),
                 offer,
                 attempt: 1,
             },
@@ -218,7 +225,7 @@ fn wan_retries_keep_the_active_transaction_and_destination() {
             0,
             State::rebooting(xid, lease.ip, 1),
             ClientRequest::RebootRequest {
-                xid,
+                xid: TransactionId::new(xid),
                 ip: lease.ip,
                 attempt: 1,
             },
@@ -228,7 +235,7 @@ fn wan_retries_keep_the_active_transaction_and_destination() {
             t1,
             State::renewing(xid, lease, 1),
             ClientRequest::Renew {
-                xid,
+                xid: TransactionId::new(xid),
                 ciaddr: lease.ip,
                 target: RenewTarget::Unicast(lease.server_id),
                 remaining_secs: t2 - t1,
@@ -240,7 +247,7 @@ fn wan_retries_keep_the_active_transaction_and_destination() {
             t2,
             State::rebinding(xid, lease, 1),
             ClientRequest::Renew {
-                xid,
+                xid: TransactionId::new(xid),
                 ciaddr: lease.ip,
                 target: RenewTarget::Broadcast,
                 remaining_secs: u64::from(lease.timers.lease_secs()) - t2,
@@ -356,7 +363,7 @@ fn rfc6842_client_id_and_rebinding_nak_and_renew_targets() {
     assert_eq!(
         ren_act,
         Action::Send(ClientRequest::Renew {
-            xid: 99,
+            xid: TransactionId::new(99),
             ciaddr: lease.ip,
             target: RenewTarget::Unicast(lease.server_id),
             remaining_secs: u64::from(lease.timers.t2_secs() - lease.timers.t1_secs()),
@@ -374,7 +381,7 @@ fn rfc6842_client_id_and_rebinding_nak_and_renew_targets() {
     assert_eq!(
         rebind_act,
         Action::Send(ClientRequest::Renew {
-            xid: 99,
+            xid: TransactionId::new(99),
             ciaddr: lease.ip,
             target: RenewTarget::Broadcast,
             remaining_secs: u64::from(lease.timers.lease_secs() - lease.timers.t2_secs()),
@@ -395,7 +402,7 @@ fn init_reboot_verifies_ip_and_falls_back_on_nak_or_timeout() {
     assert_eq!(
         act,
         Action::Send(ClientRequest::RebootRequest {
-            xid: 77,
+            xid: TransactionId::new(77),
             ip: lease.ip,
             attempt: 0,
         })

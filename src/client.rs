@@ -1,15 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! DHCPv4 client state machine (RFC 2131 Section 4.4).
+//!
+//! Start a [`Session`] and drive it with timer events and decoded packets.
+//! Its [`Phase`] is an observation. Only [`Pending::install`] can establish
+//! or replace a binding.
+//!
+//! Intermediate state and parsed reply types are private. Library users
+//! cannot manufacture a binding or skip validation by injecting a reply.
+//!
+//! ```compile_fail,E0603
+//! use dhcp4::client::State;
+//! ```
+//!
+//! ```compile_fail,E0603
+//! use dhcp4::client::ServerReply;
+//! ```
 
+mod reply;
 #[cfg(target_os = "linux")]
 pub mod runner;
+mod session;
+mod timer;
 
-use crate::lease::{
-    Ipv4Cidr, Lease, UnicastIpv4, lease_conflicts_with_cidrs, renew_backoff_secs,
-    retry_backoff_secs, validate_lease,
+pub use session::{
+    AppliedLease, BootTime, InstallPolicy, Pending, Phase, Received, Session, Start, Timer,
+    Transmission,
 };
-use crate::wire::{ClientId, MessageType, OP_BOOTREPLY, Packet};
+
+pub use timer::TimerInput;
+use timer::{LeaseAge, Tick};
+
+use crate::lease::{Ipv4Cidr, Lease, UnicastIpv4, renew_backoff_secs, retry_backoff_secs};
+use crate::wire::ClientId;
 
 /// Maximum `DHCPREQUEST` retries before returning to `Init` (RFC 2131 Section 4.4.1).
 pub const MAX_REQUEST_RETRIES: u8 = 5;
@@ -74,9 +97,29 @@ impl PacerState {
     }
 }
 
-/// Uncommitted server offer held during [`AcquireState::Requesting`].
+/// Identity of one DHCP exchange, shared by retries and by renewal and
+/// rebinding. Every 32-bit value, including zero, is a valid wire XID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TransactionId(u32);
+
+impl TransactionId {
+    /// Start with the value supplied by the transport's random source.
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// The value to put in the BOOTP header.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Uncommitted server offer held during [`Phase::Requesting`].
 /// Distinct from [`Lease`] so an un-ACKed offer cannot be applied to an interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Offer {
     /// The address offered.
     pub ip: UnicastIpv4,
@@ -95,7 +138,7 @@ pub enum RenewTarget {
 
 /// Pre-lease acquisition states (`Init`/`InitReboot` -> `Selecting`/`Rebooting` -> `Requesting`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AcquireState {
+enum AcquireState {
     /// No lease and nothing sent.
     Init,
     /// About to ask for an address held before a restart.
@@ -106,14 +149,14 @@ pub enum AcquireState {
     /// Waiting for offers.
     Selecting {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// Retry number, from 0.
         attempt: u8,
     },
     /// Waiting for the server to confirm an offer.
     Requesting {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// The offer requested.
         offer: Offer,
         /// Retry number, from 0.
@@ -122,7 +165,7 @@ pub enum AcquireState {
     /// Waiting for a server to confirm the address held before a restart.
     Rebooting {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// The address held before.
         ip: UnicastIpv4,
         /// Retry number, from 0.
@@ -132,20 +175,20 @@ pub enum AcquireState {
 
 /// Active lease sub-phase (`Bound` -> `Renewing` -> `Rebinding`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeasePhase {
+enum LeasePhase {
     /// The lease is in use and not yet due for renewal.
     Bound,
     /// Past T1: asking the server that granted the lease to extend it.
     Renewing {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// Retry number, from 0.
         attempt: u8,
     },
     /// Past T2: asking any server to extend the lease.
     Rebinding {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// Retry number, from 0.
         attempt: u8,
     },
@@ -153,301 +196,30 @@ pub enum LeasePhase {
 
 /// Leased client state pairing a validated [`Lease`] with its [`LeasePhase`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LeaseState {
+struct LeaseState {
     /// The lease held.
-    pub lease: Lease,
+    lease: Lease,
     /// How far the lease has progressed.
-    pub phase: LeasePhase,
+    phase: LeasePhase,
 }
 
 /// RFC 2131 client state, partitioned into pre-lease acquisition and active lease phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
+enum State {
     /// Without a lease.
     Acquiring(AcquireState),
     /// With a lease.
     Leased(LeaseState),
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl State {
-    /// The starting state, without a lease.
-    pub const INIT: Self = Self::Acquiring(AcquireState::Init);
-
-    /// The state that asks for `ip` again after a restart.
-    #[must_use]
-    pub const fn init_reboot(ip: UnicastIpv4) -> Self {
-        Self::Acquiring(AcquireState::InitReboot { ip })
-    }
-
-    /// The state that waits for offers.
-    #[must_use]
-    pub const fn selecting(xid: u32, attempt: u8) -> Self {
-        Self::Acquiring(AcquireState::Selecting { xid, attempt })
-    }
-
-    /// The state that waits for `offer` to be confirmed.
-    #[must_use]
-    pub const fn requesting(xid: u32, offer: Offer, attempt: u8) -> Self {
-        Self::Acquiring(AcquireState::Requesting {
-            xid,
-            offer,
-            attempt,
-        })
-    }
-
-    /// The state that waits for `ip` to be confirmed after a restart.
-    #[must_use]
-    pub const fn rebooting(xid: u32, ip: UnicastIpv4, attempt: u8) -> Self {
-        Self::Acquiring(AcquireState::Rebooting { xid, ip, attempt })
-    }
-
-    /// The state that holds a new lease.
-    #[must_use]
-    pub const fn bound(lease: Lease) -> Self {
-        Self::Leased(LeaseState {
-            lease,
-            phase: LeasePhase::Bound,
-        })
-    }
-
-    /// The state that renews `lease` with the server that granted it.
-    #[must_use]
-    pub const fn renewing(xid: u32, lease: Lease, attempt: u8) -> Self {
-        Self::Leased(LeaseState {
-            lease,
-            phase: LeasePhase::Renewing { xid, attempt },
-        })
-    }
-
-    /// The state that asks any server to extend `lease`.
-    #[must_use]
-    pub const fn rebinding(xid: u32, lease: Lease, attempt: u8) -> Self {
-        Self::Leased(LeaseState {
-            lease,
-            phase: LeasePhase::Rebinding { xid, attempt },
-        })
-    }
-
     /// Return the active lease if the client is currently in `Bound`, `Renewing`, or `Rebinding`.
     #[must_use]
-    pub const fn lease(&self) -> Option<Lease> {
+    const fn lease(&self) -> Option<Lease> {
         match *self {
             Self::Leased(leased) => Some(leased.lease),
             Self::Acquiring(_) => None,
-        }
-    }
-
-    /// True if the client currently holds an active lease.
-    #[must_use]
-    pub const fn is_leased(&self) -> bool {
-        matches!(self, Self::Leased(_))
-    }
-
-    /// Return the active transaction ID when waiting on a server reply (`Selecting`,
-    /// `Requesting`, `Rebooting`, `Renewing`, or `Rebinding`).
-    #[must_use]
-    pub const fn active_xid(&self) -> Option<u32> {
-        match *self {
-            Self::Acquiring(
-                AcquireState::Selecting { xid, .. }
-                | AcquireState::Requesting { xid, .. }
-                | AcquireState::Rebooting { xid, .. },
-            )
-            | Self::Leased(LeaseState {
-                phase: LeasePhase::Renewing { xid, .. } | LeasePhase::Rebinding { xid, .. },
-                ..
-            }) => Some(xid),
-            Self::Acquiring(AcquireState::Init | AcquireState::InitReboot { .. })
-            | Self::Leased(LeaseState {
-                phase: LeasePhase::Bound,
-                ..
-            }) => None,
-        }
-    }
-
-    /// Pure RFC 2131 transition on a validated [`ServerReply`].
-    #[must_use]
-    pub fn on_reply(self, reply: ServerReply) -> (Self, Action) {
-        match (self, reply) {
-            (Self::Acquiring(AcquireState::Selecting { xid, .. }), ServerReply::Offer(offer)) => (
-                Self::requesting(xid, offer, 0),
-                Action::Send(ClientRequest::Request {
-                    xid,
-                    offer,
-                    attempt: 0,
-                }),
-            ),
-            (Self::Acquiring(AcquireState::Requesting { offer, .. }), ServerReply::Ack(lease))
-                if lease.ip == offer.ip && lease.server_id == offer.server_id =>
-            {
-                (Self::bound(lease), Action::ApplyLease(lease))
-            }
-            (Self::Acquiring(AcquireState::Rebooting { ip, .. }), ServerReply::Ack(lease))
-                if lease.ip == ip =>
-            {
-                (Self::bound(lease), Action::ApplyLease(lease))
-            }
-            (
-                Self::Leased(LeaseState {
-                    lease: old,
-                    phase: LeasePhase::Renewing { .. },
-                }),
-                ServerReply::Ack(lease),
-            ) if crate::resilience::renewal_reply_matches(
-                lease.ip == old.ip,
-                lease.server_id == old.server_id,
-                false,
-            ) =>
-            {
-                (Self::bound(lease), Action::ApplyLease(lease))
-            }
-            (
-                Self::Leased(LeaseState {
-                    lease: old,
-                    phase: LeasePhase::Rebinding { .. },
-                }),
-                ServerReply::Ack(lease),
-            ) if crate::resilience::renewal_reply_matches(
-                lease.ip == old.ip,
-                lease.server_id == old.server_id,
-                true,
-            ) =>
-            {
-                (Self::bound(lease), Action::ApplyLease(lease))
-            }
-            (
-                Self::Acquiring(AcquireState::Requesting { offer, .. }),
-                ServerReply::Nak { server_id },
-            ) if server_id == offer.server_id => (Self::INIT, Action::Deconfig),
-            (Self::Acquiring(AcquireState::Rebooting { .. }), ServerReply::Nak { .. }) => {
-                (Self::INIT, Action::Deconfig)
-            }
-            (
-                Self::Leased(LeaseState {
-                    lease,
-                    phase: LeasePhase::Renewing { .. },
-                }),
-                ServerReply::Nak { server_id },
-            ) if server_id == lease.server_id => (Self::INIT, Action::Deconfig),
-            (
-                Self::Leased(LeaseState {
-                    phase: LeasePhase::Rebinding { .. },
-                    ..
-                }),
-                ServerReply::Nak { .. },
-            ) => (Self::INIT, Action::Deconfig),
-            _ => (self, Action::None),
-        }
-    }
-
-    /// Validate `pkt` against `cfg` and advance the client state machine.
-    #[must_use]
-    pub fn on_packet(self, cfg: &ClientConfig<'_>, pkt: &Packet) -> (Self, Action) {
-        let Some(xid) = self.active_xid() else {
-            return (self, Action::None);
-        };
-        let Some(reply) = ServerReply::parse(pkt, xid, cfg) else {
-            return (self, Action::None);
-        };
-        let mut reply = reply;
-        if let (Self::Leased(old), ServerReply::Ack(lease)) = (self, &mut reply) {
-            if pkt.router.is_none() {
-                lease.gateway = old.lease.gateway;
-            }
-            if pkt.subnet_mask.is_none() {
-                lease.prefix_len = old.lease.prefix_len;
-            }
-            if pkt.mtu.is_none() {
-                lease.mtu = old.lease.mtu;
-            }
-            if lease_conflicts_with_cidrs(lease, cfg.deny_cidrs) {
-                return (self, Action::None);
-            }
-        }
-        // Renewals can omit Option 3. Check only after merging retained options.
-        if cfg.require_gateway
-            && matches!(reply, ServerReply::Ack(lease) if lease.gateway.is_none())
-        {
-            return (self, Action::None);
-        }
-        self.on_reply(reply)
-    }
-
-    /// Pure RFC 2131 Section 4.4 timer/retransmission step.
-    ///
-    /// Enforces immediate lease expiry (`lease_elapsed_secs >= lease.timers.lease_secs()`)
-    /// from *any* lease-holding state (`Bound`, `Renewing`, or `Rebinding`) so a
-    /// stalled or suspended router never transmits or retains an expired IP.
-    #[must_use]
-    pub fn on_tick(
-        self,
-        lease_elapsed_secs: u64,
-        retransmit_due: bool,
-        fresh_xid: u32,
-    ) -> (Self, Action) {
-        match self {
-            Self::Acquiring(acq) => tick_acquiring(acq, retransmit_due, fresh_xid),
-            Self::Leased(leased) => {
-                tick_leased(leased, lease_elapsed_secs, retransmit_due, fresh_xid, false)
-            }
-        }
-    }
-
-    /// Start an early renewal of a bound lease. Preserve the original T2
-    /// and expiry deadlines. An exchange already in progress keeps its XID
-    /// and retry schedule.
-    #[must_use]
-    pub fn on_renew(self, lease_elapsed_secs: u64, fresh_xid: u32) -> (Self, Action) {
-        match self {
-            Self::Acquiring(_) => (self, Action::None),
-            Self::Leased(leased) => tick_leased(leased, lease_elapsed_secs, false, fresh_xid, true),
-        }
-    }
-
-    /// Seconds until the next timer/retransmission step (`0` means act immediately).
-    #[must_use]
-    pub fn next_timeout_secs(&self, lease_elapsed_secs: u64, pacer_wait_secs: u64) -> u64 {
-        match *self {
-            Self::Acquiring(AcquireState::Init | AcquireState::InitReboot { .. }) => 0,
-            Self::Acquiring(
-                AcquireState::Selecting { .. }
-                | AcquireState::Requesting { .. }
-                | AcquireState::Rebooting { .. },
-            ) => pacer_wait_secs,
-            Self::Leased(LeaseState { lease, phase }) => {
-                let to_expiry =
-                    u64::from(lease.timers.lease_secs()).saturating_sub(lease_elapsed_secs);
-                match phase {
-                    LeasePhase::Bound => u64::from(lease.timers.t1_secs())
-                        .saturating_sub(lease_elapsed_secs)
-                        .min(to_expiry),
-                    LeasePhase::Renewing { .. } => pacer_wait_secs.min(
-                        u64::from(lease.timers.t2_secs())
-                            .saturating_sub(lease_elapsed_secs)
-                            .min(to_expiry),
-                    ),
-                    LeasePhase::Rebinding { .. } => pacer_wait_secs.min(to_expiry),
-                }
-            }
-        }
-    }
-
-    /// Handle physical carrier loss: drop any lease and reset to `Init`.
-    #[must_use]
-    pub fn on_carrier_down(self) -> (Self, Action) {
-        match self {
-            Self::Leased(_) => (Self::INIT, Action::Deconfig),
-            Self::Acquiring(_) => (Self::INIT, Action::None),
-        }
-    }
-
-    /// Handle graceful shutdown (`SIGTERM`/`SIGINT`): send `DHCPRELEASE` and clear
-    /// the interface when holding a lease (RFC 2131 Section 4.4.6).
-    #[must_use]
-    pub fn on_shutdown(self) -> (Self, Action) {
-        match self {
-            Self::Leased(leased) => (Self::INIT, Action::ReleaseAndDeconfig(leased.lease)),
-            Self::Acquiring(_) => (Self::INIT, Action::None),
         }
     }
 }
@@ -494,7 +266,7 @@ impl<'a> ClientConfig<'a> {
 
 /// Validated inbound server response (wire, RFC 6842 identity, and CIDR policy boundary).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServerReply {
+enum ServerReply {
     /// `DHCPOFFER`: an address the client may request.
     Offer(Offer),
     /// `DHCPACK`: a lease granted or extended.
@@ -506,71 +278,32 @@ pub enum ServerReply {
     },
 }
 
-impl ServerReply {
-    /// Validate wire reply, `expected_xid`, `cfg.mac`, Option 61 echo (RFC 6842),
-    /// lease invariants, and `cfg.deny_cidrs` once at the ingress boundary.
-    #[must_use]
-    pub fn parse(pkt: &Packet, expected_xid: u32, cfg: &ClientConfig<'_>) -> Option<Self> {
-        if !crate::resilience::reply_envelope_matches(
-            pkt.op == OP_BOOTREPLY,
-            pkt.mac == cfg.mac,
-            pkt.xid == expected_xid,
-        ) {
-            return None;
-        }
-        if let (Some(expected), Some(got)) = (cfg.client_id, pkt.client_id.as_ref())
-            && got != expected
-        {
-            return None;
-        }
-        match pkt.msg_type {
-            MessageType::Offer => {
-                let offered = validate_lease(pkt, expected_xid, cfg.mac, None)
-                    .ok()
-                    .filter(|l| !lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
-                Some(Self::Offer(Offer {
-                    ip: offered.ip,
-                    server_id: offered.server_id,
-                }))
-            }
-            MessageType::Ack => {
-                let lease = validate_lease(pkt, expected_xid, cfg.mac, None)
-                    .ok()
-                    .filter(|l| !lease_conflicts_with_cidrs(l, cfg.deny_cidrs))?;
-                Some(Self::Ack(lease))
-            }
-            MessageType::Nak => {
-                let server_id = pkt.server_id.and_then(UnicastIpv4::new)?;
-                Some(Self::Nak { server_id })
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Outbound client DHCPv4 request emitted by [`State`].
+/// Outbound client DHCPv4 request emitted by [`Session`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientRequest {
     /// `DHCPDISCOVER`: ask servers for offers.
+    #[non_exhaustive]
     Discover {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// Retry number, from 0.
         attempt: u8,
     },
     /// `DHCPREQUEST`: ask for an offered address.
+    #[non_exhaustive]
     Request {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// The offer requested.
         offer: Offer,
         /// Retry number, from 0.
         attempt: u8,
     },
     /// RFC 2131 Section 3.2 `INIT-REBOOT` broadcast `DHCPREQUEST` (with `Requested-IP`, no `Server-Id`).
+    #[non_exhaustive]
     RebootRequest {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// The address held before a restart.
         ip: UnicastIpv4,
         /// Retry number, from 0.
@@ -578,9 +311,10 @@ pub enum ClientRequest {
     },
     /// Renew (`RenewTarget::Unicast(server_id)`) or rebind (`RenewTarget::Broadcast`)
     /// `DHCPREQUEST` with `ciaddr = lease.ip`.
+    #[non_exhaustive]
     Renew {
         /// Transaction ID.
-        xid: u32,
+        xid: TransactionId,
         /// The leased address, which the request is sent from.
         ciaddr: UnicastIpv4,
         /// Where to send the request.
@@ -592,171 +326,52 @@ pub enum ClientRequest {
     },
 }
 
-/// Unified side effect returned by every [`State`] transition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// Nothing to do.
-    None,
-    /// Send this request.
-    Send(ClientRequest),
-    /// Set this lease on the interface.
-    ApplyLease(Lease),
-    /// Send `DHCPRELEASE` for this lease, then remove it from the interface.
-    ReleaseAndDeconfig(Lease),
-    /// Remove any lease from the interface.
-    Deconfig,
-}
+impl ClientRequest {
+    /// Encode this transition without performing I/O. The state determines
+    /// which of ciaddr, Requested IP and Server Identifier are present.
+    #[must_use]
+    pub fn encode(
+        self,
+        mac: [u8; 6],
+        secs: u16,
+        identity: &crate::wire::ClientIdentity<'_>,
+        prl: &[u8],
+    ) -> ([u8; crate::wire::MAX_PACKET_LEN], usize) {
+        use crate::wire::{encode_discover, encode_request};
+        use std::net::Ipv4Addr;
 
-fn renew_action(
-    xid: u32,
-    lease: Lease,
-    target: RenewTarget,
-    remaining_secs: u64,
-    attempt: u8,
-) -> Action {
-    Action::Send(ClientRequest::Renew {
-        xid,
-        ciaddr: lease.ip,
-        target,
-        remaining_secs,
-        attempt,
-    })
-}
-
-fn tick_acquiring(state: AcquireState, retransmit_due: bool, fresh_xid: u32) -> (State, Action) {
-    match state {
-        AcquireState::Init => (
-            State::selecting(fresh_xid, 0),
-            Action::Send(ClientRequest::Discover {
-                xid: fresh_xid,
-                attempt: 0,
-            }),
-        ),
-        AcquireState::InitReboot { ip } => (
-            State::rebooting(fresh_xid, ip, 0),
-            Action::Send(ClientRequest::RebootRequest {
-                xid: fresh_xid,
-                ip,
-                attempt: 0,
-            }),
-        ),
-        AcquireState::Selecting { xid, attempt } if retransmit_due => {
-            let next = attempt.saturating_add(1);
-            (
-                State::selecting(xid, next),
-                Action::Send(ClientRequest::Discover { xid, attempt: next }),
-            )
-        }
-        AcquireState::Requesting {
-            xid,
-            offer,
-            attempt,
-        } if retransmit_due => {
-            if attempt >= MAX_REQUEST_RETRIES {
-                (State::INIT, Action::None)
-            } else {
-                let next = attempt.saturating_add(1);
-                (
-                    State::requesting(xid, offer, next),
-                    Action::Send(ClientRequest::Request {
-                        xid,
-                        offer,
-                        attempt: next,
-                    }),
-                )
+        let (xid, ciaddr, requested, server) = match self {
+            Self::Discover { xid, .. } => {
+                return encode_discover(xid.get(), mac, secs, identity, prl);
             }
-        }
-        AcquireState::Rebooting { xid, ip, attempt } if retransmit_due => {
-            if attempt >= MAX_REBOOT_RETRIES {
-                (State::INIT, Action::None)
-            } else {
-                let next = attempt.saturating_add(1);
-                (
-                    State::rebooting(xid, ip, next),
-                    Action::Send(ClientRequest::RebootRequest {
-                        xid,
-                        ip,
-                        attempt: next,
-                    }),
-                )
+            Self::Request { xid, offer, .. } => (
+                xid,
+                Ipv4Addr::UNSPECIFIED,
+                Some(offer.ip.get()),
+                Some(offer.server_id.get()),
+            ),
+            Self::RebootRequest { xid, ip, .. } => {
+                (xid, Ipv4Addr::UNSPECIFIED, Some(ip.get()), None)
             }
-        }
-        _ => (State::Acquiring(state), Action::None),
+            Self::Renew { xid, ciaddr, .. } => (xid, ciaddr.get(), None, None),
+        };
+        encode_request(
+            xid.get(),
+            mac,
+            secs,
+            ciaddr,
+            requested,
+            server,
+            identity,
+            prl,
+        )
     }
 }
 
-fn tick_leased(
-    state: LeaseState,
-    lease_elapsed_secs: u64,
-    retransmit_due: bool,
-    fresh_xid: u32,
-    manual: bool,
-) -> (State, Action) {
-    let lease = state.lease;
-    if lease_elapsed_secs >= u64::from(lease.timers.lease_secs()) {
-        return (State::INIT, Action::Deconfig);
-    }
-    let remaining_to_t2 = u64::from(lease.timers.t2_secs()).saturating_sub(lease_elapsed_secs);
-    let remaining_to_expiry =
-        u64::from(lease.timers.lease_secs()).saturating_sub(lease_elapsed_secs);
-    match state.phase {
-        LeasePhase::Bound if lease_elapsed_secs >= u64::from(lease.timers.t2_secs()) => (
-            State::rebinding(fresh_xid, lease, 0),
-            renew_action(
-                fresh_xid,
-                lease,
-                RenewTarget::Broadcast,
-                remaining_to_expiry,
-                0,
-            ),
-        ),
-        LeasePhase::Bound if manual || lease_elapsed_secs >= u64::from(lease.timers.t1_secs()) => (
-            State::renewing(fresh_xid, lease, 0),
-            renew_action(
-                fresh_xid,
-                lease,
-                RenewTarget::Unicast(lease.server_id),
-                remaining_to_t2,
-                0,
-            ),
-        ),
-        LeasePhase::Renewing { xid, .. }
-            if lease_elapsed_secs >= u64::from(lease.timers.t2_secs()) =>
-        {
-            (
-                State::rebinding(xid, lease, 0),
-                renew_action(xid, lease, RenewTarget::Broadcast, remaining_to_expiry, 0),
-            )
-        }
-        LeasePhase::Renewing { xid, attempt } if retransmit_due => {
-            let next = attempt.saturating_add(1);
-            (
-                State::renewing(xid, lease, next),
-                renew_action(
-                    xid,
-                    lease,
-                    RenewTarget::Unicast(lease.server_id),
-                    remaining_to_t2,
-                    next,
-                ),
-            )
-        }
-        LeasePhase::Rebinding { xid, attempt } if retransmit_due => {
-            let next = attempt.saturating_add(1);
-            (
-                State::rebinding(xid, lease, next),
-                renew_action(
-                    xid,
-                    lease,
-                    RenewTarget::Broadcast,
-                    remaining_to_expiry,
-                    next,
-                ),
-            )
-        }
-        _ => (State::Leased(state), Action::None),
-    }
-}
+#[cfg(any(test, kani))]
+mod testing;
+#[cfg(any(test, kani))]
+use testing::Action;
 
 #[cfg(test)]
 mod tests;

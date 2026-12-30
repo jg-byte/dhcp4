@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-/// A renewal keeps the address and, until rebinding, the server identity.
-pub(crate) fn renewal_reply_matches(
-    same_address: bool,
-    same_server: bool,
-    rebinding: bool,
-) -> bool {
-    same_address && (same_server || rebinding)
-}
-
 /// A reply must belong to the current client's transaction before decoding its intent.
 pub(crate) fn reply_envelope_matches(is_reply: bool, same_mac: bool, same_xid: bool) -> bool {
     is_reply & same_mac & same_xid

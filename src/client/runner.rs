@@ -2,7 +2,8 @@
 
 //! dhcp4c persistence and Linux event loop.
 
-use crate::lease::{LeaseDeadline, Mtu, PrefixLen, UnicastIpv4};
+use super::session::AppliedLease;
+use crate::lease::{Mtu, PrefixLen, UnicastIpv4};
 use crate::netlink::IfIndex;
 use std::ffi::OsString;
 use std::io::{self, Write as _};
@@ -169,21 +170,6 @@ fn load_or_discard_corrupt_recovery_record(file: &DirFile) -> io::Result<Option<
         }
         Err(e) => Err(e),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MtuOverride {
-    active: Mtu,
-    restore: Mtu,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AppliedLease {
-    expires_at: LeaseDeadline,
-    ip: UnicastIpv4,
-    prefix_len: PrefixLen,
-    gateway: Option<UnicastIpv4>,
-    mtu: Option<MtuOverride>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

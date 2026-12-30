@@ -98,3 +98,35 @@ pools, a client can unicast a renewal or release for its existing lease, or
 send DHCPINFORM for its subnet. The client must send from its own address
 (`ciaddr`) on UDP port 68. New leases in secondary pools still require a
 listed relay. Filter the link to prevent spoofing client and relay addresses.
+
+## Migrating Rust callers
+
+### Client sessions
+
+Replace direct `State` construction and `on_reply` calls with
+[`Session`](../src/client/session.rs). The session owns its client identity,
+network policy, active transaction and installed lease. Start with
+`Session::new(config, previous_ip, InstallPolicy::default())`. Pass `None`
+for discovery. A saved address starts INIT-REBOOT and requires confirmation
+before use.
+
+- Pass times from a single nondecreasing boot clock to `on_timer`, `on_packet`
+  and `Pending::install`. Supply a fresh `TransactionId` when requested.
+- Call `on_timer(now, input, fresh)` with `TimerInput::default()` to advance
+  the session or `TimerInput::RETRY` when a retransmission is due. Set
+  `input.manual_renewal` to request an early renewal, even if a retry is
+  due on the same wakeup.
+- Send the returned `Transmission` using `tx.request.encode(mac, tx.secs, identity, prl)`.
+  Feed decoded packets to `on_packet` for validation.
+- On `Received::Apply`, call `pending.install(now, update)` after any conflict
+  probe. Return `Ok(true)` from the update callback only when the new
+  settings have been installed. Dropping the proposal leaves the current
+  binding unchanged.
+- Inspect the session with `phase()`, `transaction_id()`, `offer()` and
+  `live_lease(now)`. Use `TransactionId::get()` for a raw wire ID.
+- On carrier loss, call `reset()`. For a graceful shutdown, send RELEASE
+  for the live lease before resetting. Remove any settings returned by
+  `reset()`, `Timer::Expired` or `Received::Deconfigure`.
+
+The [client policy tests](../tests/client_policy.rs) demonstrate acquisition,
+reboot recovery and rejected installations through the public API.
