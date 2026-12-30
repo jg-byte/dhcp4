@@ -12,10 +12,5 @@ mod local_rate_limiter;
 pub use gcra::{Gcra, PerMacGcra};
 pub use local_rate_limiter::{DEFAULT_GCRA, DEFAULT_PER_MAC_GCRA, LocalRateLimiter, RateLimiter};
 
-use super::MonoTime;
-
 #[cfg(test)]
 mod tests;
-
-#[cfg(kani)]
-mod proofs;

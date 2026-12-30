@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::num::NonZeroU32;
-use std::time::Duration;
+use core::num::NonZeroU32;
+use core::time::Duration;
 
-use super::{Gcra, MonoTime};
+use super::Gcra;
 
 /// Nanoseconds in one second, the bound of `Duration`'s sub-second part.
 const NANOS_PER_SEC: u32 = 1_000_000_000;
@@ -14,7 +14,7 @@ fn any_duration() -> Duration {
 }
 
 /// With a burst of two, from any start time including the end of the clock,
-/// exactly two back-to-back packets conform, and the next conforms once one
+/// exactly two back-to-back events conform, and the next conforms once one
 /// emission interval has passed.
 #[kani::proof]
 fn gcra_enforces_burst() {
@@ -23,15 +23,12 @@ fn gcra_enforces_burst() {
     let mut g = Gcra::new(EMISSION, BURST).unwrap();
     let t0 = any_duration();
     for _ in 0..BURST.get() {
-        assert!(g.allow(MonoTime::new(t0)));
+        assert!(g.allow(t0));
     }
-    assert!(!g.allow(MonoTime::new(t0)));
+    assert!(!g.allow(t0));
     let t1 = any_duration();
     kani::assume(t1 >= t0);
-    assert_eq!(
-        g.allow(MonoTime::new(t1)),
-        t1.saturating_sub(t0) >= EMISSION
-    );
+    assert_eq!(g.allow(t1), t1.saturating_sub(t0) >= EMISSION);
     kani::cover!(t0 == Duration::MAX, "burst at the end of the clock");
 }
 
@@ -43,6 +40,6 @@ fn gcra_never_overflows() {
         return;
     };
     for _ in 0..3 {
-        let _ = g.allow(MonoTime::new(any_duration()));
+        let _ = g.allow(any_duration());
     }
 }
