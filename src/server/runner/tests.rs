@@ -3,6 +3,8 @@
 use super::*;
 use crate::server::LeaseRecord;
 use crate::server::clock::{millis, secs};
+#[cfg(target_os = "linux")]
+use crate::test_support::TempDirGuard;
 use crate::wire::MessageType;
 
 #[cfg(target_os = "linux")]
@@ -13,6 +15,9 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
+
+#[cfg(not(any(kani, miri)))]
+mod properties;
 
 #[cfg(not(any(kani, miri)))]
 mod sqlite;
@@ -600,24 +605,6 @@ fn check_ack_persistence(assign: Assign) {
             .dump_leases(MonoTime::default())
             .contains(&offer.yiaddr.to_string())
     );
-}
-
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(label: &str) -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("dhcp4d-{label}-{}-{n}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 #[test]

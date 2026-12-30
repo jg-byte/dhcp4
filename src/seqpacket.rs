@@ -250,12 +250,5 @@ fn connect_channel(path: &Path, timeout: Option<Duration>, passcred: bool) -> io
     Ok(Channel { fd })
 }
 
-#[test]
-fn channels_can_move_between_threads() {
-    fn is_send<T: Send>() {}
-    is_send::<Channel>();
-}
-
-// These tests exercise Unix SOCK_SEQPACKET, which Miri cannot create.
-#[cfg(all(test, not(miri)))]
+#[cfg(test)]
 mod tests;

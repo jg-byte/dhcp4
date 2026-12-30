@@ -143,13 +143,4 @@ impl LinkWatch {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failing_link_monitor_reopens_ever_later_up_to_a_minute() {
-        let delays: Vec<u64> = (0..=10).map(|n| monitor_backoff(n).as_secs()).collect();
-        assert_eq!(delays, [0, 0, 1, 2, 4, 8, 16, 32, 60, 60, 60]);
-        assert_eq!(monitor_backoff(u32::MAX), Duration::from_secs(60));
-    }
-}
+mod tests;

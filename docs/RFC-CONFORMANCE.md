@@ -56,6 +56,32 @@ Kani harnesses check bounded symbolic models, with their limits stated on each h
 
 ## Reproduction
 
+The [client properties](../src/client/session/properties.rs) drive the same
+[session](../src/client/session.rs) as the Linux runner. Generated histories
+check transaction IDs, renewal and rebinding destinations, server changes,
+failed installations and lease expiry against an independent model. A
+separate property checks subsecond waits at T1, T2 and expiry.
+
+The [client and server properties](../src/server/runner/tests/properties.rs) exchange
+encoded packets between `Session` and `Server` using a logical clock and
+an in-memory lease store. They cover shared server identifiers, restarts,
+renewal, rebinding, release and rejected requests. One property compares
+lease state and expiry with an independent model after each event in
+a generated sequence. Another checks that failed writes leave confirmed
+leases unchanged and that successful incremental commits match full snapshots
+across expiration, restart and uncertain commits.
+[Server API tests](../tests/server_engine.rs) cover probe ownership, deadlines,
+failed grants, renewals, releases, declines, conflict quarantine, idle retries
+and restart without a final flush. These checks run as part of `cargo test` without
+a VM, network access or elevated privileges. To run just these properties
+with more generated cases, use
+
+```sh
+PROPTEST_CASES=4096 cargo test --locked --lib ::properties::
+```
+
+For symbolic checks and Miri, use
+
 ```sh
 KANI_JOBS=1 ./scripts/kani.sh
 nix develop .#miri --command make miri

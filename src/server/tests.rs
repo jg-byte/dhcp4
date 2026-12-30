@@ -2,9 +2,10 @@
 
 use super::clock::{millis, secs};
 use super::*;
+use crate::test_support::client_packet;
 use crate::wire::{
-    FLAG_BROADCAST, MessageType, OP_BOOTREQUEST, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU,
-    OPT_NTP_SERVER, OPT_ROUTER, OPT_V4_DNR, Option82, decode, has_option,
+    FLAG_BROADCAST, MessageType, OPT_DNS_SERVER, OPT_DOMAIN_NAME, OPT_MTU, OPT_NTP_SERVER,
+    OPT_ROUTER, OPT_V4_DNR, Option82, decode, has_option,
 };
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -18,27 +19,8 @@ fn uip(a: u8, b: u8, c: u8, d: u8) -> UnicastIpv4 {
 
 fn req(mac: [u8; 6], msg_type: MessageType, requested_ip: Option<Ipv4Addr>) -> Packet {
     Packet {
-        op: OP_BOOTREQUEST,
-        xid: 1,
-        secs: 0,
-        flags: 0,
-        ciaddr: Ipv4Addr::UNSPECIFIED,
-        yiaddr: Ipv4Addr::UNSPECIFIED,
-        siaddr: Ipv4Addr::UNSPECIFIED,
-        giaddr: Ipv4Addr::UNSPECIFIED,
-        mac,
-        msg_type,
-        subnet_mask: None,
-        router: None,
-        mtu: None,
         requested_ip,
-        lease_time: None,
-        server_id: None,
-        renewal_time: None,
-        rebinding_time: None,
-        client_id: None,
-        param_req_list: None,
-        relay_agent_info: None,
+        ..client_packet(mac, msg_type)
     }
 }
 

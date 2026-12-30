@@ -12,6 +12,7 @@ use crate::control::{
 use crate::netlink::IfaceName;
 use crate::server::runner::Lane;
 use crate::server::{AddressState, MonoTime, Pool, parse_pool_spec};
+use crate::test_support::client_packet;
 use crate::wire::{ClientId, MessageType, Packet};
 
 const OWNER: [u8; 6] = [2, 0, 0, 0, 0, 0xaa];
@@ -35,32 +36,6 @@ fn lanes() -> Vec<Lane> {
     vec![Lane::new(name, vec![Pool::new(cfg).unwrap()])]
 }
 
-fn packet(mac: [u8; 6], msg_type: MessageType) -> Packet {
-    Packet {
-        op: 1,
-        xid: 1,
-        secs: 0,
-        flags: 0,
-        ciaddr: Ipv4Addr::UNSPECIFIED,
-        yiaddr: Ipv4Addr::UNSPECIFIED,
-        siaddr: Ipv4Addr::UNSPECIFIED,
-        giaddr: Ipv4Addr::UNSPECIFIED,
-        mac,
-        msg_type,
-        subnet_mask: None,
-        router: None,
-        mtu: None,
-        requested_ip: None,
-        lease_time: None,
-        server_id: None,
-        renewal_time: None,
-        rebinding_time: None,
-        client_id: None,
-        param_req_list: None,
-        relay_agent_info: None,
-    }
-}
-
 /// Offer `mac` an address at `now`, and bind it unless `offer_only`.
 fn take(
     pool: &mut Pool,
@@ -71,7 +46,7 @@ fn take(
 ) -> Ipv4Addr {
     let discover = Packet {
         client_id: client_id.copied(),
-        ..packet(mac, MessageType::Discover)
+        ..client_packet(mac, MessageType::Discover)
     };
     let offer = pool.step_pool(&discover, now).unwrap();
     let crate::server::Reply::Offer(ip) = offer.reply else {
@@ -81,10 +56,8 @@ fn take(
         let request = Packet {
             server_id: Some(pool.config().server_id.get()),
             requested_ip: Some(ip),
-            ..Packet {
-                client_id: client_id.copied(),
-                ..packet(mac, MessageType::Request)
-            }
+            client_id: client_id.copied(),
+            ..client_packet(mac, MessageType::Request)
         };
         pool.step_pool(&request, now).unwrap();
     }
@@ -123,7 +96,7 @@ fn pools_count_each_state_and_reservation() {
         &Packet {
             server_id: Some(pool.config().server_id.get()),
             requested_ip: Some(declined),
-            ..packet([2, 0, 0, 0, 0, 2], MessageType::Decline)
+            ..client_packet([2, 0, 0, 0, 0, 2], MessageType::Decline)
         },
         at(1),
     );
@@ -175,7 +148,7 @@ fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
         ..cfg
     })
     .unwrap();
-    let discover = packet([2, 0, 0, 0, 0, 1], MessageType::Discover);
+    let discover = client_packet([2, 0, 0, 0, 0, 1], MessageType::Discover);
     assert!(restricted.step_pool(&discover, at(0)).is_none());
     let Some(Action::Probe(first)) = pool.handle_probed(&discover, at(0)) else {
         panic!()
@@ -187,7 +160,7 @@ fn pool_statistics_distinguish_exhaustion_probe_failures_and_policy() {
             .is_none()
     );
     take(&mut pool, discover.mac, None, true, at(3));
-    let waiting = packet([2, 0, 0, 0, 0, 2], MessageType::Discover);
+    let waiting = client_packet([2, 0, 0, 0, 0, 2], MessageType::Discover);
     assert!(pool.step_pool(&waiting, at(4)).is_none());
     let lanes = [
         Lane::new(name, vec![pool]),
@@ -503,7 +476,7 @@ fn named_inventory_uses_the_same_permissions_and_cursor_as_plain_inventory() {
     let mut renew = Packet {
         ciaddr: ip,
         client_id: Some(id),
-        ..packet(mac, MessageType::Request)
+        ..client_packet(mac, MessageType::Request)
     };
     let ask = |lane: &mut Lane, pkt: &Packet, name, now| {
         lane.handle::<dyn LeaseStore>((pkt, name), origin, now, Assign::Directly, None)
