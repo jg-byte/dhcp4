@@ -74,6 +74,7 @@ pub enum Outcome {
 
 /// Why a message was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The message is too short or too long.
     #[error("wrong size")]

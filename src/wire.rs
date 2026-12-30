@@ -19,7 +19,7 @@ mod options;
 mod packet;
 mod types;
 
-pub use decoder::{ResolverOptions, decode, decode_client, decode_server};
+pub use decoder::{OptionOverload, ResolverOptions, decode, decode_client, decode_server};
 pub use dnr::{DnrOption, encode_dnr_option, encode_dns_name};
 pub use encoder::{
     ClientIdentity, ReplyOptions, encode_decline, encode_discover, encode_release, encode_reply,

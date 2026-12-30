@@ -209,16 +209,27 @@ impl ResolverOptions<'_> {
 /// Rejects options that run past the end of the packet, repeated
 /// single-valued options, and Option 52 (option overload).
 pub fn decode(buf: &[u8]) -> Result<Packet, DecodeError> {
-    decode_packet(buf, false).map(|(packet, _)| packet)
+    decode_packet(buf, OptionOverload::Reject).map(|(packet, _)| packet)
+}
+
+/// Whether a server reply may store options in the BOOTP file and server
+/// name fields (RFC 2132, Section 9.3). Requests always reject Option 52.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OptionOverload {
+    /// Require all options to fit in the primary options field.
+    #[default]
+    Reject,
+    /// Decode the additional fields selected by a valid Option 52.
+    Accept,
 }
 
 /// Read resolver metadata alongside the packet. Only replies may use overload
 /// when enabled. Secondary fields must end with END followed only by padding.
 pub fn decode_client(
     buf: &[u8],
-    accept_overload: bool,
+    overload: OptionOverload,
 ) -> Result<(Packet, ResolverOptions<'_>), DecodeError> {
-    let (packet, opts) = decode_packet(buf, accept_overload)?;
+    let (packet, opts) = decode_packet(buf, overload)?;
     Ok((
         packet,
         ResolverOptions {
@@ -231,7 +242,7 @@ pub fn decode_client(
 /// Borrow the client's Option 12 without copying it into a packet or reply.
 /// The server validates it only when retaining a name for an accepted lease.
 pub fn decode_server(buf: &[u8]) -> Result<(Packet, Option<&str>), DecodeError> {
-    let (packet, opts) = decode_packet(buf, false)?;
+    let (packet, opts) = decode_packet(buf, OptionOverload::Reject)?;
     Ok((
         packet,
         opts.hostname.and_then(|b| std::str::from_utf8(b).ok()),
@@ -240,7 +251,7 @@ pub fn decode_server(buf: &[u8]) -> Result<(Packet, Option<&str>), DecodeError> 
 
 fn decode_packet(
     buf: &[u8],
-    accept_overload: bool,
+    overload: OptionOverload,
 ) -> Result<(Packet, DecodedOptions<'_>), DecodeError> {
     let Ok((hdr, _)) = BootpHeader::ref_from_prefix(buf) else {
         return Err(DecodeError::TooShort);
@@ -252,7 +263,7 @@ fn decode_packet(
         return Err(DecodeError::BadHardwareType);
     }
     let mut opts = DecodedOptions {
-        accept_overload: accept_overload && hdr.op == super::OP_BOOTREPLY,
+        accept_overload: overload == OptionOverload::Accept && hdr.op == super::OP_BOOTREPLY,
         ..DecodedOptions::default()
     };
     decode_options(&buf[HEADER_LEN..], &mut opts, true)?;

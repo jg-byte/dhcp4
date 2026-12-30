@@ -30,7 +30,7 @@ use crate::netlink::{IfIndex, IfaceName, LinkQuery};
 use crate::privileges;
 use crate::server::activation::{self, Inherited};
 use crate::sys::{self, Renewals, Shutdown};
-use crate::wire::{self, ClientIdentity, ResolverOptions, UnicastMac};
+use crate::wire::{self, ClientIdentity, OptionOverload, ResolverOptions, UnicastMac};
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
@@ -85,7 +85,7 @@ struct ClientRunner<'config> {
     mac: [u8; 6],
     id: ClientIdentity<'config>,
     prl: &'static [u8],
-    accept_overload: bool,
+    overload: OptionOverload,
     lease_file: Option<DirFile>,
     resolver: Resolver,
     network: Network,
@@ -253,7 +253,7 @@ impl ClientRunner<'_> {
         let Some(bytes) = self.sockets.recv(self.session.state(), buf) else {
             return Ok(());
         };
-        let Ok((packet, resolver)) = wire::decode_client(bytes, self.accept_overload) else {
+        let Ok((packet, resolver)) = wire::decode_client(bytes, self.overload) else {
             return Ok(());
         };
         let previous = self.session.applied();
@@ -574,7 +574,11 @@ fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), 
             client_id: args.client_id.as_ref(),
         },
         prl: wire::wan_prl(args.accept_mtu, args.lease_file.is_some()),
-        accept_overload: args.accept_overload,
+        overload: if args.accept_overload {
+            OptionOverload::Accept
+        } else {
+            OptionOverload::Reject
+        },
         lease_file,
         resolver: Resolver::default(),
         network,

@@ -155,7 +155,7 @@ fn default_routes_are_marked_dhcp_with_their_metric() {
         assert_eq!(route[48..52], 2048u32.to_ne_bytes());
     }
     // A purge matches through any gateway: no RTA_GATEWAY.
-    let purge = message::build_default_route_msg(None, 3, None, false, metric, 9);
+    let purge = message::build_default_route_msg(None, 3, None, /* onlink */ false, metric, 9);
     assert_eq!(purge.len(), 16 + 12 + 8 + 8);
     assert_eq!(purge[30..32], RTA_OIF.to_ne_bytes());
     assert_eq!(purge[38..40], RTA_PRIORITY.to_ne_bytes());

@@ -969,7 +969,14 @@ impl<T: Transport> NetlinkSocket<T> {
         for _ in owned_routes {
             // Through any gateway, so the onlink flag cannot keep it.
             let removed = self.delete(|seq| {
-                netlink::build_default_route_msg(None, ifindex.get(), None, false, metric, seq)
+                netlink::build_default_route_msg(
+                    None,
+                    ifindex.get(),
+                    None,
+                    /* onlink */ false,
+                    metric,
+                    seq,
+                )
             });
             match removed {
                 // Whether an unknown one went, the dump below tells.

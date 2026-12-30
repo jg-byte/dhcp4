@@ -381,6 +381,7 @@ pub struct LinkInfo {
 
 /// Why a link request got no [`LinkInfo`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LinkReplyError {
     /// The kernel refused the request with this `errno`.
     Kernel(i32),

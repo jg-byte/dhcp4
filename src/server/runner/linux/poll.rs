@@ -20,6 +20,13 @@ use crate::server::activation::MAX_LISTEN_FDS;
 const SMALL_SET: usize = 32;
 const MAX_SET: usize = 1 + MAX_LISTEN_FDS + MAX_CONNECTIONS;
 
+// Optional descriptors follow the fixed sockets and precede any peers.
+#[derive(Clone, Copy, Default)]
+struct ControlInputs {
+    helper: bool,
+    listener: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Ready {
     pub(super) stop: bool,
@@ -62,7 +69,7 @@ impl<'fd> Poller<'fd> {
         // helper and management listener both require socket activation.
         if helper.is_none() && management.is_none() {
             self.ready
-                .poll(&mut self.fixed, timeout.as_ref(), false, false)?;
+                .poll(&mut self.fixed, timeout.as_ref(), ControlInputs::default())?;
         } else if self.fixed.len() + 2 + MAX_CONNECTIONS <= SMALL_SET {
             self.wait_activated::<SMALL_SET>(helper, management, timeout.as_ref())?;
         } else {
@@ -100,8 +107,10 @@ impl<'fd> Poller<'fd> {
         self.ready.poll(
             &mut fds[..used],
             timeout,
-            helper.is_some(),
-            management.is_some(),
+            ControlInputs {
+                helper: helper.is_some(),
+                listener: management.is_some(),
+            },
         )
     }
 }
@@ -111,37 +120,27 @@ impl Ready {
         &mut self,
         fds: &mut [PollFd<'_>],
         timeout: Option<&Timespec>,
-        has_helper: bool,
-        has_listener: bool,
+        inputs: ControlInputs,
     ) -> io::Result<()> {
         let polled: &[_] = match event::poll(fds, timeout) {
             Ok(_) => fds,
             Err(Errno::INTR) => &[],
             Err(e) => return Err(e.into()),
         };
-        self.record(
-            polled.iter().map(|fd| !fd.revents().is_empty()),
-            has_helper,
-            has_listener,
-        );
+        self.record(polled.iter().map(|fd| !fd.revents().is_empty()), inputs);
         Ok(())
     }
 
     // Consume descriptors in registration order. Clear unused slots on
     // every wake, including when a signal interrupted the poll.
-    fn record(
-        &mut self,
-        mut events: impl Iterator<Item = bool>,
-        has_helper: bool,
-        has_listener: bool,
-    ) {
+    fn record(&mut self, mut events: impl Iterator<Item = bool>, inputs: ControlInputs) {
         let mut next = || events.next().unwrap_or_default();
         self.stop = next();
         for lane in &mut self.lanes {
             *lane = next();
         }
-        self.helper = has_helper && next();
-        self.listener = has_listener && next();
+        self.helper = inputs.helper && next();
+        self.listener = inputs.listener && next();
         for peer in &mut self.peers {
             *peer = next();
         }

@@ -22,7 +22,9 @@ use crate::server::{
     LeaseStore, LocalRateLimiter, MonoTime, Pool, PoolConfig, ReplyTarget, Server, ServerAction,
     clock,
 };
-use crate::wire::{self, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, Packet};
+use crate::wire::{
+    self, ClientId, ClientIdentity, DEFAULT_CLIENT_PRL, MessageType, OptionOverload, Packet,
+};
 
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
@@ -148,7 +150,7 @@ impl<'store> Network<'store> {
         };
         assert_eq!(datagram.interface(), self.iface);
         assert_eq!(datagram.target(), expected);
-        let (reply, _) = wire::decode_client(datagram.payload(), false).unwrap();
+        let (reply, _) = wire::decode_client(datagram.payload(), OptionOverload::Reject).unwrap();
         assert_eq!(reply.giaddr, incoming.giaddr);
         assert_eq!(reply.client_id.as_ref(), cfg.client_id);
         Some(reply)

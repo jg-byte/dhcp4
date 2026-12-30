@@ -486,6 +486,7 @@ impl Refusal {
 
 /// Why a message is not one this protocol defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The message is too short or too long.
     #[error("wrong length")]

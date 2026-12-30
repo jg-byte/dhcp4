@@ -11,7 +11,7 @@ use super::{
     OPT_LEASE_TIME, OPT_MAX_MSG_SIZE, OPT_MESSAGE_TYPE, OPT_MTU, OPT_NTP_SERVER, OPT_OVERLOAD,
     OPT_PARAM_REQ_LIST, OPT_REBINDING_TIME, OPT_RELAY_AGENT_INFO, OPT_RENEWAL_TIME,
     OPT_REQUESTED_IP, OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK, OPT_V4_DNR, OPT_VENDOR_CLASS,
-    ParamReqList, ReplyOptions, UnicastMac, VendorClass,
+    OptionOverload, ParamReqList, ReplyOptions, UnicastMac, VendorClass,
 };
 
 #[test]
@@ -405,7 +405,7 @@ fn client_overload_is_opt_in_and_checks_all_fields_together() {
     raw[108..115].copy_from_slice(&[6, 4, 192, 0, 2, 53, 255]);
     raw[44..50].copy_from_slice(&[15, 3, b'l', b'a', b'n', 255]);
     assert_eq!(super::decode(&raw), Err(DecodeError::OverloadForbidden));
-    let (_, options) = super::decode_client(&raw, true).unwrap();
+    let (_, options) = super::decode_client(&raw, OptionOverload::Accept).unwrap();
     assert_eq!(options.domain, Some("lan"));
     assert_eq!(
         options.dns_servers().collect::<Vec<_>>(),
@@ -413,26 +413,26 @@ fn client_overload_is_opt_in_and_checks_all_fields_together() {
     );
     raw[44..51].copy_from_slice(&[6, 4, 192, 0, 2, 54, 255]);
     assert!(matches!(
-        super::decode_client(&raw, true),
+        super::decode_client(&raw, OptionOverload::Accept),
         Err(DecodeError::DuplicateOption(6))
     ));
     raw[44..51].copy_from_slice(&[52, 1, 1, 255, 0, 0, 0]);
-    assert!(super::decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, OptionOverload::Accept).is_err());
     raw[44..51].copy_from_slice(&[15, 3, b'l', 0, b'n', 255, 0]);
     assert!(matches!(
-        super::decode_client(&raw, true),
+        super::decode_client(&raw, OptionOverload::Accept),
         Err(DecodeError::InvalidText(15))
     ));
     raw[44..51].copy_from_slice(&[6, 64, 0, 0, 0, 0, 0]);
     assert!(matches!(
-        super::decode_client(&raw, true),
+        super::decode_client(&raw, OptionOverload::Accept),
         Err(DecodeError::TruncatedOption)
     ));
     raw[44..51].fill(0);
-    assert!(super::decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, OptionOverload::Accept).is_err());
     raw[44] = 255;
     raw[0] = OP_BOOTREQUEST;
-    assert!(super::decode_client(&raw, true).is_err());
+    assert!(super::decode_client(&raw, OptionOverload::Accept).is_err());
 }
 
 #[test]
@@ -445,7 +445,10 @@ fn no_static_route_option_can_supply_or_override_a_gateway() {
     ]);
     for mtu in [false, true] {
         assert!(!super::client_prl(mtu).iter().any(|&n| n == 121 || n == 33));
-        assert!(super::decode_client(&raw, mtu).unwrap().0.router.is_none());
+    }
+    for overload in [OptionOverload::Reject, OptionOverload::Accept] {
+        let (packet, _) = super::decode_client(&raw, overload).unwrap();
+        assert!(packet.router.is_none());
     }
     raw.extend([3, 4, 192, 0, 2, 1, 255]);
     assert_eq!(
