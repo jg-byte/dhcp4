@@ -14,7 +14,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use rustix::fs::{AtFlags, CWD, FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{AtFlags, CWD, Dir as DirectoryEntries, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
 /// A directory opened once, through which its files are read and written.
@@ -40,8 +40,8 @@ impl Dir {
     }
 
     /// Enumerate entries relative to the opened directory, even after a rename.
-    pub(crate) fn entries(&self) -> io::Result<rustix::fs::Dir> {
-        Ok(rustix::fs::Dir::read_from(&self.fd)?)
+    pub(crate) fn entries(&self) -> io::Result<DirectoryEntries> {
+        Ok(DirectoryEntries::read_from(&self.fd)?)
     }
 
     /// Open the directory holding `file`, and return it with the file's name.

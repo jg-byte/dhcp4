@@ -174,7 +174,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
         if let Some(store) = store.as_deref_mut() {
             // Keep the socket order intact. An interface without pools has
             // only detached leases and participates in expiry and retries.
-            let mut seen: HashSet<_> = lanes.iter().map(|lane| lane.iface).collect();
+            let mut seen: HashSet<IfaceName> = lanes.iter().map(|lane| lane.iface).collect();
             for iface in store.interfaces()? {
                 if seen.insert(iface) {
                     lanes.push(Lane::new(iface, Vec::new()));
@@ -197,7 +197,7 @@ impl<'store, L, S: LeaseStore + ?Sized> Server<'store, L, S> {
                     ));
                 }
             }
-            lanes.retain(|lane| !lane.pools.is_empty() || lane.expiry.is_some());
+            lanes.retain(|lane| lane.is_configured() || lane.expiry.is_some());
         }
         Ok(Self {
             lanes,

@@ -138,7 +138,7 @@ struct Store {
 }
 
 impl LeaseStore for Store {
-    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+    fn interfaces(&self) -> io::Result<Vec<IfaceName>> {
         Ok(self.tables.keys().copied().collect())
     }
 
@@ -204,11 +204,12 @@ fn startup_requires_confirmation_of_expired_lease_cleanup() {
 }
 
 #[test]
-fn removed_interface_cleanup_retries_without_serving_packets() {
-    let guest = "guest".parse().unwrap();
-    let only_guest = || ServerOptions::try_new([(guest, fixtures::base_pool_cfg())], None).unwrap();
+fn removed_interface_cleanup_retries_without_serving_packets() -> io::Result<()> {
+    let guest: IfaceName = "guest".parse().expect("valid test interface");
+    let only_guest = ServerOptions::try_new([(guest, fixtures::base_pool_cfg())], None)
+        .expect("valid guest pool");
     let mut store = with_binding(10, false);
-    let mut server = Server::try_with_store(only_guest(), &mut store).unwrap();
+    let mut server = Server::try_with_store(only_guest, &mut store)?;
     let start = fixtures::secs(0);
     assert_eq!(server.timeout(start), Some(Duration::from_secs(10)));
     assert_eq!(server.pools().count(), 1);
@@ -216,11 +217,14 @@ fn removed_interface_cleanup_retries_without_serving_packets() {
 
     let expiry = fixtures::secs(10);
     server.on_timer(expiry);
-    assert!(server.save_error(lan()).is_some());
+    assert!(
+        server.save_error(lan()).is_some(),
+        "the first delete must fail"
+    );
     assert_eq!(server.timeout(expiry), Some(Duration::from_secs(5)));
     let action = server
         .on_packet(guest, SOURCE, &discover(), expiry)
-        .unwrap();
+        .expect("valid DHCPDISCOVER on the configured interface");
     reply(action, guest, MessageType::Offer);
 
     let retry = fixtures::secs(15);
@@ -229,6 +233,7 @@ fn removed_interface_cleanup_retries_without_serving_packets() {
     assert_eq!(server.timeout(retry), None);
     drop(server);
     assert_eq!(store.tables[&lan()], []);
+    Ok(())
 }
 
 #[test]

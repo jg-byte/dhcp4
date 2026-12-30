@@ -7,7 +7,7 @@ use std::net::SocketAddrV4;
 use std::time::Duration;
 
 use super::detached_leases::DetachedLeases;
-use super::names;
+use super::names::ClientNames;
 use crate::netlink::IfaceName;
 use crate::server::transaction::{Staged, Target};
 use crate::server::{
@@ -83,7 +83,7 @@ impl<'packet> Incoming<'packet> {
 pub(super) struct Lane<L = LocalRateLimiter> {
     pub(super) iface: IfaceName,
     pub(super) pools: Vec<Pool<L>>,
-    pub(super) names: names::ClientNames,
+    pub(super) names: ClientNames,
     pub(super) staged: Staged,
     detached: DetachedLeases,
     /// First saved lease or quarantine to expire, even on an idle network.
@@ -97,15 +97,12 @@ pub(super) struct Lane<L = LocalRateLimiter> {
 }
 
 impl<L> Lane<L> {
-    pub(super) fn serves(&self, iface: IfaceName) -> bool {
-        self.iface == iface && !self.pools.is_empty()
-    }
-
+    #[must_use]
     pub(super) fn new(iface: IfaceName, pools: Vec<Pool<L>>) -> Self {
         Self {
             iface,
             pools,
-            names: names::ClientNames::default(),
+            names: ClientNames::default(),
             staged: Staged::default(),
             detached: DetachedLeases::default(),
             failed_at: None,
@@ -114,6 +111,16 @@ impl<L> Lane<L> {
             saves: 0,
             saves_failed: 0,
         }
+    }
+
+    #[must_use]
+    pub(super) fn is_configured(&self) -> bool {
+        !self.pools.is_empty()
+    }
+
+    #[must_use]
+    pub(super) fn serves(&self, iface: IfaceName) -> bool {
+        self.iface == iface && self.is_configured()
     }
 
     pub(super) fn restore<S: LeaseStore + ?Sized>(&mut self, store: &mut S) -> io::Result<()> {
@@ -135,6 +142,7 @@ impl<L> Lane<L> {
     }
 
     /// A failed save takes precedence over an already expired deadline.
+    #[must_use]
     pub(super) fn maintenance_in(&self, now: MonoTime) -> Option<Duration> {
         self.retry_in(now).or_else(|| {
             if self.pools.iter().any(|pool| !pool.pending.is_empty()) {
@@ -146,6 +154,7 @@ impl<L> Lane<L> {
     }
 
     /// Time until a failed commit should be retried, if one failed.
+    #[must_use]
     pub(super) fn retry_in(&self, now: MonoTime) -> Option<Duration> {
         self.failed_at
             .map(|failed| COMMIT_RETRY.saturating_sub(now.saturating_duration_since(failed)))

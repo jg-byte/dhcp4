@@ -59,7 +59,7 @@ impl<C: BootClock> FileLeaseStore<C> {
 }
 
 impl<C: BootClock> LeaseStore for FileLeaseStore<C> {
-    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+    fn interfaces(&self) -> io::Result<Vec<IfaceName>> {
         let mut interfaces = Vec::new();
         for entry in self.dir.entries()? {
             let entry = entry?;

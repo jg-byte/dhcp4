@@ -18,22 +18,23 @@ fn commit(store: &mut impl LeaseStore, iface: &IfaceName, rows: &str) -> io::Res
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri does not support directory fsync")]
-fn discovery_uses_the_locked_directory_after_a_rename() {
+fn discovery_uses_the_locked_directory_after_a_rename() -> io::Result<()> {
     use std::fs;
 
     let root = TempDirGuard::new("discovery");
     let path = root.0.join("leases");
-    fs::create_dir(&path).unwrap();
-    let mut store = FileLeaseStore::open(&path, "boot", || Duration::ZERO).unwrap();
-    let iface = "lan.2".parse().unwrap();
-    commit(&mut store, &iface, "declined 192.0.2.10 60\n").unwrap();
-    fs::write(path.join(".lan.2.leases.tmp"), []).unwrap();
-    fs::rename(&path, root.0.join("original")).unwrap();
-    fs::create_dir(&path).unwrap();
-    fs::write(path.join("other.leases"), []).unwrap();
+    fs::create_dir(&path)?;
+    let mut store = FileLeaseStore::open(&path, "boot", || Duration::ZERO)?;
+    let iface: IfaceName = "lan.2".parse().expect("valid VLAN interface");
+    commit(&mut store, &iface, "declined 192.0.2.10 60\n")?;
+    fs::write(path.join(".lan.2.leases.tmp"), [])?;
+    fs::rename(&path, root.0.join("original"))?;
+    fs::create_dir(&path)?;
+    fs::write(path.join("other.leases"), [])?;
 
-    assert_eq!(store.interfaces().unwrap(), [iface]);
-    assert_eq!(store.load(&iface).unwrap().len(), 1);
+    assert_eq!(store.interfaces()?, [iface]);
+    assert_eq!(store.load(&iface)?.len(), 1);
+    Ok(())
 }
 
 #[test]

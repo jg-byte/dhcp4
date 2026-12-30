@@ -117,13 +117,13 @@ const PACKAGE_VERSION: [u16; 3] = {
 };
 
 fn status<L>(lanes: &[Lane<L>], ctx: &Context) -> Status {
-    let interfaces = lanes.iter().filter(|lane| !lane.pools.is_empty()).count();
+    let interfaces = lanes.iter().filter(|lane| lane.is_configured()).count();
+    let pools: usize = lanes.iter().map(|lane| lane.pools.len()).sum();
     Status {
         version: PACKAGE_VERSION,
         uptime: ctx.uptime,
         interfaces: u16::try_from(interfaces).unwrap_or(u16::MAX),
-        pools: u16::try_from(lanes.iter().map(|l| l.pools.len()).sum::<usize>())
-            .unwrap_or(u16::MAX),
+        pools: u16::try_from(pools).unwrap_or(u16::MAX),
         probing: ctx.probing,
         saving: match (ctx.saving, lanes.iter().any(|l| l.failed_at.is_some())) {
             (false, _) => Saving::Off,

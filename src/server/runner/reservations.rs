@@ -87,7 +87,7 @@ impl Reload {
             let unknown = ReloadError::UnknownPool(target);
             let lane = lanes
                 .iter()
-                .position(|l| l.serves(change.iface))
+                .position(|lane| lane.serves(change.iface))
                 .ok_or(unknown)?;
             let link = &lanes[lane];
             if link.failed_at.is_some() {

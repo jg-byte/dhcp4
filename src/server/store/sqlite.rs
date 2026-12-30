@@ -201,7 +201,7 @@ fn decode(row: &Row<'_>, boot_id: &str, now: Duration) -> Result<LeaseRecord, Da
 }
 
 impl<C: BootClock> LeaseStore for SqliteLeaseStore<C> {
-    fn interfaces(&mut self) -> io::Result<Vec<IfaceName>> {
+    fn interfaces(&self) -> io::Result<Vec<IfaceName>> {
         Ok(self.read_interfaces()?)
     }
 

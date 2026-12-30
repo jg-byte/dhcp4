@@ -22,23 +22,28 @@ pub(super) struct DetachedLeases {
 }
 
 impl DetachedLeases {
-    pub(super) fn new(records: Vec<LeaseRecord>) -> Self {
+    #[must_use]
+    pub(super) fn new(records: impl IntoIterator<Item = LeaseRecord>) -> Self {
         let start = MonoTime::default();
-        let mut expiries: Vec<_> = records
-            .iter()
-            .enumerate()
-            .map(|(slot, record)| Expiry {
-                slot,
+        let records = records.into_iter();
+        let (capacity, _) = records.size_hint();
+        let mut slots = Vec::with_capacity(capacity);
+        let mut expiries = Vec::with_capacity(capacity);
+        for record in records {
+            expiries.push(Expiry {
+                slot: slots.len(),
                 lifetime: Lifetime::new(start, record.remaining),
-            })
-            .collect();
+            });
+            slots.push(Some(record));
+        }
         expiries.sort_unstable_by_key(|entry| Reverse(entry.lifetime.remaining(start)));
         Self {
-            records: records.into_iter().map(Some).collect(),
+            records: slots,
             expiries,
         }
     }
 
+    #[must_use]
     pub(super) fn next_expiry(&self) -> Option<Lifetime> {
         self.expiries.last().map(|entry| entry.lifetime)
     }
