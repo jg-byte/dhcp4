@@ -56,7 +56,12 @@ pub struct InvalidClientId;
 
 impl core::fmt::Display for InvalidClientId {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("client ID requires 2 to 255 hex-encoded bytes")
+        write!(
+            f,
+            "client ID requires {} to {} hex-encoded bytes",
+            ClientId::MIN_LEN,
+            ClientId::MAX_LEN
+        )
     }
 }
 
@@ -66,35 +71,39 @@ impl std::error::Error for InvalidClientId {}
 #[derive(Clone, Copy, Debug, Eq)]
 pub struct ClientId {
     len: u8,
-    bytes: [u8; 255],
+    bytes: [u8; Self::MAX_LEN],
 }
 
 impl ClientId {
+    // One type octet and at least one identifier octet, in a single option.
+    const MIN_LEN: u8 = 2;
+    pub(crate) const MAX_LEN: usize = super::MAX_OPTION_LEN;
+
+    fn checked_len(len: usize) -> Option<u8> {
+        let len = u8::try_from(len).ok()?;
+        (len >= Self::MIN_LEN).then_some(len)
+    }
+
     /// Parse 2 to 255 bytes written in hex.
     #[must_use]
     pub fn from_hex(hex: &str) -> Option<Self> {
-        let len = hex.len();
-        if !(4..=510).contains(&len)
-            || !len.is_multiple_of(2)
-            || !hex.bytes().all(|c| c.is_ascii_hexdigit())
-        {
+        let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+        if !remainder.is_empty() {
             return None;
         }
-        let mut bytes = [0; 255];
-        for (i, byte) in bytes[..len / 2].iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        let len = Self::checked_len(pairs.len())?;
+        let mut bytes = [0; Self::MAX_LEN];
+        for (byte, &[high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = (hex_nibble(high)? << 4) | hex_nibble(low)?;
         }
-        Self::from_bytes(&bytes[..len / 2])
+        Some(Self { len, bytes })
     }
 
     /// Accept 2 to 255 bytes, the first of which is the type.
     #[must_use]
     pub fn from_bytes(raw: &[u8]) -> Option<Self> {
-        let len = u8::try_from(raw.len()).ok()?;
-        if len < 2 {
-            return None;
-        }
-        let mut bytes = [0; 255];
+        let len = Self::checked_len(raw.len())?;
+        let mut bytes = [0; Self::MAX_LEN];
         bytes[..raw.len()].copy_from_slice(raw);
         Some(Self { len, bytes })
     }
@@ -185,6 +194,7 @@ impl From<Mtu> for u16 {
 }
 
 fn is_valid_ascii_domain_bytes(b: &[u8], max_len: usize, allow_underscore: bool) -> bool {
+    const MAX_LABEL_LEN: usize = 63;
     if b.is_empty() || b.len() > max_len {
         return false;
     }
@@ -192,7 +202,7 @@ fn is_valid_ascii_domain_bytes(b: &[u8], max_len: usize, allow_underscore: bool)
     let mut prev = 0u8;
     for &c in b {
         if c == b'.' {
-            if label_len == 0 || label_len > 63 || prev == b'-' {
+            if label_len == 0 || prev == b'-' {
                 return false;
             }
             label_len = 0;
@@ -205,13 +215,13 @@ fn is_valid_ascii_domain_bytes(b: &[u8], max_len: usize, allow_underscore: bool)
                 return false;
             }
             label_len += 1;
-            if label_len > 63 {
+            if label_len > MAX_LABEL_LEN {
                 return false;
             }
         }
         prev = c;
     }
-    label_len > 0 && label_len <= 63 && prev != b'-'
+    label_len > 0 && prev != b'-'
 }
 
 /// Error returned when parsing an invalid ASCII domain name.

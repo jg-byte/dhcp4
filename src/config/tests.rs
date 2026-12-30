@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use super::{ClientOptions, ServerOptions};
 
 #[test]
 fn client_helpers_and_relays_require_named_settings() {
@@ -34,6 +34,13 @@ proptest::proptest! {
         assert_eq!(file.is_ok(), valid);
         assert_eq!(inline.is_ok(), valid);
         if let Ok(options) = file {
+            let id = options.client_id.as_ref().expect("the file specifies clientId");
+            assert_eq!(id.as_bytes().len() * 2, text.len());
+            for (index, byte) in id.as_bytes().iter().enumerate() {
+                let start = index * 2;
+                let pair = &text[start..start + 2];
+                assert_eq!(Ok(*byte), u8::from_str_radix(pair, 16));
+            }
             assert_eq!(inline.unwrap(), Some(options));
         }
     }

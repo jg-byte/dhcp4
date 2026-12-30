@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{AddressState, IfaceName};
 use crate::lease::{Ipv4Cidr, UnicastIpv4};
@@ -102,9 +102,9 @@ pub(crate) fn report(result: Outcome) -> Value {
 
 // Reload results are flat objects. Reject duplicate keys before a JSON map
 // could overwrite them, even when two keys have identical values.
-struct Reply;
+struct ReloadReplyVisitor;
 
-impl<'de> serde::de::Visitor<'de> for Reply {
+impl<'de> serde::de::Visitor<'de> for ReloadReplyVisitor {
     type Value = Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,7 +112,7 @@ impl<'de> serde::de::Visitor<'de> for Reply {
     }
 
     fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
-        let mut fields = serde_json::Map::new();
+        let mut fields = Map::new();
         while let Some((key, value)) = map.next_entry()? {
             if fields.insert(key, value).is_some() {
                 return Err(serde::de::Error::custom("duplicate reload field"));
@@ -127,7 +127,9 @@ impl<'de> serde::de::Visitor<'de> for Reply {
 fn decode(bytes: &[u8]) -> io::Result<Outcome> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid reload result");
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let reply = de.deserialize_map(Reply).map_err(|_| invalid())?;
+    let reply = de
+        .deserialize_map(ReloadReplyVisitor)
+        .map_err(|_| invalid())?;
     de.end().map_err(|_| invalid())?;
     let result = match reply["applied"].as_bool() {
         Some(true) => Ok(reply["pools"]

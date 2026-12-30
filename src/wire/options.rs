@@ -4,7 +4,7 @@
 
 use zerocopy::FromBytes;
 
-use super::{BootpHeader, HEADER_LEN, MAGIC_COOKIE};
+use super::{BootpHeader, HEADER_LEN, MAGIC_COOKIE, MAX_OPTION_LEN};
 
 // RFC 2132 option codes
 /// Padding, without a length or value.
@@ -94,7 +94,7 @@ impl ParamReqList {
     /// Parse a raw Option 55 payload (`1..=255` option codes per RFC 2132 Section 9.8).
     #[must_use]
     pub fn from_bytes(raw: &[u8]) -> Option<Self> {
-        if raw.is_empty() || raw.len() > 255 {
+        if raw.is_empty() || raw.len() > MAX_OPTION_LEN {
             return None;
         }
         let mut set = Self::EMPTY;

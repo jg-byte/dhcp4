@@ -92,8 +92,11 @@ pub const HLEN_ETHERNET: u8 = 6;
 /// Flag that asks the server to broadcast its reply.
 pub const FLAG_BROADCAST: u16 = 0x8000;
 
-/// Maximum single DHCPv4 TLV option payload length (RFC 2132).
-pub const MAX_OPT82_LEN: usize = 255;
+// A single DHCP option carries its payload length in one octet.
+const MAX_OPTION_LEN: usize = u8::MAX as usize;
+
+/// Maximum payload length of one relay agent information option.
+pub const MAX_OPT82_LEN: usize = MAX_OPTION_LEN;
 
 /// RFC 2132 Option 53 DHCP message type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

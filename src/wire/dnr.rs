@@ -7,13 +7,12 @@
 
 use std::net::Ipv4Addr;
 
-/// Maximum single DHCPv4 TLV option payload length.
-const MAX_TLV_LEN: usize = 255;
+use super::{DomainName, MAX_OPTION_LEN};
 
 /// Write an RFC 1035 wire-format DNS name into `out`, returning bytes written.
 fn write_dns_name(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let trimmed = raw.strip_suffix(b".").unwrap_or(raw);
-    if !super::DomainName::is_valid(trimmed) || trimmed.len() + 2 > out.len() {
+    if !DomainName::is_valid(trimmed) || trimmed.len() + 2 > out.len() {
         return None;
     }
     let mut label_start = 0usize;
@@ -37,7 +36,7 @@ fn write_dns_name(raw: &[u8], out: &mut [u8]) -> Option<usize> {
 }
 
 /// Write one RFC 9463 Section 5.1 DHCPv4 DNR instance payload into `out`, returning
-/// bytes written (`<= out.len().min(MAX_TLV_LEN)`).
+/// bytes written (`<= out.len().min(MAX_OPTION_LEN)`).
 fn write_dnr_option(
     priority: u16,
     adn: &[u8],
@@ -48,7 +47,7 @@ fn write_dnr_option(
     if addrs.is_empty() {
         return None;
     }
-    let max_len = out.len().min(MAX_TLV_LEN);
+    let max_len = out.len().min(MAX_OPTION_LEN);
     if max_len < 6 {
         return None;
     }
@@ -88,7 +87,7 @@ fn write_dnr_option(
 /// labels (`..`), labels `> 63` bytes, non-ASCII, or total length `> 255`.
 #[must_use]
 pub fn encode_dns_name(name: &str) -> Option<Vec<u8>> {
-    let mut buf = [0u8; MAX_TLV_LEN];
+    let mut buf = [0u8; MAX_OPTION_LEN];
     let len = write_dns_name(name.as_bytes(), &mut buf)?;
     Some(buf[..len].to_vec())
 }
@@ -103,11 +102,11 @@ impl DnrOption {
     #[must_use]
     pub fn encode(
         priority: u16,
-        adn: &super::DomainName,
+        adn: &DomainName,
         addrs: &[Ipv4Addr],
         svc_params: &[u8],
     ) -> Option<Self> {
-        let mut buf = [0u8; MAX_TLV_LEN];
+        let mut buf = [0u8; MAX_OPTION_LEN];
         let len = write_dnr_option(priority, adn.as_bytes(), addrs, svc_params, &mut buf)?;
         Some(Self(buf[..len].to_vec()))
     }
@@ -138,7 +137,7 @@ pub fn encode_dnr_option(
     addrs: &[Ipv4Addr],
     svc_params: &[u8],
 ) -> Option<Vec<u8>> {
-    let mut buf = [0u8; MAX_TLV_LEN];
+    let mut buf = [0u8; MAX_OPTION_LEN];
     let len = write_dnr_option(priority, adn.as_bytes(), addrs, svc_params, &mut buf)?;
     Some(buf[..len].to_vec())
 }

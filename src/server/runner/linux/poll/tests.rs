@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use super::{MAX_CONNECTIONS, Ready};
 
 #[test]
 fn absent_descriptors_neither_shift_nor_retain_readiness() {

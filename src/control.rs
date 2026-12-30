@@ -47,9 +47,8 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use zerocopy::{
-    FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, byteorder::big_endian::U32,
-};
+use zerocopy::byteorder::big_endian::U32;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::netlink::IfaceName;
 use crate::server::AddressState;
@@ -66,7 +65,7 @@ pub const REQUEST_LEN: usize = 292;
 pub const PAGE_LEN: usize = 64;
 const HEADER_LEN: usize = 16;
 const IFACE_LEN: usize = 16;
-const CLIENT_ID_LEN: usize = 256;
+const CLIENT_ID_LEN: usize = 1 + ClientId::MAX_LEN;
 const STATUS_LEN: usize = 24;
 const STATISTICS_LEN: usize = 8 * 12;
 const POOL_LEN: usize = 44;
@@ -961,7 +960,7 @@ struct LeaseRecord {
     padding: u8,
     seconds: U32,
     id_len: u8,
-    value: [u8; 255],
+    value: [u8; ClientId::MAX_LEN],
 }
 
 impl LeaseRecord {
@@ -981,7 +980,7 @@ impl LeaseRecord {
                 .unwrap_or(u32::MAX)
                 .into(),
             id_len: 0,
-            value: [0; 255],
+            value: [0; ClientId::MAX_LEN],
         };
         put_iface(&mut record.iface, Some(&lease.iface));
         let (length, bytes) = match (&lease.hostname, &lease.client_id) {

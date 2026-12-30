@@ -417,6 +417,17 @@ impl BoundPacketSocket {
         Ok(n)
     }
 
+    /// Discard stale frames without letting a busy link monopolize the caller.
+    pub(crate) fn drain(&self) {
+        const MAX_FRAMES: usize = 1024;
+        // Packet sockets consume a whole frame even when the buffer is shorter.
+        for _ in 0..MAX_FRAMES {
+            if self.recv_nonblocking(&mut [0]).is_err() {
+                break;
+            }
+        }
+    }
+
     /// Wait up to `timeout` for a frame. Returns whether one is ready.
     pub fn poll_readable(&self, timeout: Duration) -> io::Result<bool> {
         let ts = Timespec {

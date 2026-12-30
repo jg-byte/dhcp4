@@ -42,6 +42,7 @@ use sockets::Sockets;
 
 /// RFC 2131 Section 3.1: base 10-second hold-off before restarting discovery after DHCPDECLINE.
 const DECLINE_HOLD_OFF: Duration = Duration::from_secs(10);
+const MANUAL_RENEWAL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// RFC 5227 section 2.1.1 counts conflicts during probing and while bound.
 /// Keep the history across short bindings and renewals. Only a full
@@ -363,12 +364,11 @@ impl ClientRunner<'_> {
         dhcp: &mut ReceiveBudget,
         arp: &mut ReceiveBudget,
     ) -> io::Result<Ready> {
-        // Even with immediate ACKs, a signal burst cannot start more than
-        // one exchange per five seconds. Normal timers always take priority.
+        // Limit signal bursts even with immediate ACKs. Normal timers take priority.
         let manual = self.renewals.take()?
             && self
                 .last_renewal
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5));
+                .is_none_or(|last| last.elapsed() >= MANUAL_RENEWAL_INTERVAL);
         self.drive_timers(manual)?;
         if self.shutdown.requested() {
             return Ok(Ready::default());

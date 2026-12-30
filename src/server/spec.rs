@@ -3,15 +3,14 @@
 //! CLI `--pool` specification parsing and CIDR-based default pool range derivation.
 
 use crate::config::Object;
-use crate::wire::Mtu;
 use serde::Deserialize;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 
-use crate::lease::{Ipv4Cidr, PrefixLen, UnicastIpv4, parse_lease_duration};
+use crate::lease::{self, Ipv4Cidr, PrefixLen, UnicastIpv4};
 use crate::netlink::IfaceName;
 use crate::server::{DEFAULT_RELAY_HOPS, MAX_POOL_SIZE, PoolConfig, Relay};
-use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, UnicastMac};
+use crate::wire::{DnrOption, DomainName, InvalidUnicastMac, Mtu, UnicastMac};
 
 /// Offset inside large (`span >= 150`) subnets reserved below dynamic DHCP leases
 /// for static infrastructure / gateway / host reservations (e.g. `.1..=.99`).
@@ -123,7 +122,7 @@ fn lease_from_json<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<NonZeroU32>, D::Error> {
     Option::<String>::deserialize(de)?
         .as_deref()
-        .map(parse_lease_duration)
+        .map(lease::parse_lease_duration)
         .transpose()
         .map_err(serde::de::Error::custom)
 }
@@ -206,7 +205,8 @@ pub fn parse_pool_spec(spec: &str) -> Result<(IfaceName, PoolConfig), String> {
             "start" => pool.start = Some(v.parse().map_err(|e| format!("start {v:?}: {e}"))?),
             "end" => pool.end = Some(v.parse().map_err(|e| format!("end {v:?}: {e}"))?),
             "lease" => {
-                pool.lease = Some(parse_lease_duration(v).map_err(|e| format!("lease: {e}"))?);
+                pool.lease =
+                    Some(lease::parse_lease_duration(v).map_err(|e| format!("lease: {e}"))?);
             }
             "router" => pool.router = Some(v.parse().map_err(|e| format!("router {v:?}: {e}"))?),
             "dns" => pool.dns = parse_unicast_ip_list(v)?,
