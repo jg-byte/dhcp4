@@ -4,7 +4,13 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: "Report vulnerabilities through the [security policy](https://github.com/jg-byte/dhcp4/security/policy). Use synthetic packets and remove client IDs, private addresses and secrets."
+      value: |
+        [Report vulnerabilities privately](https://github.com/jg-byte/dhcp4/security/advisories/new).
+        Use synthetic packets and remove client IDs, private addresses and secrets.
+
+        Suggestions are welcome here. The
+        [contributor agreement](https://github.com/jg-byte/dhcp4/blob/main/docs/CLA.md)
+        applies only to pull requests.
   - type: dropdown
     id: component
     attributes:

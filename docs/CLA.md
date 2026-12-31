@@ -1,74 +1,67 @@
-# Contributor License Agreement
+# dhcp4 Contributor License Agreement
 
-Thank you for your interest in contributing to dhcp4 ("the Project"),
-maintained by jg-byte ("the Maintainer").
+Version 1.0
 
-This Contributor License Agreement ("Agreement") documents the rights granted by
-contributors to the Maintainer. By submitting a Contribution (including via pull
-request, patch, issue comment, or other submission), you accept and agree to the
-following terms for your present and future Contributions.
+You retain copyright in your contributions. This agreement allows
+[jg-byte](https://github.com/jg-byte), the maintainer of dhcp4, to
+distribute them under open-source and proprietary licenses.
 
-## 1. Definitions
+## Scope
 
-- **"You" (or "Your")** means the copyright owner or legal entity authorized by
-  the copyright owner that is entering into this Agreement with the Maintainer.
-- **"Contribution"** means any original work of authorship, including any
-  modifications or additions to an existing work, intentionally submitted by You
-  to the Maintainer for inclusion in, or documentation of, the Project.
+A contribution is original work you intentionally submit, alone or with
+others, for inclusion in dhcp4 through a pull request. Contributions
+include code, tests and documentation. Bug reports, feature requests
+and discussion are outside this agreement.
 
-## 2. Grant of Copyright License
+You confirm that you own the rights you grant or have the owner's
+authorization, including any required permission from your employer.
+Identify third-party material separately and provide its source, license
+and any known restrictions.
 
-Subject to the terms and conditions of this Agreement, You hereby grant to the
-Maintainer and to recipients of software distributed by the Maintainer a
-perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-copyright license to reproduce, prepare derivative works of, publicly display,
-publicly perform, sublicense, and distribute Your Contributions and such
-derivative works, under both open-source licenses (including GPL-3.0-only) and
-commercial or proprietary licenses.
+## Copyright
 
-## 3. Grant of Patent License
+You grant the maintainer a perpetual, worldwide, nonexclusive, irrevocable,
+royalty-free copyright license to prepare derivative works and to reproduce,
+publicly display, publicly perform, distribute and sublicense both your
+contributions and those derivative works. The maintainer may license these
+works under GPL-3.0-only or other terms, including commercial and
+proprietary licenses.
 
-Subject to the terms and conditions of this Agreement, You hereby grant to the
-Maintainer and to recipients of software distributed by the Maintainer a
-perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-(except as stated in this section) patent license to make, have made, use, offer
-to sell, sell, import, and otherwise transfer the Work, where such license
-applies only to those patent claims licensable by You that are necessarily
-infringed by Your Contribution(s) alone or by combination of Your Contribution(s)
-with the Work to which such Contribution(s) were submitted. If any entity
-institutes patent litigation against You or any other entity (including a
-cross-claim or counterclaim in a lawsuit) alleging that Your Contribution, or
-the Work to which You have contributed, constitutes direct or contributory
-patent infringement, then any patent licenses granted to that entity under this
-Agreement for that Contribution or Work shall terminate as of the date such
-litigation is filed.
+Recipients receive copyright permissions under the license accompanying
+their copy of dhcp4.
 
-## 4. Representations
+## Patents
 
-You represent that:
+You grant the maintainer and recipients of dhcp4 a perpetual, worldwide,
+nonexclusive, royalty-free patent license to make, have made, use, offer
+for sale, sell, import and otherwise transfer dhcp4. This grant covers
+only claims you can license that your contribution necessarily infringes
+alone or in combination with the project as it stood when you submitted it.
 
-1. You are legally entitled to grant the above licenses. If your employer(s) has
-   rights to intellectual property that you create that includes your
-   Contributions, you represent that you have received permission to make
-   Contributions on behalf of that employer, or that your employer has waived
-   such rights for your Contributions.
-2. Each of Your Contributions is Your original creation. Should You wish to
-   submit work that is not Your original creation, You may submit it separately
-   from any Contribution, identifying the complete details of its source and of
-   any license or other restriction of which you are personally aware.
-3. You retain full ownership and copyright of Your Contributions; this Agreement
-   is a license grant, not a transfer of copyright ownership.
+This patent license is irrevocable with one exception. If a licensee files
+a lawsuit, cross-claim or counterclaim alleging direct or contributory
+patent infringement by your contribution or dhcp4, the patent licenses
+you grant that licensee under this agreement terminate on filing.
 
-## 5. No Obligation & Warranty Disclaimer
+## Transfer
 
-You are not expected to provide support for Your Contributions, except to the
-extent You desire to provide support. Unless required by applicable law or
-agreed to in writing, You provide Your Contributions on an **"AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND**, either express or implied,
-including, without limitation, any warranties or conditions of TITLE,
-NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE.
+The maintainer may transfer its rights under this agreement to a successor
+that takes over dhcp4.
 
-## 6. How to Sign
+## Warranty and support
 
-Tick the Contributor License Agreement box in the description of your pull
-request.
+You have no obligation to provide support. Unless required by law or agreed
+in writing, you provide your contributions as is, without express or implied
+warranties, including title, noninfringement, merchantability or fitness
+for a particular purpose.
+
+## Acceptance
+
+To accept, post this comment from your own GitHub account on your first
+dhcp4 pull request under this version. Each co-author accepts individually.
+
+> I accept version 1.0 of the dhcp4 Contributor License Agreement.
+
+Your acceptance covers that pull request and future contributions to
+dhcp4 under this version. Revised terms require separate acceptance
+and leave rights already granted in effect.

@@ -1,16 +1,14 @@
-## Summary
+## Changes
 
 <!-- What changed and why? -->
 
-## Verification
+## Tests
 
-- [ ] `make check-fmt`
-- [ ] `cargo clippy --locked --all-targets -- -D warnings`
-- [ ] `cargo test --locked`
-- [ ] `make check-examples`
-- [ ] `make fuzz` (if changing fuzz targets or their inputs)
-- [ ] `make kani` (if touching code that Kani checks)
+<!-- List the checks you ran and their results. -->
 
-## Contributor License Agreement
-
-- [ ] I have read and agree to the [Contributor License Agreement](https://github.com/jg-byte/dhcp4/blob/main/docs/CLA.md)
+<!--
+First contribution? Read the contributor agreement and post the
+acceptance statement in a separate comment. Each author does this
+once per version of the agreement.
+https://github.com/jg-byte/dhcp4/blob/main/docs/CLA.md#acceptance
+-->

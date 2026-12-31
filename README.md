@@ -107,5 +107,10 @@ Installation and start commands: [examples](examples/README.md).
 - [RFC 7844 privacy baseline and coverage](docs/RFC-7844.md)
 - [Verification and fault handling](docs/VERIFICATION.md)
 - [Compare with udhcp and dnsmasq](docs/COMPARISON.md)
-- Contributions are welcome: see [Contributing](.github/CONTRIBUTING.md)
 - [Report a vulnerability](.github/SECURITY.md) · [GPL-3.0-only](LICENSE)
+
+## Contributing
+
+[Report a bug or suggest a feature](https://github.com/jg-byte/dhcp4/issues/new/choose).
+Patches are welcome. The [contribution guide](.github/CONTRIBUTING.md)
+covers local checks and the [one-time contributor agreement](docs/CLA.md).

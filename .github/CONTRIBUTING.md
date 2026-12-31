@@ -1,12 +1,20 @@
 # Contributing to dhcp4
 
-Thank you for your interest in contributing to `dhcp4`.
+[Open an issue](https://github.com/jg-byte/dhcp4/issues/new/choose) to report a bug
+or suggest a feature. For network problems, include a minimal configuration
+and use synthetic addresses and client IDs.
+[Report vulnerabilities privately](SECURITY.md).
 
-## Contributor License Agreement
+## Your first pull request
 
-To sign the [Contributor License Agreement](../docs/CLA.md), tick its box in your pull
-request. A maintainer checks this before merging. The agreement keeps the project
-available under [GPL-3.0-only](../LICENSE) as well as commercial licensing.
+Describe the change and how you tested it. For protocol changes, include
+a regression test or a packet example when possible.
+
+You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
+maintainer distribute and sublicense your work under open-source and
+proprietary licenses. If you agree, post the [acceptance statement](../docs/CLA.md#acceptance)
+as a comment from your own account. Each author does this once for dhcp4.
+The same comment covers future pull requests under the same terms.
 
 ## Commits
 
@@ -181,3 +189,21 @@ reuse a matching tag and never moves an existing tag.
 Public releases require the verified archives and provenance bundles for both
 x86-64 and ARM64. Private releases include source and generated
 notes only.
+
+## Maintainer review
+
+Before merging an external contribution, check each author's acceptance.
+To find an earlier comment, replace `USERNAME` with the author's GitHub login.
+
+```text
+repo:jg-byte/dhcp4 is:pr commenter:USERNAME in:comments "dhcp4 Contributor License Agreement"
+```
+
+Verify the author, statement and version on the original comment. Reuse it
+for later pull requests. Give changes to the terms a new version and ask
+contributors to accept it on their next pull request. The old checkbox
+applies only to the previous agreement.
+
+Ask authors to submit patches from issues as pull requests before using
+them. Check third-party licenses separately for permission to distribute
+the material under both GPL-3.0-only and proprietary terms.
