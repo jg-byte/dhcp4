@@ -95,9 +95,21 @@ a trait has a generic or dynamic caller. Prefer ordinary Rust to macros. Keep
 When adding a rule, include both matching and nonmatching examples in
 [`scripts/style/tests`](../scripts/style/tests).
 
-- **`unsafe` isolation**: `unsafe_code = "deny"` is enforced crate-wide except
-  in `src/sys.rs`. Keep all new code outside `src/sys.rs` free of `unsafe`, and
-  document safety invariants for any change to `src/sys.rs`.
+### Linux system calls
+
+Prefer safe standard library or `rustix` APIs. The workspace denies
+`unsafe_code` by default. Under `src/`, keep necessary exceptions in private
+[`sys` leaf modules](../src/sys/). Limit [`src/sys.rs`](../src/sys.rs)
+to module declarations and safe re-exports.
+
+Each file that needs `unsafe` must explain why in its own
+`#![expect(unsafe_code, reason = "...")]`. Put `#[deny(unsafe_code)]` on child
+test module declarations so tests need their own exception. Keep each block
+to one unsafe operation and document its invariants in a preceding
+`// SAFETY:` comment.
+
+### Source files and tests
+
 - **SPDX headers**: Include an `SPDX-License-Identifier: GPL-3.0-only` header
   on new Rust, Nix, and shell files.
 - **Verification**: Bug fixes should include a regression test. Prefer unit
