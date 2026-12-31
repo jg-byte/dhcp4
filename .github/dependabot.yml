@@ -1,10 +1,5 @@
 version: 2
 
-multi-ecosystem-groups:
-  tooling:
-    schedule:
-      interval: weekly
-
 updates:
   - package-ecosystem: cargo
     directories: [/, /fuzz]
@@ -22,20 +17,20 @@ updates:
       flake-inputs:
         patterns: ["*"]
 
-  # The Rust version that CI and releases use.
   - package-ecosystem: rust-toolchain
     directory: /
-    patterns: ["*"]
-    multi-ecosystem-group: tooling
+    schedule:
+      interval: weekly
 
-  # "/" covers the workflows only. List each shared action that pins a version.
   - package-ecosystem: github-actions
-    directories: [/, /.github/actions/static]
-    patterns: ["*"]
-    multi-ecosystem-group: tooling
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
 
-  # Base images of the Kani and fuzzing containers. Their tools are updated by hand.
   - package-ecosystem: docker
     directory: /scripts
-    patterns: ["*"]
-    multi-ecosystem-group: tooling
+    schedule:
+      interval: weekly

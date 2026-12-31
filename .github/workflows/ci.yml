@@ -58,23 +58,12 @@ jobs:
             git show "$BASE:Cargo.toml" > "$RUNNER_TEMP/base-Cargo.toml"
             python3 scripts/check-version.py "$RUNNER_TEMP/base-Cargo.toml"
           fi
-      - name: Download actionlint and verify its checksum
-        env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o actionlint.tar.gz \
-            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  actionlint.tar.gz" | sha256sum --check
-          tar -xzf actionlint.tar.gz actionlint
+      - uses: jg-byte/actions/actionlint@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Lint and test
         run: |
           shellcheck scripts/*.sh
           python3 -m py_compile scripts/*.py
           bash scripts/test-pr-checks.sh
-          python3 scripts/test-test-report.py
-          "$RUNNER_TEMP/actionlint"
 
   codeql:
     needs: scripts
@@ -115,7 +104,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Reuse compiled dependencies
-        uses: jg-byte/actions/cargo-cache@e00d96d8a9660f4a5ca73b72ee61e09d24a63e35
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Check formatting
         run: |
           make check-fmt || {
@@ -125,7 +114,7 @@ jobs:
       - name: Set up pnpm
         id: pnpm
         if: ${{ !cancelled() }}
-        uses: jg-byte/actions/setup-pnpm@e00d96d8a9660f4a5ca73b72ee61e09d24a63e35
+        uses: jg-byte/actions/setup-pnpm@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Test the Rust style rules and scan the workspace
         if: ${{ !cancelled() && steps.pnpm.outcome == 'success' }}
         run: make test-style style-review STYLE_FILTER=--format=github
@@ -152,7 +141,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Reuse compiled dependencies
-        uses: jg-byte/actions/cargo-cache@e00d96d8a9660f4a5ca73b72ee61e09d24a63e35
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
+      - uses: jg-byte/actions/cargo-test@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Run the tests
         run: make test
       - name: Check the example configurations
@@ -174,11 +164,12 @@ jobs:
         shell: bash
         run: sudo install -d -m 755 -o "$USER" "$CARGO_TARGET_DIR"
       - name: Reuse compiled dependencies
-        uses: jg-byte/actions/cargo-cache@e00d96d8a9660f4a5ca73b72ee61e09d24a63e35
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
         with:
           target: /srv/dhcp4-target
       - name: Require rootless Podman
-        uses: ./.github/actions/rootless
+        uses: jg-byte/actions/rootless-podman@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
+      - uses: jg-byte/actions/cargo-test@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Run the network tests
         # Podman maps the service IDs before setpriv locks down the test process.
         shell: bash
