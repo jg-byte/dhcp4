@@ -62,30 +62,70 @@ pub(crate) fn boot_time() -> io::Result<Duration> {
     Ok(Duration::new(secs, nanos))
 }
 
-/// `SO_BINDTOIFINDEX` (Linux 5.0), which `libc` does not define.
-const SO_BINDTOIFINDEX: libc::c_int = 62;
+/// Only options whose payload is one native `int`. In particular,
+/// `SO_GET_FILTER` counts instructions and must use a separate buffer.
+#[derive(Clone, Copy)]
+enum IntegerOption {
+    BoundInterface,
+    FilterLocked,
+    PacketAuxdata,
+    NetlinkStrictCheck,
+    NetlinkCapAck,
+}
+
+impl IntegerOption {
+    fn level_and_name(self) -> (libc::c_int, libc::c_int) {
+        match self {
+            Self::BoundInterface => (libc::SOL_SOCKET, libc::SO_BINDTOIFINDEX),
+            Self::FilterLocked => (libc::SOL_SOCKET, libc::SO_LOCK_FILTER),
+            Self::PacketAuxdata => (libc::SOL_PACKET, libc::PACKET_AUXDATA),
+            Self::NetlinkStrictCheck => (libc::SOL_NETLINK, libc::NETLINK_GET_STRICT_CHK),
+            Self::NetlinkCapAck => (libc::SOL_NETLINK, libc::NETLINK_CAP_ACK),
+        }
+    }
+
+    fn read(self, fd: BorrowedFd<'_>) -> io::Result<libc::c_int> {
+        let (level, name) = self.level_and_name();
+        let mut value: libc::c_int = -1;
+        let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+        let mut len = size;
+        // SAFETY: Each option writes at most one integer. Both the output
+        // and its byte count remain writable for the duration of the call.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd.as_raw_fd(),
+                level,
+                name,
+                (&raw mut value).cast(),
+                &raw mut len,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len != size {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(value)
+    }
+
+    fn set(self, fd: BorrowedFd<'_>, value: libc::c_int) -> io::Result<()> {
+        let (level, name) = self.level_and_name();
+        let len = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+        // SAFETY: Each option reads one initialized integer, live throughout the call.
+        let rc = unsafe {
+            libc::setsockopt(fd.as_raw_fd(), level, name, (&raw const value).cast(), len)
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
 
 /// Bind `fd` to the network interface `ifindex` via `SO_BINDTOIFINDEX`.
 pub(crate) fn bind_to_ifindex(fd: BorrowedFd<'_>, ifindex: IfIndex) -> io::Result<()> {
-    let value: libc::c_int = ifindex.as_i32();
-    let len = libc::socklen_t::try_from(size_of::<libc::c_int>())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: `fd` is a live socket descriptor; `value` is a `c_int` that
-    // lives across the call, and `len` is its size.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_BINDTOIFINDEX,
-            (&raw const value).cast(),
-            len,
-        )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    IntegerOption::BoundInterface.set(fd, ifindex.as_i32())
 }
 
 /// Bind `fd` to a specific Linux network device via `SO_BINDTODEVICE` so multiple
@@ -150,31 +190,16 @@ pub(crate) fn bound_device(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
     Ok(name.to_bytes().to_vec())
 }
 
-/// The interface index `fd` is bound to (`SO_BINDTODEVICE` or `SO_BINDTOIFINDEX`),
-/// or 0 if none.
-pub(crate) fn bound_ifindex(fd: BorrowedFd<'_>) -> io::Result<u32> {
-    let mut index: libc::c_int = -1;
-    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
-    let mut len = size;
-    // SAFETY: `fd` is a live descriptor; `index` is writable for `len` bytes and
-    // `len` is a valid in/out length the kernel updates to the bytes written.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_BINDTOIFINDEX,
-            (&raw mut index).cast(),
-            &raw mut len,
-        )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if len != size {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    u32::try_from(index)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative interface index"))
+/// Linux uses zero for an unbound socket. Reject negative indices.
+fn decode_ifindex(index: libc::c_int) -> io::Result<Option<IfIndex>> {
+    let index = u32::try_from(index)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative interface index"))?;
+    Ok(IfIndex::new(index))
+}
+
+/// The interface `fd` is bound to via `SO_BINDTODEVICE` or `SO_BINDTOIFINDEX`.
+pub(crate) fn bound_ifindex(fd: BorrowedFd<'_>) -> io::Result<Option<IfIndex>> {
+    decode_ifindex(IntegerOption::BoundInterface.read(fd)?)
 }
 
 fn empty_packet_address() -> libc::sockaddr_ll {
@@ -191,8 +216,8 @@ fn empty_packet_address() -> libc::sockaddr_ll {
 
 /// What `getsockname` reports for an `AF_PACKET` socket (see `packet(7)`).
 pub(crate) struct PacketName {
-    /// The interface it is bound to, or 0 if none.
-    pub(crate) ifindex: i32,
+    /// The interface it is bound to, if any.
+    pub(crate) ifindex: Option<IfIndex>,
     /// The protocol it receives (`ETH_P_*`), in host byte order.
     pub(crate) protocol: u16,
     /// The interface's hardware type (`ARPHRD_*`), or 0 if unbound.
@@ -230,7 +255,7 @@ pub(crate) fn packet_name(fd: BorrowedFd<'_>) -> io::Result<PacketName> {
         [a[0], a[1], a[2], a[3], a[4], a[5]]
     });
     Ok(PacketName {
-        ifindex: sll.sll_ifindex,
+        ifindex: decode_ifindex(sll.sll_ifindex)?,
         protocol: u16::from_be(sll.sll_protocol),
         hatype: sll.sll_hatype,
         mac,
@@ -276,23 +301,16 @@ pub(crate) fn take_inherited_fds(count: usize) -> io::Result<Vec<OwnedFd>> {
 /// Enable packet delivery only on the selected interface and protocol.
 pub(crate) fn bind_packet_iface(
     fd: BorrowedFd<'_>,
-    ifindex: u32,
+    ifindex: IfIndex,
     protocol_be: u16,
 ) -> io::Result<()> {
     let len = libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sockaddr_ll too large"))?;
-    if ifindex == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid interface index 0",
-        ));
-    }
     let sll = libc::sockaddr_ll {
         sll_family: libc::sa_family_t::try_from(libc::AF_PACKET)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "AF_PACKET out of range"))?,
         sll_protocol: protocol_be,
-        sll_ifindex: i32::try_from(ifindex)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ifindex exceeds i32::MAX"))?,
+        sll_ifindex: ifindex.as_i32(),
         ..empty_packet_address()
     };
     // SAFETY: `fd` is an open `AF_PACKET` socket; `&raw const sll` points to a
@@ -338,50 +356,14 @@ pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Re
     }
 }
 
-/// `SO_LOCK_FILTER`, which not every libc target defines.
-const SO_LOCK_FILTER: libc::c_int = 44;
-
-/// Lock `fd`'s filter, so that it can be neither removed nor replaced.
+/// Prevent removal or replacement of the socket's filter.
 pub(crate) fn lock_filter(fd: BorrowedFd<'_>) -> io::Result<()> {
-    let one: libc::c_int = 1;
-    // SAFETY: `fd` is live; `one` is readable for the length given.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_LOCK_FILTER,
-            (&raw const one).cast(),
-            u32::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?,
-        )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    IntegerOption::FilterLocked.set(fd, 1)
 }
 
 /// Whether `fd`'s filter is locked (`SO_LOCK_FILTER`).
 pub(crate) fn filter_locked(fd: BorrowedFd<'_>) -> io::Result<bool> {
-    let mut value: libc::c_int = -1;
-    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
-    let mut len = size;
-    // SAFETY: `fd` is live; `value` is writable for `len` bytes.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_LOCK_FILTER,
-            (&raw mut value).cast(),
-            &raw mut len,
-        )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if len != size {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    let value = IntegerOption::FilterLocked.read(fd)?;
     match value {
         0 => Ok(false),
         1 => Ok(true),
@@ -449,57 +431,15 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
         .collect())
 }
 
-/// `SOL_NETLINK` and the options [`set_netlink_options`] sets.
-const SOL_NETLINK: libc::c_int = 270;
-const NETLINK_CAP_ACK: libc::c_int = 10;
-const NETLINK_GET_STRICT_CHK: libc::c_int = 12;
-
-/// Set the `NETLINK_ROUTE` socket `fd` to have the kernel check requests
-/// strictly and filter dumps by what they name (`NETLINK_GET_STRICT_CHK`,
-/// Linux 4.20), and to echo only a failed request's header, not all of it
-/// (`NETLINK_CAP_ACK`).
+/// Request strict validation of netlink dumps and abbreviated error replies.
 pub(crate) fn set_netlink_options(fd: BorrowedFd<'_>) -> io::Result<()> {
-    let enabled: libc::c_int = 1;
-    let len = libc::socklen_t::try_from(size_of::<libc::c_int>())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    for option in [NETLINK_GET_STRICT_CHK, NETLINK_CAP_ACK] {
-        // SAFETY: `fd` is a live socket descriptor; the option takes one
-        // initialized `c_int`, which lives across the call, and `len` is its
-        // size.
-        let rc = unsafe {
-            libc::setsockopt(
-                fd.as_raw_fd(),
-                SOL_NETLINK,
-                option,
-                (&raw const enabled).cast(),
-                len,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
+    IntegerOption::NetlinkStrictCheck.set(fd, 1)?;
+    IntegerOption::NetlinkCapAck.set(fd, 1)
 }
 
 /// Ask Linux to include trusted receive-side checksum status on packet sockets.
 pub(crate) fn enable_packet_auxdata(fd: BorrowedFd<'_>) -> io::Result<()> {
-    let enabled: libc::c_int = 1;
-    // SAFETY: the option takes one initialized integer, valid throughout the call.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_PACKET,
-            libc::PACKET_AUXDATA,
-            (&raw const enabled).cast(),
-            u32::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?,
-        )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    IntegerOption::PacketAuxdata.set(fd, 1)
 }
 
 // Linux uses (uid_t)-1 and (gid_t)-1 for missing peer credentials.
