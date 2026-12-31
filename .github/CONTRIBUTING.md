@@ -12,9 +12,9 @@ a regression test or a packet example when possible.
 
 You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
 maintainer distribute and sublicense your work under open-source and
-proprietary licenses. If you agree, post the [acceptance statement](../docs/CLA.md#acceptance)
-as a comment from your own account. Each author does this once for dhcp4.
-The same comment covers future pull requests under the same terms.
+proprietary licenses. If you agree, check the box on your first pull
+request. Co-authors [accept by comment](../docs/CLA.md#acceptance).
+If you have already accepted this version, skip or remove the checkbox.
 
 ## Commits
 
@@ -193,16 +193,18 @@ notes only.
 ## Maintainer review
 
 Before merging an external contribution, check each author's acceptance.
-To find an earlier comment, replace `USERNAME` with the author's GitHub login.
+To find an earlier acceptance, replace `USERNAME` with the author's GitHub login.
 
 ```text
-repo:jg-byte/dhcp4 is:pr commenter:USERNAME in:comments "dhcp4 Contributor License Agreement"
+repo:jg-byte/dhcp4 is:pr involves:USERNAME in:body,comments "dhcp4 Contributor License Agreement" sort:created-asc
 ```
 
-Verify the author, statement and version on the original comment. Reuse it
-for later pull requests. Give changes to the terms a new version and ask
-contributors to accept it on their next pull request. The old checkbox
-applies only to the previous agreement.
+Verify the version and confirm that the author checked the box or posted
+the co-author statement. For edited descriptions, check the edit history.
+If the record is unclear, ask the author to confirm. Never check the box
+for someone else. Reuse verified acceptance until the terms change.
+When the terms change, update the version in the agreement and PR template.
+The previous unversioned checkbox covered only the earlier terms.
 
 Ask authors to submit patches from issues as pull requests before using
 them. Check third-party licenses separately for permission to distribute
