@@ -129,8 +129,9 @@ network behavior, scripts and workflows. These checks also run on pushes to
 skipped tests. Compiled dependencies are reused between runs.
 
 [Path filters](../scripts/pr-checks.sh) select additional checks. Changes to
-the flake, `nix/`, the Rust version or dependencies run the [Nix build](workflows/nix.yml).
-Its result is separate from the required status.
+the flake, `nix/`, the Rust version, dependencies, license inputs or release
+workflow require the [Nix build](workflows/nix.yml) to pass. It checks the license
+bundles for both release targets.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
 releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
@@ -146,11 +147,22 @@ Actions weekly and on relevant changes.
 ## Releases
 
 Run `nix build .#static` to build static musl binaries in `result/bin/`.
+The same build generates and verifies
+`result/share/doc/dhcp4/THIRD_PARTY_NOTICES.tar.gz`. Its `index.txt` lists
+the target's Cargo dependencies, including build dependencies and procedural
+macros. The build also collects the bundled SQLite version, musl's copyright
+notice from the pinned source archive and the compiler's standard library notices.
+
+The build runs [cargo-about](https://github.com/EmbarkStudios/cargo-about)
+offline and checks its coverage against `cargo tree`. When a dependency
+introduces new license terms, review them and update [about.toml](../about.toml).
+
 For releases with binaries, verify each download before installing it.
 For example, to verify `dhcp4d` on x86-64, run
 
 ```sh
 gh attestation verify dhcp4d-x86_64-linux --repo jg-byte/dhcp4
+gh attestation verify THIRD_PARTY_NOTICES-x86_64-linux.tar.gz --repo jg-byte/dhcp4
 ```
 
 To cut a release, increase the package version in `Cargo.toml` using
@@ -164,5 +176,6 @@ the Actions menu or with `gh workflow run release.yml --ref main`. The workflow
 runs the full CI suite on that commit before tagging it as `vX.Y.Z`. It can
 reuse a matching tag and never moves an existing tag.
 
-Public releases require the static Linux binaries and provenance bundles for
-both x86-64 and ARM64. Private releases include source and generated notes only.
+Public releases require the static Linux binaries, license notices and provenance
+bundles for both x86-64 and ARM64. Private releases include source and generated
+notes only.

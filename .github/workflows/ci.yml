@@ -86,15 +86,19 @@ jobs:
     if: needs.scripts.outputs.deny == 'true'
     uses: ./.github/workflows/deny.yml
 
+  nix:
+    needs: scripts
+    if: needs.scripts.outputs.nix == 'true'
+    uses: ./.github/workflows/nix.yml
+
   full:
     needs: scripts
     if: >-
-      needs.scripts.outputs.nix == 'true' ||
       needs.scripts.outputs.kani == 'true' ||
       needs.scripts.outputs.fuzz == 'true'
     uses: ./.github/workflows/full.yml
     with:
-      nix: ${{ needs.scripts.outputs.nix == 'true' }}
+      nix: false
       kani: ${{ needs.scripts.outputs.kani == 'true' }}
       fuzz: ${{ needs.scripts.outputs.fuzz == 'true' }}
 
@@ -189,13 +193,16 @@ jobs:
   check:
     name: All required checks passed
     if: always()
-    needs: [scripts, lint, tests, network]
+    needs: [scripts, lint, tests, network, nix]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every check to pass
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: >-
+            ${{ needs.scripts.result }} ${{ needs.lint.result }}
+            ${{ needs.tests.result }} ${{ needs.network.result }}
+            ${{ needs.scripts.outputs.nix == 'true' && needs.nix.result || '' }}
         run: |
           echo "$RESULTS"
           for result in $RESULTS; do [[ "$result" == success ]]; done

@@ -69,6 +69,11 @@ for the target platform. Cargo builds the bundled SQLite library.
 cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
 
+When redistributing a release binary, include the matching
+`THIRD_PARTY_NOTICES-<arch>-linux.tar.gz` from the same release.
+The archive includes the project license and notices for the Rust crates,
+SQLite, musl and the Rust standard library.
+
 ## Configuration
 
 Set [`leaseDir`](docs/DEPLOYMENT.md#lease-storage) to persist server leases in
