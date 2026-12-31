@@ -45,6 +45,31 @@ fn only_zero_denotes_an_unbound_interface() {
 }
 
 #[test]
+fn packet_address_requires_the_exact_reported_length() {
+    use std::mem;
+
+    let mut address = super::empty_packet_address();
+    address.sll_family = libc::sa_family_t::try_from(libc::AF_PACKET).expect("AF_PACKET");
+    address.sll_addr = [2, 1, 2, 3, 4, 5, 6, 7];
+    let header = mem::offset_of!(libc::sockaddr_ll, sll_addr);
+    for length in 0..=u8::MAX {
+        address.sll_halen = length;
+        let written = header + usize::from(length);
+        for invalid in [written - 1, written + 1] {
+            let error = super::decode_packet_name(&address, invalid).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        let result = super::decode_packet_name(&address, written);
+        if usize::from(length) > address.sll_addr.len() {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            continue;
+        }
+        let name = result.expect("complete address");
+        assert_eq!(name.mac, (length == 6).then_some([2, 1, 2, 3, 4, 5]));
+    }
+}
+
+#[test]
 fn credentials_require_all_three_fields_even_for_root() {
     // A peer outside the receiver's PID namespace can legitimately report all zeros.
     let root = libc::ucred {
@@ -138,12 +163,12 @@ fn packet_receive_discards_truncated_payload_before_reading_auxdata() {
     let error = super::recv_packet(receiver.as_fd(), &mut buffer).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
-    sender.send(&[2; 4]).unwrap();
-    assert_eq!(
-        super::recv_packet(receiver.as_fd(), &mut buffer).unwrap(),
-        (4, false)
-    );
-    assert_eq!(buffer, [2; 4]);
+    for payload in [&[2; 3][..], &[3; 4]] {
+        sender.send(payload).expect("send complete packet");
+        let packet = super::recv_packet(receiver.as_fd(), &mut buffer).expect("complete packet");
+        assert_eq!(packet.bytes, payload);
+        assert!(!packet.checksum_pending);
+    }
 }
 
 fn blocked(signal: i32) -> bool {

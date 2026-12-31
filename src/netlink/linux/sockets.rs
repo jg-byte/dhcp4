@@ -16,7 +16,7 @@ use rustix::net::{
 
 use crate::netlink::{IfIndex, IfaceName};
 use crate::raw::FilterInsn;
-use crate::sys::{self, PacketName};
+use crate::sys::{self, PacketName, ReceivedPacket};
 use crate::wire::{RX_BUF_LEN, UnicastMac};
 // A datagram that fills the extra byte was either oversized or truncated.
 pub(crate) const UDP_RX_BUF_LEN: usize = RX_BUF_LEN + 1;
@@ -113,7 +113,7 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
         return Err(mismatch(format!("bound to {local}, expected {expected}")));
     }
     let device = sys::bound_device(fd.as_fd())?;
-    if device != iface.as_str().as_bytes() {
+    if device != iface.as_bytes() {
         let bound = if device.is_empty() {
             "no device".to_owned()
         } else {
@@ -222,7 +222,7 @@ fn inspect_raw_packet_socket(
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::Result<ArpSocket> {
     let name = inspect_raw_packet_socket(fd.as_fd(), ifindex, PacketProtocol::Arp)?;
-    if name.hatype != libc::ARPHRD_ETHER {
+    if name.hardware_type != libc::ARPHRD_ETHER {
         return Err(mismatch(format!("{iface} is not an Ethernet interface")));
     }
     let mac = name
@@ -380,7 +380,10 @@ impl BoundPacketSocket {
         sys::enable_packet_auxdata(self.fd.as_fd())
     }
 
-    pub(crate) fn recv_with_checksum_status(&self, buf: &mut [u8]) -> io::Result<(usize, bool)> {
+    pub(crate) fn recv_with_checksum_status<'buffer>(
+        &self,
+        buf: &'buffer mut [u8],
+    ) -> io::Result<ReceivedPacket<'buffer>> {
         sys::recv_packet(self.fd.as_fd(), buf)
     }
 
