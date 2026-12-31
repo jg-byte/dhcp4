@@ -113,4 +113,4 @@ Installation and start commands: [examples](examples/README.md).
 
 [Report a bug or suggest a feature](https://github.com/jg-byte/dhcp4/issues/new/choose).
 Patches are welcome. The [contribution guide](.github/CONTRIBUTING.md)
-covers local checks and the [one-time contributor agreement](docs/CLA.md).
+covers local checks and the [contributor agreement](docs/CLA.md).

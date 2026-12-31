@@ -57,12 +57,11 @@ for a particular purpose.
 
 ## Acceptance
 
-To accept, check the agreement box in your first dhcp4 pull request
-under this version. If someone else opens the pull request, accept as
-a co-author by posting this comment from your own GitHub account.
+On each pull request, every external author, including each co-author,
+accepts by posting the following statement as a new, unedited comment
+from their own GitHub account.
 
 > I accept the dhcp4 Contributor License Agreement v1.0.
 
-Your acceptance covers that pull request and future contributions to
-dhcp4 under this version. Revised terms require separate acceptance
-and leave rights already granted in effect.
+Your acceptance covers your contributions in that pull request. Changes
+to this agreement leave rights already granted in effect.

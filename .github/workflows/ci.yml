@@ -72,6 +72,7 @@ jobs:
         run: |
           shellcheck scripts/*.sh
           python3 -m py_compile scripts/*.py
+          python3 scripts/test-cla.py
           bash scripts/test-pr-checks.sh
           python3 scripts/test-test-report.py
           "$RUNNER_TEMP/actionlint"

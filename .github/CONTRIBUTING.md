@@ -5,16 +5,22 @@ or suggest a feature. For network problems, include a minimal configuration
 and use synthetic addresses and client IDs.
 [Report vulnerabilities privately](SECURITY.md).
 
-## Your first pull request
+## Pull requests
 
 Describe the change and how you tested it. For protocol changes, include
 a regression test or a packet example when possible.
 
 You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
 maintainer distribute and sublicense your work under open-source and
-proprietary licenses. If you agree, check the box on your first pull
-request. Co-authors [accept by comment](../docs/CLA.md#acceptance).
-If you have already accepted this version, skip or remove the checkbox.
+proprietary licenses.
+
+To accept, post the following comment on each pull request. Each external
+author, including each co-author, posts it from their own account.
+
+> I accept the dhcp4 Contributor License Agreement v1.0.
+
+Use the PR conversation. The check ignores edited comments and code
+reviews. If you make a typo, post a new comment.
 
 ## Commits
 
@@ -192,20 +198,13 @@ notes only.
 
 ## Maintainer review
 
-Before merging an external contribution, check each author's acceptance.
-To find an earlier acceptance, replace `USERNAME` with the author's GitHub login.
+The `Contributor agreement` status checks the pull request author and all
+commit authors, including `Co-authored-by` entries. The repository owner
+and Dependabot on its own updates are exempt. New commits and changes to
+the conversation trigger a fresh check. To recheck an existing PR, run
+the **Contributor agreement** workflow with its PR number.
 
-```text
-repo:jg-byte/dhcp4 is:pr involves:USERNAME in:body,comments "dhcp4 Contributor License Agreement" sort:created-asc
-```
-
-Verify the version and confirm that the author checked the box or posted
-the co-author statement. For edited descriptions, check the edit history.
-If the record is unclear, ask the author to confirm. Never check the box
-for someone else. Reuse verified acceptance until the terms change.
-When the terms change, update the version in the agreement and PR template.
-The previous unversioned checkbox covered only the earlier terms.
-
-Ask authors to submit patches from issues as pull requests before using
-them. Check third-party licenses separately for permission to distribute
-the material under both GPL-3.0-only and proprietary terms.
+Before merging, confirm that the author list is complete and review any
+third-party licenses for both open-source and proprietary distribution.
+Ask authors to submit patches from issues through a pull request. Update
+the agreement version and acceptance text together when the terms change.

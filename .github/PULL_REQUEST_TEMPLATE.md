@@ -6,4 +6,9 @@
 
 <!-- List the checks you ran and their results. -->
 
-- [ ] I accept the [dhcp4 Contributor License Agreement v1.0](https://github.com/jg-byte/dhcp4/blob/main/docs/CLA.md) (first PR only).
+<!--
+After opening the PR, each external author posts the following comment to accept
+the contributor agreement at https://github.com/jg-byte/dhcp4/blob/main/docs/CLA.md
+
+I accept the dhcp4 Contributor License Agreement v1.0.
+-->
