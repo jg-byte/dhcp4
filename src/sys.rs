@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustix::io::{Errno, FdFlags};
+use rustix::process::Uid;
 use rustix::rand::{self, GetRandomFlags};
 
 use crate::netlink::{IfIndex, IfaceName};
@@ -509,16 +510,16 @@ const INVALID_CREDENTIALS: libc::ucred = libc::ucred {
     gid: libc::gid_t::MAX,
 };
 
-fn credential_uid(cred: libc::ucred) -> io::Result<u32> {
+fn credential_uid(cred: libc::ucred) -> io::Result<Uid> {
     if cred.pid < 0 || cred.uid == INVALID_CREDENTIALS.uid || cred.gid == INVALID_CREDENTIALS.gid {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(cred.uid)
+    Ok(Uid::from_raw(cred.uid))
 }
 
 /// Linux reports PID 0 when the peer is in a sibling PID namespace. Keep
 /// the kernel's signed pid_t in libc::ucred: rustix::UCred requires a nonzero Pid.
-pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<u32> {
+pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<Uid> {
     let mut cred = INVALID_CREDENTIALS;
     let size = libc::socklen_t::try_from(size_of::<libc::ucred>()).map_err(io::Error::other)?;
     let mut len = size;
@@ -552,10 +553,19 @@ fn empty_message() -> libc::msghdr {
     unsafe { std::mem::zeroed() }
 }
 
-/// Read the sender of a SOCK_SEQPACKET message across PID namespaces.
+/// Metadata returned with one `SOCK_SEQPACKET` message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReceivedMessage {
+    /// Full message length, even when the caller's buffer was too small.
+    pub(crate) len: usize,
+    /// Absent when Linux did not attach credentials.
+    pub(crate) sender: Option<Uid>,
+}
+
+/// Read a `SOCK_SEQPACKET` message and its sender across PID namespaces.
 /// As in [`peer_uid`], the sender's PID can be zero.
 /// Only accept complete credentials. Close any unsolicited descriptors.
-pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Option<u32>)> {
+pub(crate) fn recv_with_sender(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<ReceivedMessage> {
     // Align for cmsghdr and reserve only the space needed for credentials.
     const WORDS: usize = rustix::cmsg_space!(ScmCredentials(1)).div_ceil(size_of::<usize>());
     let mut iov = libc::iovec {
@@ -582,7 +592,7 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
             libc::MSG_TRUNC | libc::MSG_CMSG_CLOEXEC,
         )
     };
-    let n = usize::try_from(received).map_err(|_| io::Error::last_os_error())?;
+    let len = usize::try_from(received).map_err(|_| io::Error::last_os_error())?;
 
     // Even a truncated message can deliver descriptors that we must close.
     let mut sender = None;
@@ -598,12 +608,12 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
             clippy::unnecessary_cast,
             reason = "socklen_t on musl, size_t on glibc"
         )]
-        let len = (header.cmsg_len as usize)
+        let payload_len = (header.cmsg_len as usize)
             .checked_sub(CONTROL_HEADER_LEN)
             .ok_or(io::ErrorKind::InvalidData)?;
         match (header.cmsg_level, header.cmsg_type) {
             (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) => {
-                if len != size_of::<libc::ucred>() || sender.is_some() {
+                if payload_len != size_of::<libc::ucred>() || sender.is_some() {
                     invalid = true;
                 } else {
                     // SAFETY: The kernel supplied exactly one complete ucred.
@@ -614,7 +624,7 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
                 invalid = true;
                 // SAFETY: Linux reported the bytes it copied into the live
                 // control buffer. The payload need not be aligned for c_int.
-                let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+                let bytes = unsafe { std::slice::from_raw_parts(data, payload_len) };
                 let (slots, _) = bytes.as_chunks::<{ size_of::<libc::c_int>() }>();
                 for &slot in slots {
                     let raw = libc::c_int::from_ne_bytes(slot);
@@ -631,7 +641,10 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
     if invalid {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok((n, sender.map(credential_uid).transpose()?))
+    Ok(ReceivedMessage {
+        len,
+        sender: sender.map(credential_uid).transpose()?,
+    })
 }
 
 /// Linux delivers PACKET_AUXDATA in the first control message. Use typed

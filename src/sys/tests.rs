@@ -2,6 +2,8 @@
 
 use std::io;
 
+use rustix::process::Uid;
+
 use super::{INVALID_CREDENTIALS, PacketControl, Renewals, Shutdown, SignalFd};
 
 #[test]
@@ -12,7 +14,10 @@ fn credentials_require_all_three_fields_even_for_root() {
         uid: 0,
         gid: 0,
     };
-    assert_eq!(super::credential_uid(root).unwrap(), 0);
+    assert_eq!(
+        super::credential_uid(root).expect("complete credentials"),
+        Uid::ROOT
+    );
     for cred in [
         INVALID_CREDENTIALS,
         libc::ucred {

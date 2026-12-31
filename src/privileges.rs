@@ -4,7 +4,7 @@
 //! from the network. Started as root, it also switches to its service account.
 
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::{fs, io};
 
@@ -31,8 +31,8 @@ const EVERYONE_ELSE: u32 = 0o007;
 /// The user and group a daemon started as root switches to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Account {
-    uid: u32,
-    gid: u32,
+    uid: Uid,
+    gid: Gid,
 }
 
 impl Account {
@@ -61,13 +61,16 @@ impl Account {
                 "invalid service account UID {uid} or GID {gid} in {PASSWD}"
             ));
         }
-        Ok(Self { uid, gid })
+        Ok(Self {
+            uid: Uid::from_raw(uid),
+            gid: Gid::from_raw(gid),
+        })
     }
 
     /// Create the directory `path` for this account if it does not exist.
     pub(crate) fn create_dir(self, path: &Path, mode: u32) -> io::Result<()> {
         if create_dir(path, mode)? {
-            std::os::unix::fs::chown(path, Some(self.uid), Some(self.gid))?;
+            rustix::fs::chown(path, Some(self.uid), Some(self.gid))?;
         }
         Ok(())
     }
@@ -75,12 +78,11 @@ impl Account {
     /// Switch the calling thread to this account for good, keeping only the
     /// capabilities in `kept`.
     pub(crate) fn switch(self, kept: CapabilitySet) -> io::Result<()> {
-        let (uid, gid) = (Uid::from_raw(self.uid), Gid::from_raw(self.gid));
         let startup = thread::capabilities(None)?.effective.intersection(kept);
         thread::set_thread_groups(&[])?;
-        thread::set_thread_res_gid(gid, gid, gid)?;
+        thread::set_thread_res_gid(self.gid, self.gid, self.gid)?;
         thread::set_keep_capabilities(true)?;
-        thread::set_thread_res_uid(uid, uid, uid)?;
+        thread::set_thread_res_uid(self.uid, self.uid, self.uid)?;
         thread::set_keep_capabilities(false)?;
         // Switching away from root cleared the effective set. Restore only
         // the startup capabilities retained across the UID change.
@@ -91,6 +93,8 @@ impl Account {
 /// Create the directory `path` with exactly `mode`, and return whether it was
 /// missing.
 fn create_dir(path: &Path, mode: u32) -> io::Result<bool> {
+    use std::os::unix::fs::DirBuilderExt;
+
     match fs::DirBuilder::new().mode(mode).create(path) {
         Ok(()) => {
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
@@ -129,7 +133,7 @@ pub(crate) fn parent(file: &Path) -> &Path {
 /// The directory is not this user's alone, something else is at `path`, another
 /// process is listening there, or the kernel refused a step.
 pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
-    use std::os::unix::fs::FileTypeExt as _;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     let dir = parent(path);
     let user = rustix::process::geteuid();

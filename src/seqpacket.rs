@@ -15,6 +15,9 @@ use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{
     self, AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
 };
+use rustix::process::Uid;
+
+use crate::sys;
 
 /// A connected message socket: one end of the pair a launcher made for
 /// `dhcp4d` and the ARP helper, or a management connection. Nonblocking,
@@ -36,6 +39,16 @@ pub enum Received {
     Closed,
 }
 
+impl Received {
+    fn from_len(len: usize, capacity: usize) -> Self {
+        match len {
+            0 => Self::Closed,
+            n if n > capacity => Self::Oversized,
+            n => Self::Message(n),
+        }
+    }
+}
+
 impl AsFd for Channel {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
@@ -50,9 +63,8 @@ impl Channel {
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<Option<Received>> {
         let capacity = buf.len();
         match net::recv(&self.fd, buf, RecvFlags::TRUNC) {
-            Ok((_, 0)) | Err(Errno::CONNRESET) => Ok(Some(Received::Closed)),
-            Ok((_, len)) if len > capacity => Ok(Some(Received::Oversized)),
-            Ok((_, len)) => Ok(Some(Received::Message(len))),
+            Ok((_, len)) => Ok(Some(Received::from_len(len, capacity))),
+            Err(Errno::CONNRESET) => Ok(Some(Received::Closed)),
             Err(Errno::AGAIN) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -67,7 +79,7 @@ impl Channel {
     ///
     /// The error from receiving.
     pub fn recv_with_sender(&self, buf: &mut [u8]) -> io::Result<Option<(Received, Option<u32>)>> {
-        let (len, sender) = match crate::sys::recv_uid(self.fd.as_fd(), buf) {
+        let message = match sys::recv_with_sender(self.fd.as_fd(), buf) {
             Ok(message) => message,
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
                 return Ok(Some((Received::Closed, None)));
@@ -75,12 +87,8 @@ impl Channel {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
             Err(e) => return Err(e),
         };
-        let received = match len {
-            0 => Received::Closed,
-            n if n > buf.len() => Received::Oversized,
-            n => Received::Message(n),
-        };
-        Ok(Some((received, sender)))
+        let received = Received::from_len(message.len, buf.len());
+        Ok(Some((received, message.sender.map(Uid::as_raw))))
     }
 
     /// Send `message` whole. `Ok(false)` if the channel is full, so it was not
@@ -99,7 +107,7 @@ fn mismatch(what: &str) -> io::Error {
 }
 
 /// Check that `fd` is an `AF_UNIX` `SOCK_SEQPACKET` socket.
-fn check_unix_messages(fd: &OwnedFd) -> io::Result<()> {
+fn check_unix_messages(fd: BorrowedFd<'_>) -> io::Result<()> {
     match sockopt::socket_domain(fd) {
         Ok(AddressFamily::UNIX) => {}
         Ok(_) => return Err(mismatch("not a Unix (AF_UNIX) socket")),
@@ -120,7 +128,7 @@ fn check_unix_messages(fd: &OwnedFd) -> io::Result<()> {
 ///
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_channel(fd: OwnedFd) -> io::Result<Channel> {
-    check_unix_messages(&fd)?;
+    check_unix_messages(fd.as_fd())?;
     match net::getpeername(&fd) {
         Ok(_) => {}
         Err(Errno::NOTCONN) => return Err(mismatch("not connected to a peer")),
@@ -164,10 +172,10 @@ impl Listener {
             Err(Errno::AGAIN | Errno::CONNABORTED | Errno::INTR) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let uid = crate::sys::peer_uid(fd.as_fd())?;
+        let uid = sys::peer_uid(fd.as_fd())?;
         Ok(Some(Peer {
             channel: Channel { fd },
-            uid,
+            uid: uid.as_raw(),
         }))
     }
 }
@@ -179,7 +187,7 @@ impl Listener {
 ///
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_listener(fd: OwnedFd) -> io::Result<Listener> {
-    check_unix_messages(&fd)?;
+    check_unix_messages(fd.as_fd())?;
     if !sockopt::socket_acceptconn(&fd)? {
         return Err(mismatch("not listening for connections"));
     }
@@ -190,7 +198,7 @@ pub fn adopt_listener(fd: OwnedFd) -> io::Result<Listener> {
 /// Check the pathname as well as the type of an activated service listener.
 pub(crate) fn adopt_listener_at(fd: OwnedFd, path: &Path) -> io::Result<Listener> {
     let listener = adopt_listener(fd)?;
-    let address = SocketAddrUnix::try_from(rustix::net::getsockname(&listener)?)?;
+    let address = SocketAddrUnix::try_from(net::getsockname(&listener)?)?;
     if address.path_bytes() != Some(path.as_os_str().as_encoded_bytes()) {
         return Err(mismatch("listener is bound at a different path"));
     }
@@ -237,7 +245,7 @@ fn connect_channel(path: &Path, timeout: Option<Duration>, passcred: bool) -> io
     let fd = net::socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
     if passcred {
         // Enable before connecting so even the first message carries a UID.
-        rustix::net::sockopt::set_socket_passcred(&fd, true)?;
+        sockopt::set_socket_passcred(&fd, true)?;
     }
     if let Some(timeout) = timeout {
         sockopt::set_socket_timeout(&fd, Timeout::Recv, Some(timeout))?;

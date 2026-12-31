@@ -183,8 +183,11 @@ fn only_listening_unix_message_sockets_are_adopted_as_listeners() {
 fn credentials_are_kernel_supplied_and_preserve_message_boundaries() {
     use std::os::fd::AsFd;
     let (a, b) = channels();
+    assert_eq!(
+        crate::sys::peer_uid(b.as_fd()).expect("connected socket pair"),
+        rustix::process::geteuid()
+    );
     let uid = rustix::process::getuid().as_raw();
-    assert_eq!(crate::sys::peer_uid(b.as_fd()).unwrap(), uid);
     let mut buf = [0; 3];
     assert_eq!(b.recv_with_sender(&mut buf).unwrap(), None);
     assert!(a.send(b"123").unwrap());
