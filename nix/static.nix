@@ -33,7 +33,7 @@ craneLib.mkCargoDerivation {
     export MUSL_COPYRIGHT="$TMPDIR/musl.COPYRIGHT"
     tar -xOf ${stdenv.cc.libc.src} musl-${stdenv.cc.libc.version}/COPYRIGHT > "$MUSL_COPYRIGHT"
     python3 notices.py --target ${stdenv.hostPlatform.rust.rustcTarget} \
-      --musl "$MUSL_COPYRIGHT" THIRD_PARTY_NOTICES.tar.gz
+      --musl "$MUSL_COPYRIGHT" THIRD_PARTY_NOTICES
     python3 test-notices.py
   '';
 
@@ -42,6 +42,6 @@ craneLib.mkCargoDerivation {
   installPhaseCommand = ''
     mkdir -p "$out/share/doc/dhcp4"
     cp -r ${package}/bin "$out/"
-    cp THIRD_PARTY_NOTICES.tar.gz "$out/share/doc/dhcp4/"
+    cp -r THIRD_PARTY_NOTICES "$out/share/doc/dhcp4/"
   '';
 }

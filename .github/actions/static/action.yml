@@ -2,7 +2,7 @@ name: Build the static package
 description: Test the release binaries and verify their license bundle in the same Nix store.
 outputs:
   path:
-    description: Checked package directory on the runner
+    description: Verified release archive on the runner
     value: ${{ steps.package.outputs.path }}
 runs:
   using: composite
@@ -22,9 +22,9 @@ runs:
       shell: bash
       run: |
         bash scripts/ci-nix.sh flake check -L
-        # checks.static and packages.static are the same derivation.
-        path=$(bash scripts/ci-nix.sh path-info .#static)
-        test -s "$RUNNER_TEMP$path/share/doc/dhcp4/THIRD_PARTY_NOTICES.tar.gz"
+        # checks.archive and packages.archive are the same derivation.
+        path=$(bash scripts/ci-nix.sh path-info .#archive)
+        test -s "$RUNNER_TEMP$path"
         echo "path=$RUNNER_TEMP$path" >> "$GITHUB_OUTPUT"
     - name: Save the Nix store
       if: github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true'

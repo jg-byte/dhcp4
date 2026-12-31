@@ -148,7 +148,7 @@ Actions weekly and on relevant changes.
 
 Run `nix build .#static` to build static musl binaries in `result/bin/`.
 The same build generates and verifies
-`result/share/doc/dhcp4/THIRD_PARTY_NOTICES.tar.gz`. Its `index.txt` lists
+`result/share/doc/dhcp4/THIRD_PARTY_NOTICES/`. Its `index.txt` lists
 the target's Cargo dependencies, including build dependencies and procedural
 macros. The build also collects the bundled SQLite version, musl's copyright
 notice from the pinned source archive and the compiler's standard library notices.
@@ -159,12 +159,12 @@ Crane packages the notices separately from compilation, so changes to
 against the same vendored sources. The build checks its coverage against
 `cargo tree`. Review any new license terms before updating `about.toml`.
 
-For releases with binaries, verify each download before installing it.
-For example, to verify `dhcp4d` on x86-64, run
+Run `nix build .#archive` to package the tested binaries and notices together.
+The build extracts the archive and compares both directories with the
+static package. Verify a published x86-64 archive before extracting it.
 
 ```sh
-gh attestation verify dhcp4d-x86_64-linux --repo jg-byte/dhcp4
-gh attestation verify THIRD_PARTY_NOTICES-x86_64-linux.tar.gz --repo jg-byte/dhcp4
+gh attestation verify dhcp4-x86_64-linux.tar.gz --repo jg-byte/dhcp4
 ```
 
 To cut a release, increase the package version in `Cargo.toml` using
@@ -178,6 +178,6 @@ the Actions menu or with `gh workflow run release.yml --ref main`. The workflow
 runs the full CI suite on that commit before tagging it as `vX.Y.Z`. It can
 reuse a matching tag and never moves an existing tag.
 
-Public releases require the static Linux binaries, license notices and provenance
-bundles for both x86-64 and ARM64. Private releases include source and generated
+Public releases require the verified archives and provenance bundles for both
+x86-64 and ARM64. Private releases include source and generated
 notes only.

@@ -61,18 +61,21 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 - Linux 5.18 or later
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 
-Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
-or install from source with [Rust 1.100.1 or later](Cargo.toml) and a C compiler
+Download `dhcp4-<arch>-linux.tar.gz` from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest).
+Each archive includes the programs in `bin/` and their license notices in
+`share/doc/dhcp4/THIRD_PARTY_NOTICES/`. For example, on x86-64, run
+
+```sh
+tar -xzf dhcp4-x86_64-linux.tar.gz
+dhcp4-x86_64-linux/bin/dhcp4c --help
+```
+
+To install from source, use [Rust 1.100.1 or later](Cargo.toml) and a C compiler
 for the target platform. Cargo builds the bundled SQLite library.
 
 ```sh
 cargo install --locked --git https://github.com/jg-byte/dhcp4
 ```
-
-When redistributing a release binary, include the matching
-`THIRD_PARTY_NOTICES-<arch>-linux.tar.gz` from the same release.
-The archive includes the project license and notices for the Rust crates,
-SQLite, musl and the Rust standard library.
 
 ## Configuration
 

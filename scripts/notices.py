@@ -3,13 +3,10 @@
 """Build and verify the notices shipped with a static dhcp4 release."""
 
 import argparse
-import gzip
-import io
 import json
 from pathlib import Path
 import re
 import subprocess
-import tarfile
 
 
 def read_notice(path):
@@ -88,26 +85,19 @@ def collect(target, musl):
 
 
 def write_bundle(path, files):
-    # Keep host paths, timestamps and file owners out of the release artifact.
-    with path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w") as archive:
-            for name, data in sorted(files.items()):
-                entry = tarfile.TarInfo(f"THIRD_PARTY_NOTICES/{name}")
-                entry.size = len(data)
-                archive.addfile(entry, io.BytesIO(data))
+    for name, data in files.items():
+        dest = path / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
 
 
 def verify_bundle(path, files):
-    expected = {f"THIRD_PARTY_NOTICES/{name}": data for name, data in files.items()}
-    # Read through the gzip trailer, even if tar reaches its end marker first.
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(path.read_bytes())), mode="r:") as archive:
-        for entry in archive:
-            if not entry.isfile() or entry.name not in expected:
-                raise ValueError(f"unexpected notice: {entry.name}")
-            if archive.extractfile(entry).read() != expected.pop(entry.name):
-                raise ValueError(f"incorrect notice: {entry.name}")
-    if expected:
-        raise ValueError(f"missing notices: {', '.join(sorted(expected))}")
+    found = {str(f.relative_to(path)) for f in path.rglob("*") if f.is_file()}
+    if found != files.keys():
+        raise ValueError(f"unexpected or missing notices: {sorted(found ^ files.keys())}")
+    for name, data in files.items():
+        if (path / name).read_bytes() != data:
+            raise ValueError(f"incorrect notice: {name}")
 
 
 if __name__ == "__main__":
@@ -122,5 +112,5 @@ if __name__ == "__main__":
         if not args.check:
             write_bundle(args.bundle, notices)
         verify_bundle(args.bundle, notices)
-    except (ValueError, OSError, tarfile.TarError, EOFError) as error:
+    except (ValueError, OSError) as error:
         parser.error(str(error))

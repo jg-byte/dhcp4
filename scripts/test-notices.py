@@ -31,7 +31,7 @@ class NoticeTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / "THIRD_PARTY_NOTICES.tar.gz"
+        self.path = Path(directory.name) / "THIRD_PARTY_NOTICES"
 
     def test_release_targets(self):
         musl = Path(os.environ.get("MUSL_COPYRIGHT", "/usr/share/doc/musl/copyright"))
@@ -47,11 +47,8 @@ class NoticeTests(unittest.TestCase):
                 self.assertEqual(covered, external_packages(target))
                 self.assertTrue(any(name.endswith("/Unicode-3.0.txt") for name in files
                                     if name.startswith("crates/unicode-ident-")))
-                notices.write_bundle(self.path, files)
-                notices.verify_bundle(self.path, files)
-                first = self.path.read_bytes()
-                notices.write_bundle(self.path, files)
-                self.assertEqual(first, self.path.read_bytes())
+                notices.write_bundle(self.path / arch, files)
+                notices.verify_bundle(self.path / arch, files)
 
     def test_missing_or_altered_notice(self):
         expected = {"index.txt": b"index", "musl/COPYRIGHT": b"original"}
@@ -62,12 +59,10 @@ class NoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incorrect notice"):
             notices.verify_bundle(self.path, expected)
 
-    def test_truncated_archive(self):
-        files = {"index.txt": b"index"}
-        notices.write_bundle(self.path, files)
-        self.path.write_bytes(self.path.read_bytes()[:-1])
-        with self.assertRaises(EOFError):
-            notices.verify_bundle(self.path, files)
+    def test_extra_files(self):
+        notices.write_bundle(self.path, {"index.txt": b"index", "extra": b"old file"})
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            notices.verify_bundle(self.path, {"index.txt": b"index"})
 
     def test_incomplete_report(self):
         package = {"name": "example", "version": "1.0.0"}
