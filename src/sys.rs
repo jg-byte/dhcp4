@@ -664,7 +664,12 @@ pub(crate) fn recv_packet(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usi
     // aligned and sized for the entire call. No pointers escape recvmsg.
     let received = unsafe { libc::recvmsg(fd.as_raw_fd(), &raw mut msg, libc::MSG_DONTWAIT) };
     let n = usize::try_from(received).map_err(|_| io::Error::last_os_error())?;
-    let pending = control.checksum_pending(msg.msg_flags, msg.msg_controllen as usize)?;
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "socklen_t on musl, size_t on glibc"
+    )]
+    let written = msg.msg_controllen as usize;
+    let pending = control.checksum_pending(msg.msg_flags, written)?;
     Ok((n, pending))
 }
 
