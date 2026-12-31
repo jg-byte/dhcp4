@@ -35,10 +35,10 @@ a caller-supplied clock and transport.
 
 ## Privileges
 
-Capabilities each daemon needs when it opens its own sockets. It is designed to drop
-the rest before reading any packet. With
+Each daemon drops unneeded capabilities before processing packets. With
 [sockets passed in](docs/DEPLOYMENT.md#socket-activation), `dhcp4d` and `dhcp4arp`
-need no capabilities and do not drop any they are given.
+drop all capabilities. The table shows the requirements when daemons open
+their own sockets.
 
 | Daemon | To start | While running |
 | --- | --- | --- |

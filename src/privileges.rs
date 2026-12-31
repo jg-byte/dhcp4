@@ -76,12 +76,15 @@ impl Account {
     /// capabilities in `kept`.
     pub(crate) fn switch(self, kept: CapabilitySet) -> io::Result<()> {
         let (uid, gid) = (Uid::from_raw(self.uid), Gid::from_raw(self.gid));
+        let startup = thread::capabilities(None)?.effective.intersection(kept);
         thread::set_thread_groups(&[])?;
         thread::set_thread_res_gid(gid, gid, gid)?;
         thread::set_keep_capabilities(true)?;
         thread::set_thread_res_uid(uid, uid, uid)?;
         thread::set_keep_capabilities(false)?;
-        keep_only(kept)
+        // Switching away from root cleared the effective set. Restore only
+        // the startup capabilities retained across the UID change.
+        apply_capabilities(startup)
     }
 }
 
@@ -192,17 +195,25 @@ pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
 ///
 /// The kernel refused a change.
 pub(crate) fn keep_only(kept: CapabilitySet) -> io::Result<()> {
-    let kept = thread::capabilities(None)?.permitted.intersection(kept);
+    // Never enable a capability the launcher left inactive.
+    apply_capabilities(thread::capabilities(None)?.effective.intersection(kept))
+}
+
+fn apply_capabilities(kept: CapabilitySet) -> io::Result<()> {
+    let expected = CapabilitySets {
+        effective: kept,
+        permitted: kept,
+        inheritable: CapabilitySet::empty(),
+    };
     thread::clear_ambient_capability_set()?;
-    thread::set_capabilities(
-        None,
-        CapabilitySets {
-            effective: kept,
-            permitted: kept,
-            inheritable: CapabilitySet::empty(),
-        },
-    )?;
+    thread::set_capabilities(None, expected)?;
     thread::set_no_new_privs(true)?;
+    if thread::capabilities(None)? != expected || !thread::no_new_privs()? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "could not verify capabilities and no_new_privs",
+        ));
+    }
     Ok(())
 }
 

@@ -63,8 +63,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 /// With a lease directory, SQLite is the default persistent store.
 /// With socket activation (`LISTEN_FDS`), every configured interface's
 /// socket is inherited and checked instead of bound, so no capabilities
-/// are needed. Otherwise the calling thread gives up every capability for
-/// good once the sockets are bound, before it reads saved leases.
+/// are needed. The calling thread drops all capabilities before reading
+/// saved leases or serving requests in either mode.
 pub fn run_with<L: RateLimiter>(args: ServerOptions<L>) -> Result<(), Box<dyn Error>> {
     // First, before anything else opens a descriptor that could land on fd 3.
     let inherited = activation::inherited()?;
@@ -239,10 +239,8 @@ impl<L: RateLimiter> BoundServer<L> {
             socket.set_nonblocking(true)?;
             sockets.push(socket);
         }
-        if !activated {
-            crate::privileges::keep_only(CapabilitySet::empty())
-                .map_err(|e| format!("dropping capabilities: {e}"))?;
-        }
+        privileges::keep_only(CapabilitySet::empty())
+            .map_err(|e| format!("dropping capabilities: {e}"))?;
         Ok(Self {
             lanes,
             sockets,
