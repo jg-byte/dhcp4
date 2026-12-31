@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#[cfg(not(any(kani, miri)))]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -44,6 +46,10 @@ struct MemoryStore {
 }
 
 impl LeaseStore for MemoryStore {
+    fn interfaces(&self) -> io::Result<Vec<IfaceName>> {
+        Ok(self.tables.keys().copied().collect())
+    }
+
     fn load(&mut self, iface: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         let Some((text, at)) = self.tables.get(iface) else {
             return Ok(Vec::new());
@@ -1263,6 +1269,89 @@ fn expired_records_at_startup_are_removed_with_backoff_on_failure() {
     assert_eq!(server.store.tables[&lane.iface].0, "");
     assert_eq!(lane.maintenance_in(clock::secs(10)), None);
     assert_eq!((lane.saves, lane.saves_failed), (1, 1));
+}
+
+#[cfg(not(any(kani, miri)))]
+fn check_removed_interface_expiry(store: &mut impl LeaseStore, time: &Cell<u64>) -> io::Result<()> {
+    use crate::server::{LeaseChange, Server};
+
+    let (lan, config) =
+        server::parse_pool_spec("iface=lan.1,server=192.0.2.1,cidr=192.0.2.0/24,lease=600s")
+            .expect("valid pool for the restored interface");
+    let guest: IfaceName = "guest".parse().expect("valid test interface");
+    let options = |interface| {
+        ServerOptions::try_new([(interface, config.clone())], None)
+            .expect("valid single-pool server")
+    };
+    let saved = "02:00:00:00:00:01 192.0.2.10 10\n\
+                 02:00:00:00:00:02 192.0.2.11 30 010203\n\
+                 declined 192.0.2.12 40\n";
+    let records = || LeaseRecord::parse_snapshot(saved, Duration::ZERO);
+    store.commit(
+        &lan,
+        LeaseBatch {
+            changes: &mut records().map(LeaseChange::Upsert),
+            snapshot: &mut records(),
+        },
+    )?;
+
+    time.set(10);
+    drop(Server::try_with_store(options(guest), store)?);
+    assert_eq!(
+        store.load(&lan)?.len(),
+        2,
+        "startup must remove the expired binding"
+    );
+
+    time.set(15);
+    {
+        let restored = Server::try_with_store(options(lan), store)?;
+        let (_, pool) = restored.pools().next().expect("one configured pool");
+        assert_eq!(
+            pool.dump_leases(clock::secs(0)),
+            "02:00:00:00:00:02 192.0.2.11 15 010203\ndeclined 192.0.2.12 25\n"
+        );
+    }
+
+    let mut server = Server::try_with_store(options(guest), store)?;
+    assert_eq!(
+        server.timeout(clock::secs(0)),
+        Some(Duration::from_secs(15))
+    );
+    time.set(30);
+    server.on_timer(clock::secs(15));
+    assert_eq!(
+        server.timeout(clock::secs(15)),
+        Some(Duration::from_secs(10))
+    );
+    time.set(40);
+    server.on_timer(clock::secs(25));
+    assert_eq!(server.timeout(clock::secs(25)), None);
+    drop(server);
+    assert_eq!(store.load(&lan)?, []);
+    Ok(())
+}
+
+#[cfg(not(any(kani, miri)))]
+#[test]
+fn sqlite_expires_removed_interfaces_and_restores_live_claims() -> io::Result<()> {
+    use crate::server::SqliteLeaseStore;
+    use crate::test_support::TempDirGuard;
+
+    let time = Cell::new(0);
+    let directory = TempDirGuard::new("removed-sqlite");
+    let mut store =
+        SqliteLeaseStore::open(&directory.0, "boot", || Duration::from_secs(time.get()))?;
+    check_removed_interface_expiry(&mut store, &time)
+}
+
+#[cfg(all(target_os = "linux", not(any(kani, miri))))]
+#[test]
+fn file_store_expires_removed_interfaces_and_restores_live_claims() -> io::Result<()> {
+    let time = Cell::new(0);
+    let directory = TempDirGuard::new("removed-file");
+    let mut store = FileLeaseStore::open(&directory.0, "boot", || Duration::from_secs(time.get()))?;
+    check_removed_interface_expiry(&mut store, &time)
 }
 
 #[test]

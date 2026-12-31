@@ -25,7 +25,11 @@ language: Rust
 severity: warning
 message: Bind the value with if let or match so the check and extraction cannot diverge.
 rule:
-  pattern: $VALUE.unwrap()
+  any:
+    - pattern: $VALUE.unwrap()
+    - pattern: $VALUE.expect($MSG)
+    - pattern: $VALUE.unwrap_err()
+    - pattern: $VALUE.expect_err($MSG)
   inside:
     kind: block
     stopBy: end
@@ -37,8 +41,13 @@ rule:
         any:
           - pattern: $VALUE.is_some()
           - pattern: $VALUE.is_ok()
+          - pattern: $VALUE.is_err()
 constraints:
-  VALUE: { kind: identifier }
+  VALUE:
+    any:
+      - kind: identifier
+      - kind: field_expression
+        not: { has: { kind: call_expression, stopBy: end } }
 ---
 id: catch-unwind
 language: Rust
@@ -58,7 +67,7 @@ rule:
 ---
 id: explicit-binding-type
 language: Rust
-severity: hint
+severity: info
 message: Consider putting the result type on the binding.
 rule:
   kind: let_declaration
@@ -69,4 +78,28 @@ rule:
     any:
       - pattern: $TEXT.parse::<$TYPE>()?
       - pattern: $TEXT.parse::<$TYPE>().unwrap()
+      - pattern: $TEXT.parse::<$TYPE>().expect($REASON)
+      - pattern: $TEXT.parse()?
+      - pattern: $VALUE.into()
       - pattern: $ITER.collect::<$TYPE>()
+---
+id: format-skip
+language: Rust
+severity: info
+message: Reserve rustfmt skips for generated code and deliberate manual alignment.
+rule:
+  kind: attribute
+  has: { kind: scoped_identifier, regex: '^rustfmt::skip$' }
+---
+id: before-main
+language: Rust
+severity: error
+message: Run initialization explicitly after the program starts.
+rule:
+  kind: attribute
+  has:
+    any:
+      - kind: identifier
+        regex: '^ctor$'
+      - kind: scoped_identifier
+        regex: '^(::)?ctor::ctor$'

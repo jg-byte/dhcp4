@@ -4,6 +4,7 @@
 
 #[cfg(any(target_os = "linux", test))]
 mod control;
+mod detached_leases;
 mod engine;
 mod lane;
 mod names;
@@ -18,16 +19,7 @@ use lane::{CommitMode, Incoming, Lane};
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{run_with, run_with_lease_store};
-
-/// Run from process arguments. Library callers can use [`run_with`] directly.
-#[cfg(target_os = "linux")]
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    match crate::cli::server_service()? {
-        Some((options, identity)) => linux::run_as(options, identity),
-        None => Ok(()),
-    }
-}
+pub use linux::{run, run_with, run_with_lease_store};
 
 #[cfg(test)]
 mod tests;

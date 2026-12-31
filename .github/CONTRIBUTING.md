@@ -35,9 +35,14 @@ make fuzz
 `KANI_MEMORY_LIMIT` to cap the container's memory. To run one proof, use
 `./scripts/kani.sh --harness NAME`. The comment on each proof states its limits.
 
-`make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/RFC-CONFORMANCE.md),
+`make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/VERIFICATION.md#kani-and-miri),
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
+
+`make test` exercises the thread-safe and async APIs in
+[`cellrate`](../crates/cellrate/README.md). The DHCP server disables the
+default features and uses the `no_std` core. Run `make prove-cellrate`
+with Z3 to check the rate equations.
 
 `make test` lists what it skipped, shows each failure with the command to run it
 again, and ends with a table. To run one test, use `cargo test NAME`. A test that
@@ -54,24 +59,35 @@ prerequisites fail these tests instead of skipping them.
 ## Code Conventions
 
 Follow [Google’s Rust Style Guide](https://google.github.io/styleguide/rustguide.html)
-for API design and implementation. Use the Cargo layout. Keep module declarations
-and re-exports in parent modules, implementations in leaf modules, and unit tests
-in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz targets.
+for API design and implementation. Use the Cargo layout. Define APIs in leaf
+modules. Parent modules declare their children and can re-export public items.
+The repository enforces this layout even for short entry points. A module
+with only tests or proofs as children still counts as a leaf. Keep unit
+tests in the corresponding `tests.rs`. Run `make fmt` for the crate and fuzz
+targets.
 
-The optional [ast-grep rules](../scripts/style/rules) run through pnpm with
-a pinned CLI. They review Rust syntax in the crate, integration tests and fuzz
-targets. They leave source files unchanged.
+`make check` and the CI lint job run the [ast-grep rules](../scripts/style/rules)
+and their regression tests. Install pnpm to run the pinned CLI locally.
+The scan covers workspace crates, tests, examples, benchmarks and fuzz targets.
+Errors fail the check. GitHub annotates warnings and review notes separately.
 
 | Command | What it checks |
 | --- | --- |
 | `make check-fmt` | Formatting, import grouping, hex literals and macro matchers |
-| `make check` | Clippy and rustdoc, including needless mutable borrows and redundant clones |
-| `make style` | Warnings about imports, borrows, accessors, constructors and control flow |
-| `make style-review` | Warnings plus review hints about ownership, dispatch, modules and macros |
+| `make check` | Clippy, rustdoc, the full style scan and the rule tests |
+| `make style` | Errors and warnings about imports, borrows, accessors, constructors and control flow |
+| `make style-review` | The same scan plus notes about ownership, dispatch, modules, type inference and macros |
 | `make test-style` | Examples that should match or be skipped by each ast-grep rule |
 
-Check the callers before changing an API. Syntax alone cannot resolve aliases,
-infer ownership requirements or examine expanded macros. Consider whether a
+Use `try_new` or `try_new_<variant>` for fallible constructors. The scan checks
+inherent `new` variants and functions that return `Result<Self, _>` by delegating
+to a constructor. It also flags module imports of `BuildHasher` and `FromStr`
+when their methods appear in one function. Check other traits during review.
+[Clippy](../clippy.toml) resolves aliases and method calls for panic recovery
+and access to poisoned locks.
+
+Check the callers before changing an API. Syntax alone cannot infer ownership
+requirements or examine expanded macros. Consider whether a
 public enum can grow, whether a returned collection needs ownership and whether
 a trait has a generic or dynamic caller. Prefer ordinary Rust to macros. Keep
 `macro_rules!` for simple repetition such as the Serde implementations in
@@ -91,21 +107,25 @@ When adding a rule, include both matching and nonmatching examples in
 
 ## Continuous integration
 
-Every pull request runs the [CI checks](workflows/ci.yml): formatting, Clippy,
-documentation, tests, example configurations, network tests, and the scripts and
-workflows themselves. So does every push to `main` that changes more than
-documentation. The run's summary page lists failed and skipped tests, and failures
-are marked on the changed files. Compiled dependencies are reused between runs.
+Opening, reopening or pushing to a pull request starts one [CI run](workflows/ci.yml).
+A new push, close or merge cancels outstanding checks for that PR. The same
+applies to Dependabot PRs. Other PRs, pushes to `main` and releases run independently.
 
-Pull requests that change the flake, `nix/`, the Rust version or the dependencies
-also run the [Nix build](workflows/nix.yml). Check it before merging: it is not
-part of the required status.
+CI checks formatting, Clippy, documentation, tests, example configurations,
+network behavior, scripts and workflows. These checks also run on pushes to
+`main` that change more than documentation. The run summary lists failed and
+skipped tests. Compiled dependencies are reused between runs.
+
+[Path filters](../scripts/pr-checks.sh) select additional checks. Changes to
+the flake, `nix/`, the Rust version or dependencies run the [Nix build](workflows/nix.yml).
+Its result is separate from the required status.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
-releases. They add Nix, Kani and fuzz target compilation. Pull requests that change the
-Kani or fuzzing containers or scripts run those two too. Container jobs require rootless Podman.
-Only `main` saves the Nix store and verifier image; the Nix build of a pull
-request starts from the store that `main` saved.
+releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
+container check runs when its own image or scripts change. Changes to a
+workspace crate's `src/proofs.rs` also run Kani. Changes to the full
+workflow run both. Container jobs require rootless Podman. Only `main` saves the
+Nix store and verifier image. Pull requests restore the store from `main`.
 
 [Dependency checks](workflows/deny.yml) run daily and on dependency changes.
 In public repositories, [CodeQL](workflows/codeql.yml) scans Rust and GitHub

@@ -11,21 +11,31 @@ complete files.
 Only `iface` is required. The settings also have command-line flags, such as
 `--require-gateway` for `requireGateway`. `dhcp4c --help` lists them.
 
+The default `anonymous` profile follows the [RFC 7844 baseline](RFC-7844.md).
+It starts discovery after a restart, even with a recovery file. It uses the
+current interface MAC. Configure MAC randomization on the host where needed.
+
+**Upgrading existing clients.** If an ISP requires a host name, vendor class
+or client ID, add `"profile": "standard"` or pass `--profile standard`.
+The anonymous profile rejects these settings during validation. Use the
+same configuration for `dhcp4c` and `dhcp4net`.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `iface` | required | The interface to configure. |
+| `profile` | `"anonymous"` | Choose `"standard"` to allow identity options, advertise maximum message size and request a saved address after restart. |
 | `requireGateway` | `false` | Accepts a new lease only if it names a router. Without this, a lease that names none still sets the address but adds no default route, so the host cannot reach the internet through it. Turn it on for an internet connection. Leave it off on an isolated network. |
 | `denyCidrs` | `[]` | Refuses a lease that conflicts with any of these networks. List your LAN networks so that an address from the ISP cannot clash with them. |
 | `acd` | `false` | Asks the network whether another host already uses the address before taking it, and keeps watching while the lease lasts. Adds four to seven seconds to startup. |
 | `routeMetric` | `1024` | Priority of the default route. Linux prefers the route with the lowest metric. |
 | `noDefaultRoute` | `false` | Skips installing the DHCP default route. The advertised gateway still appears in `leaseFile` and is checked against `requireGateway` and `denyCidrs`. The command-line flag is `--no-default-route`. |
 | `acceptMtu` | `false` | Applies the packet size (MTU) the server suggests, if it is between 1280 and 1500. |
-| `stateFile` | none | Saves the lease so a restarted client can recover it. Valid until the next reboot, so keep it under `/run`. |
+| `stateFile` | none | Records interface settings for crash cleanup on this boot. Keep it under `/run`. Only `standard` requests the previous address. |
 | `leaseFile` | none | Writes the current lease as JSON, including DNS servers and domain, for other programs to read. |
 | `mac` | unchanged | Sets the interface's MAC address before requesting a lease. |
-| `hostname` | not sent | Host name to send to the server. |
-| `vendorClass` | not sent | Vendor class to send. Some ISPs require a particular value. |
-| `clientId` | not sent | Client identifier to send, in hex. |
+| `hostname` | not sent | Host name to send with `standard`. |
+| `vendorClass` | not sent | Vendor class to send with `standard`. |
+| `clientId` | not sent | Client identifier to send with `standard`, in hex. |
 | `acceptOverload` | `false` | Accepts replies that carry extra options in the server name and boot file fields (option 52). Turn it on only if your server does this. |
 | `netHelper` | none | Makes network changes through [`dhcp4net`](DEPLOYMENT.md#netlink-helper). Takes the `socket` that joins them and the user IDs they run as, `clientUid` and `helperUid`. |
 
@@ -133,13 +143,20 @@ network policy, active transaction and installed lease. Start with
 for discovery. A saved address starts INIT-REBOOT and requires confirmation
 before use.
 
+Embedded callers select their own wire policy. For the anonymous profile,
+pass `None` for the previous address, omit the client ID and use
+`ClientEncoding::Anonymous { order }` with fresh independent randomness per
+packet. Shuffle the minimal parameter list once per acquisition. On a MAC
+change, call `reset_with_mac` and remove the returned settings locally.
+
 - Pass times from a single nondecreasing boot clock to `on_timer`, `on_packet`
   and `Pending::install`. Supply a fresh `TransactionId` when requested.
 - Call `on_timer(now, input, fresh)` with `TimerInput::default()` to advance
   the session or `TimerInput::RETRY` when a retransmission is due. Set
   `input.manual_renewal` to request an early renewal, even if a retry is
   due on the same wakeup.
-- Send the returned `Transmission` using `tx.request.encode(mac, tx.secs, identity, prl)`.
+- Send the returned `Transmission` using `tx.request.encode(mac, tx.secs, encoding, prl)`.
+  Passing a borrowed `ClientIdentity` selects standard encoding.
   Feed decoded packets to `on_packet` for validation.
 - On `Received::Apply`, call `pending.install(now, update)` after any conflict
   probe. Return `Ok(true)` from the update callback only when the new
@@ -189,10 +206,15 @@ and live claims before applying it.
 
 Give one authoritative server exclusive access to the store. If another
 process could open the same data, enforce that exclusion in your backend.
-Implement `load` to return the
-interface's `Vec<LeaseRecord>`, including client identifiers, retired grants
-and quarantines. Calculate each remaining lifetime at load time. Return an
-empty vector for a new interface and an error for a failed read.
+Implement `interfaces` to list every interface with stored records, including
+interfaces removed from the configuration. Startup fails if the list cannot
+be read. The server continues to expire records on removed interfaces without
+accepting packets on them.
+
+Implement `load` to return the interface's `Vec<LeaseRecord>`, including
+client identifiers, retired grants and quarantines. Calculate each remaining
+lifetime at load time. Return an empty vector for a new interface and an
+error for a failed read.
 
 Implement `commit` by consuming one of the two views of `LeaseBatch`.
 

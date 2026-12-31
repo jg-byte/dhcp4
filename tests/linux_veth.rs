@@ -339,6 +339,81 @@ fn wait_for_frame(socket: &BoundPacketSocket, expected: &[u8]) -> Instant {
 }
 
 #[test]
+fn anonymous_client_rediscovers_after_mac_change_and_restart() {
+    use std::net::Ipv4Addr;
+
+    use dhcp4::netlink::linux as netlink_linux;
+    use dhcp4::server::Pool;
+    use dhcp4::wire::{self, MessageType};
+
+    if !enter_netns_or_reexec("anonymous_client_rediscovers_after_mac_change_and_restart") {
+        return;
+    }
+    let tmp = TempDirGuard::new("anonymous");
+    let state = tmp.0.join("wan.state");
+    setup_veth_lane("veth-s", "veth-c", "10.0.40.1/24");
+    let server = netlink_linux::bind_ifindex_udp(server_ifindex(), wire::DHCP_SERVER_PORT)
+        .expect("bind the DHCP server socket");
+    server
+        .set_read_timeout(Some(POLL_TIMEOUT))
+        .expect("bound the DHCP exchange");
+    let mut pool = Pool::new(fixtures::base_pool_cfg()).expect("valid test pool");
+    let state_path = state.to_str().expect("UTF-8 temporary directory");
+    let start = || {
+        DaemonGuard::spawn(
+            "dhcp4c",
+            DHCPC_BIN,
+            &["veth-c", "--state-file", state_path],
+            tmp.0.join("client.log"),
+        )
+    };
+    let receive = |kind| {
+        let mut bytes = [0; wire::RX_BUF_LEN];
+        let (len, _) = server
+            .recv_from(&mut bytes)
+            .expect("receive client message");
+        let bytes = &bytes[..len];
+        let packet = wire::decode(bytes).expect("valid DHCPv4 message");
+        assert_eq!(packet.msg_type, kind);
+        assert!(!wire::has_option(bytes, wire::OPT_MAX_MSG_SIZE));
+        assert!(packet.ciaddr.is_unspecified());
+        if kind == MessageType::Discover {
+            assert!(packet.requested_ip.is_none());
+        }
+        packet
+    };
+
+    let mut client = start();
+    for kind in [MessageType::Discover, MessageType::Request] {
+        let request = receive(kind);
+        let (_, reply, len) = pool
+            .handle(&request, fixtures::secs(1))
+            .expect("server reply");
+        server
+            .send_to(&reply[..len], (Ipv4Addr::BROADCAST, wire::DHCP_CLIENT_PORT))
+            .expect("broadcast the server reply");
+    }
+    poll_until("installed lease", || {
+        (state.is_file() && ipv4_cidr("veth-c").is_some()).then_some(())
+    });
+    client.stop(Signal::KILL);
+    let mut client = start();
+    let first = receive(MessageType::Discover);
+    assert!(!state.exists());
+    assert!(ipv4_cidr("veth-c").is_none());
+
+    let new_mac = "02:11:22:33:44:55";
+    run_ip(&["link", "set", "dev", "veth-c", "address", new_mac]);
+    let second = receive(MessageType::Discover);
+    assert_ne!(first.mac, second.mac);
+    assert_eq!(
+        second.mac,
+        wire::parse_mac(new_mac).expect("valid replacement MAC")
+    );
+    client.stop(Signal::TERM);
+}
+
+#[test]
 fn delayed_offer_and_delayed_arp_claim_during_selection() {
     use std::net::Ipv4Addr;
 
@@ -540,24 +615,23 @@ fn veth_dora_carrier_flap_crash_recovery_and_sigterm_release() {
     let mac = "02:11:22:33:44:55";
     let pool_spec = "iface=veth-s,reserve=02:11:22:33:44:55=10.200.1.17,server=10.200.1.1,cidr=10.200.1.0/24,lease=60s,\
                      start=10.200.1.10,end=10.200.1.20,router=10.200.1.1,dns=10.200.1.1,mtu=1420";
-    let lease_dir_s = lease_dir.to_str().unwrap();
-    let state_s = state_file.to_str().unwrap();
-
     let server_args = [
         "--pool",
         pool_spec,
         "--lease-dir",
-        lease_dir_s,
+        lease_dir.to_str().unwrap(),
         "--lease-backend",
         "file",
     ];
     let client_args = [
         "veth-c",
+        "--profile",
+        "standard",
         "--mac",
         mac,
         "--accept-mtu",
         "--state-file",
-        state_s,
+        state_file.to_str().unwrap(),
         "--lease-file",
         metadata.to_str().unwrap(),
     ];
@@ -1768,6 +1842,8 @@ fn supervised_arp_helper_can_restart_without_the_server() {
             DHCPC_BIN,
             "--allow-root",
             &format!("veth-{ns}"),
+            "--profile",
+            "standard",
             "--hostname",
             "test-printer",
         ]);

@@ -9,8 +9,7 @@ mod poll;
 mod runner;
 mod startup;
 
-pub(super) use startup::run_as;
-pub use startup::{run_with, run_with_lease_store};
+pub use startup::{run, run_with, run_with_lease_store};
 
 #[cfg(test)]
 mod tests;

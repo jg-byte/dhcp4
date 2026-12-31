@@ -2,7 +2,6 @@
 
 //! Apply the same lease and recovery operations locally or via dhcp4net.
 
-use std::error::Error;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::BorrowedFd;
@@ -35,14 +34,18 @@ impl Network {
         args: &ClientOptions,
         ifindex: IfIndex,
         state_file: Option<DirFile>,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> io::Result<Self> {
         let metric = args.route_metric;
         let backend = if let Some(helper) = &args.net_helper {
             let remote = Remote::connect(helper, ifindex, metric).map_err(|e| {
-                format!("connecting to dhcp4net at {}: {e}", helper.socket.display())
+                io::Error::new(
+                    e.kind(),
+                    format!("connecting to dhcp4net at {}: {e}", helper.socket.display()),
+                )
             })?;
             // Drop this capability as soon as the helper's greeting is verified.
-            remote::drop_net_admin().map_err(|e| format!("giving up CAP_NET_ADMIN: {e}"))?;
+            remote::drop_net_admin()
+                .map_err(|e| io::Error::new(e.kind(), format!("giving up CAP_NET_ADMIN: {e}")))?;
             Backend::Helper(remote)
         } else {
             Backend::Direct(NetlinkSocket::open()?)
@@ -203,3 +206,6 @@ impl Network {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

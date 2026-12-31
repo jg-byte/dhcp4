@@ -8,7 +8,7 @@ use super::{
 };
 use crate::client::{RenewTarget, TransactionId, tests as client_tests};
 use crate::lease::{Lease, LeaseTimers, Mtu};
-use crate::wire::{MessageType, Packet};
+use crate::wire::{MessageType, Packet, UnicastMac};
 
 pub(super) const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 
@@ -64,6 +64,35 @@ pub(super) fn bound(lease: Lease, now: BootTime) -> Session<'static> {
     assert_eq!(tx.secs, 0);
     accept(&mut session, lease, now);
     session
+}
+
+#[test]
+fn mac_change_discards_the_lease_and_requires_a_fresh_offer() {
+    let lease = client_tests::sample_lease();
+    let mut session = bound(lease, at(0));
+    let previous = session.applied().expect("bound session has a lease");
+    let mac = UnicastMac::new([2, 0, 0, 0, 0, 2]).expect("valid replacement MAC");
+    assert_eq!(session.reset_with_mac(mac), Some(previous));
+    assert_eq!(session.phase(), Phase::Init);
+    assert!(session.live_lease(at(1)).is_none());
+    assert_eq!(session.mac(), mac.get());
+    let tx = send(&mut session, at(1), Some(Start::Acquisition));
+    assert!(matches!(tx.request, ClientRequest::Discover { .. }));
+
+    // Even if the transaction ID repeats, the previous identity cannot bind.
+    let mut offer = packet(lease, 7, MessageType::Offer);
+    assert!(matches!(session.on_packet(&offer, at(2)), Received::Wait));
+    offer.mac = mac.get();
+    assert!(matches!(
+        session.on_packet(&offer, at(2)),
+        Received::Send(_)
+    ));
+    assert_eq!(
+        session.reset_with_mac(UnicastMac::new(MAC).expect("valid initial MAC")),
+        None
+    );
+    assert_eq!(session.phase(), Phase::Init);
+    assert!(session.transaction_id().is_none());
 }
 
 #[test]

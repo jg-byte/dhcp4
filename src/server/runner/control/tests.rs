@@ -210,6 +210,7 @@ fn pages_of_leases_cover_every_address_once() {
 #[test]
 fn filters_select_by_state_reservation_and_interface() {
     let mut lanes = lanes();
+    lanes.push(Lane::new(iface("lan9"), Vec::new()));
     let bound = take(
         &mut lanes[0].pools[0],
         [2, 0, 0, 0, 0, 1],
@@ -260,6 +261,7 @@ fn filters_select_by_state_reservation_and_interface() {
 #[test]
 fn address_queries_tell_unknown_from_unassigned_and_active() {
     let mut lanes = lanes();
+    lanes.push(Lane::new(iface("lan9"), Vec::new()));
     let bound = take(
         &mut lanes[0].pools[0],
         [2, 0, 0, 0, 0, 1],
@@ -345,6 +347,9 @@ fn identities_are_shown_only_to_privileged_peers() {
 #[test]
 fn status_reports_probing_and_saving_and_statistics_add_up_saves() {
     let mut lanes = lanes();
+    // Cleanup failures count towards storage health, but the removed
+    // interface no longer receives packets or appears in the inventory.
+    lanes.push(Lane::new(iface("lan9"), Vec::new()));
     lanes[0].saves = 3;
     lanes[0].saves_failed = 1;
     let mut context = Context {
@@ -375,7 +380,7 @@ fn status_reports_probing_and_saving_and_statistics_add_up_saves() {
             Duration::from_secs(5)
         )
     );
-    lanes[0].failed_at = Some(at(1));
+    lanes[1].failed_at = Some(at(1));
     let Response::Status(status) = super::answer(&Request::Status, &lanes, &context, at(1)) else {
         panic!("not status");
     };

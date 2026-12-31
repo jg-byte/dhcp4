@@ -21,8 +21,13 @@ id: non-leaf-api
 valid:
   - 'mod a; pub use a::A;'
   - 'pub struct A; mod tests;'
+  - 'mod linux; pub use linux::{run, run_with};'
+  - 'pub fn run() {} #[cfg(test)] mod tests;'
 invalid:
   - 'mod child; pub struct Server;'
+  - '#[cfg(target_os = "linux")] mod linux; pub fn run() { linux::run_as() }'
+  - 'mod child; pub fn process() {}'
+  - 'mod child; pub type Index = u32;'
 ---
 id: macro-definition
 valid:
@@ -57,3 +62,20 @@ valid:
 invalid:
   - 'use foo::bar; fn f() { bar(); }'
   - 'use foo::{Baz, bar}; fn f() { bar(x); }'
+  - 'use foo::read as load; fn f() { load(x); }'
+  - 'use foo::{read, Write}; fn f() { read::<u16>(x); }'
+---
+id: inline-unit-tests
+valid:
+  - '#[cfg(test)] mod tests;'
+  - 'mod tests { fn fixture() {} }'
+invalid:
+  - '#[cfg(test)] mod tests { #[test] fn works() {} }'
+  - 'mod test { #[test] fn check() {} }'
+---
+id: unstable-feature
+valid:
+  - '#[cfg(feature = "std")] mod shared;'
+  - '#![warn(missing_docs)]'
+invalid:
+  - '#![feature(specialization)]'

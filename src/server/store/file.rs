@@ -30,7 +30,7 @@ impl<C: BootClock> FileLeaseStore<C> {
     /// disables aging. A second writer or a boot ID containing whitespace
     /// fails to open. Loading malformed or duplicate rows returns an error.
     pub fn open(path: &Path, boot_id: impl Into<String>, boot_time: C) -> io::Result<Self> {
-        let boot_id = boot_id.into();
+        let boot_id: String = boot_id.into();
         if boot_id.contains(char::is_whitespace) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -59,6 +59,24 @@ impl<C: BootClock> FileLeaseStore<C> {
 }
 
 impl<C: BootClock> LeaseStore for FileLeaseStore<C> {
+    fn interfaces(&self) -> io::Result<Vec<IfaceName>> {
+        let mut interfaces = Vec::new();
+        for entry in self.dir.entries()? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_bytes().strip_suffix(b".leases") else {
+                continue;
+            };
+            let iface = str::from_utf8(name)
+                .ok()
+                .and_then(IfaceName::parse)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid lease file name")
+                })?;
+            interfaces.push(iface);
+        }
+        Ok(interfaces)
+    }
+
     fn load(&mut self, iface: &IfaceName) -> io::Result<Vec<LeaseRecord>> {
         let name = format!("{iface}.leases");
         let Some(bytes) = self

@@ -17,21 +17,8 @@ mod linux;
 mod options;
 
 #[cfg(target_os = "linux")]
-pub use linux::run_with;
+pub use linux::{run, run_with};
 pub use options::Options;
-
-/// Run from process arguments.
-///
-/// # Errors
-///
-/// Bad arguments, or any error from [`run_with`].
-#[cfg(target_os = "linux")]
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    match crate::cli::arp_helper_service()? {
-        Some((options, identity)) => linux::run_as(options, identity),
-        None => Ok(()),
-    }
-}
 
 #[cfg(test)]
 mod tests;

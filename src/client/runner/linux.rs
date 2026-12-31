@@ -8,5 +8,4 @@ mod network;
 mod poll;
 mod sockets;
 
-pub(super) use client_runner::run_as;
-pub use client_runner::run_with;
+pub use client_runner::{run, run_with};

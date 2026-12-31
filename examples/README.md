@@ -104,7 +104,7 @@ directories and switches to its account before it reads anything from the networ
 | `acd` | Checks that no other host uses the address, before and after binding it. |
 | `requireGateway` | Refuses a lease that names no router. Otherwise the client would set the address but have no route to the internet. |
 | `denyCidrs` | Refuses a lease that conflicts with the LAN or guest network. |
-| `stateFile` | Lets a restarted client recover its lease during the same boot. |
+| `stateFile` | Restores interface settings after a crash on the same boot. The default [anonymous profile](../docs/RFC-7844.md) then starts fresh discovery. |
 | `leaseFile` | Publishes the lease, including DNS servers, for other services to read. |
 | `netHelper` | Leaves network changes to `dhcp4net`, so the program that reads the ISP's packets cannot make them itself. |
 

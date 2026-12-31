@@ -2,7 +2,7 @@
 
 //! Serve a bounded set of control connections.
 
-use std::error::Error;
+use std::io;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -42,19 +42,25 @@ pub(super) struct Management {
 }
 
 impl Management {
-    pub(super) fn open(
-        features: Features,
-        fd: Option<OwnedFd>,
-    ) -> Result<Option<Self>, Box<dyn Error>> {
+    pub(super) fn open(features: Features, fd: Option<OwnedFd>) -> io::Result<Option<Self>> {
         if !features.control {
             return Ok(None);
         }
-        let fd = fd.ok_or("management needs its listener, inherited as control")?;
+        let fd = fd.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "management needs its listener, inherited as control",
+            )
+        })?;
         let inventory_uid = features.inventory_uid;
-        let listener = seqpacket::adopt_listener(fd).map_err(|e| format!("control: {e}"))?;
+        let listener = seqpacket::adopt_listener(fd)
+            .map_err(|e| io::Error::new(e.kind(), format!("control: {e}")))?;
         let uid = rustix::process::geteuid().as_raw();
         if inventory_uid == Some(uid) {
-            return Err("inventoryUid must differ from the DHCP server UID".into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "inventoryUid must differ from the DHCP server UID",
+            ));
         }
         let capacity = if features.allow_reservation_reload {
             reload::MAX_LEN + reload::HEADER.len()

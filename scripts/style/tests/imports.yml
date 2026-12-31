@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+id: local-trait-import
+valid:
+  - 'fn f() { use std::hash::BuildHasher; state.hash_one(key); }'
+  - 'pub use std::hash::BuildHasher; fn f() { state.hash_one(key); }'
+  - 'use std::hash::BuildHasher; fn f<T: BuildHasher>(t: T) { t.hash_one(key); }'
+  - 'use std::hash::BuildHasher; fn f() { a.hash_one(key); } fn g() { b.build_hasher(); }'
+  - 'use std::str::FromStr; impl FromStr for A { fn from_str(s: &str) -> Self { B::from_str(s) } }'
+  - 'use std::hash::BuildHasher; impl A { fn f() { a.hash_one(k); } } impl B { fn f() { b.hash_one(k); } }'
+  - 'use std::hash::BuildHasher; fn f() { let field = other.hash_one; }'
+  - 'use std::str::FromStr; fn f() { u8::from_str(s); } fn g() { u32::from_str(t); }'
+invalid:
+  - 'use std::str::FromStr; fn parse() { u8::from_str(s); }'
+  - 'use std::hash::BuildHasher; fn f() { state.hash_one(key); }'
+  - 'use std::hash::{BuildHasher, Hash, RandomState}; impl A { fn shard(&self) { self.hash.hash_one(key); } }'
+  - 'use std::hash::BuildHasher as _; fn f() { a.hash_one(k); b.build_hasher(); }'
+  - 'mod a { use std::str::FromStr; fn f() { u8::from_str(s); } }'

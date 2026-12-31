@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Clippy resolves aliases and method calls that have no path in the source.
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Release builds abort on panic." },
+    { path = "std::sync::PoisonError::into_inner", reason = "Propagate the lock failure." },
+    { path = "std::sync::PoisonError::get_ref", reason = "Propagate the lock failure." },
+    { path = "std::sync::PoisonError::get_mut", reason = "Propagate the lock failure." },
+]
