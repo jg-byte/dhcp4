@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      nix:
+      skip-nix:
         type: boolean
-        default: true
+        default: false
       kani:
         type: boolean
         default: true
@@ -22,7 +22,7 @@ permissions:
 jobs:
   nix:
     name: Nix
-    if: github.event_name != 'pull_request' || inputs.nix
+    if: ${{ !inputs.skip-nix }}
     uses: ./.github/workflows/nix.yml
 
   kani:

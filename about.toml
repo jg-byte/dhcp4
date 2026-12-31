@@ -1,0 +1,7 @@
+# Choose MIT where available and include the additional Unicode data license.
+accepted = ["MIT", "Unicode-3.0"]
+ignore-dev-dependencies = true
+
+# The bundle includes the workspace's GPL license separately.
+[private]
+ignore = true

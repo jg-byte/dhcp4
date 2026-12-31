@@ -1,0 +1,34 @@
+name: Build the static package
+description: Test the release binaries and verify their license bundle in the same Nix store.
+outputs:
+  path:
+    description: Verified release archive on the runner
+    value: ${{ steps.package.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Require rootless Podman
+      uses: ./.github/actions/rootless
+    - name: Restore the Nix store
+      id: store
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nix
+        key: nix-user-${{ runner.arch }}-${{ hashFiles('scripts/ci-nix.sh') }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
+        # After an update, start from the store that main saved before it.
+        restore-keys: nix-user-${{ runner.arch }}-${{ hashFiles('scripts/ci-nix.sh') }}-
+    - name: Build and test the static package
+      id: package
+      shell: bash
+      run: |
+        bash scripts/ci-nix.sh flake check -L
+        # checks.archive and packages.archive are the same derivation.
+        path=$(bash scripts/ci-nix.sh path-info .#archive)
+        test -s "$RUNNER_TEMP$path"
+        echo "path=$RUNNER_TEMP$path" >> "$GITHUB_OUTPUT"
+    - name: Save the Nix store
+      if: github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nix
+        key: ${{ steps.store.outputs.cache-primary-key }}

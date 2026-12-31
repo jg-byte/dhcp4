@@ -49,6 +49,9 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/full.yml
+    with:
+      # Public releases run the Nix checks on each native builder below.
+      skip-nix: ${{ github.event.repository.visibility == 'public' }}
 
   binaries:
     name: Build static binaries (${{ matrix.runner }})
@@ -69,22 +72,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require rootless Podman
-        uses: ./.github/actions/rootless
-      - name: Build the static binaries
+      - name: Build and test the static package
+        id: package
+        uses: ./.github/actions/static
+      - name: Collect the checked archive
+        env:
+          ARCHIVE: ${{ steps.package.outputs.path }}
         run: |
           mkdir dist
-          out="$RUNNER_TEMP$(bash scripts/ci-nix.sh build --no-link --print-out-paths .#static)"
-          for bin in "$out"/bin/*; do cp "$bin" "dist/$(basename "$bin")-$(uname -m)-linux"; done
-      - name: Attest where the binaries were built
+          cp "$ARCHIVE" "dist/dhcp4-$(uname -m)-linux.tar.gz"
+      - name: Attest the binaries and license notices
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*-linux
-      - name: Add the provenance bundle
+          subject-path: dist/*.tar.gz
+      - name: Record the archive checksum and provenance
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: cp "$BUNDLE" "dist/dhcp4-$(uname -m)-linux.sigstore.json"
+        run: |
+          arch=$(uname -m)
+          sha256sum "dist/dhcp4-$arch-linux.tar.gz" > "dist/dhcp4-$arch.sha256"
+          cp "$BUNDLE" "dist/dhcp4-$arch-linux.sigstore.json"
       - name: Hand the binaries to the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,10 +134,8 @@ jobs:
           assets=()
           if [[ "$VISIBILITY" == public ]]; then
             for arch in x86_64 aarch64; do
-              for bin in dhcp4c dhcp4d dhcp4arp dhcp4net dhcp4ctl; do
-                assets+=("dist/$bin-$arch-linux")
-              done
-              assets+=("dist/dhcp4-$arch-linux.sigstore.json")
+              sha256sum --check "dist/dhcp4-$arch.sha256"
+              assets+=("dist/dhcp4-$arch-linux.tar.gz" "dist/dhcp4-$arch-linux.sigstore.json")
             done
             for asset in "${assets[@]}"; do
               [[ -s "$asset" ]] || { echo "::error::Missing $asset"; exit 1; }
