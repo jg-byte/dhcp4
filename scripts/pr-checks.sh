@@ -23,6 +23,6 @@ check deny Cargo.toml 'crates/*/Cargo.toml' Cargo.lock deny.toml .github/workflo
 check nix flake.nix flake.lock 'nix/**' rust-toolchain.toml Cargo.toml 'crates/*/Cargo.toml' Cargo.lock \
     scripts/ci-nix.sh scripts/notices.py scripts/test-notices.py about.toml LICENSE \
     .github/workflows/nix.yml .github/workflows/release.yml \
-    '.github/actions/rootless/**'
+    '.github/actions/rootless/**' '.github/actions/static/**'
 check kani scripts/Containerfile.kani 'scripts/kani*' 'crates/*/src/proofs.rs' .github/workflows/full.yml
 check fuzz scripts/Containerfile.fuzz scripts/fuzz.sh .github/workflows/full.yml

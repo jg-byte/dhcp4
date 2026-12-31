@@ -35,14 +35,19 @@
             craneLib = (inputs.crane.mkLib final).overrideToolchain (
               p: p.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml
             );
+            package = inputs.self.lib.packageFor final {
+              inherit rustPlatform craneLib;
+            };
           in
           {
             dhcp4-rust = rust;
             dhcp4-rustPlatform = rustPlatform;
 
-            dhcp4 = inputs.self.lib.packageFor final {
-              inherit rustPlatform craneLib;
-            };
+            dhcp4 =
+              if final.stdenv.hostPlatform.isStatic then
+                final.callPackage ./nix/static.nix { inherit package craneLib; }
+              else
+                package;
           };
 
         lib.packageFor =

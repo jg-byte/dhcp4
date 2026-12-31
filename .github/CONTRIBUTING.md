@@ -153,9 +153,11 @@ the target's Cargo dependencies, including build dependencies and procedural
 macros. The build also collects the bundled SQLite version, musl's copyright
 notice from the pinned source archive and the compiler's standard library notices.
 
-The build runs [cargo-about](https://github.com/EmbarkStudios/cargo-about)
-offline and checks its coverage against `cargo tree`. When a dependency
-introduces new license terms, review them and update [about.toml](../about.toml).
+Crane packages the notices separately from compilation, so changes to
+[about.toml](../about.toml) or the notice scripts reuse the binaries.
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) runs offline
+against the same vendored sources. The build checks its coverage against
+`cargo tree`. Review any new license terms before updating `about.toml`.
 
 For releases with binaries, verify each download before installing it.
 For example, to verify `dhcp4d` on x86-64, run

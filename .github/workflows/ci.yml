@@ -98,7 +98,7 @@ jobs:
       needs.scripts.outputs.fuzz == 'true'
     uses: ./.github/workflows/full.yml
     with:
-      nix: false
+      skip-nix: true
       kani: ${{ needs.scripts.outputs.kani == 'true' }}
       fuzz: ${{ needs.scripts.outputs.fuzz == 'true' }}
 

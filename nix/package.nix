@@ -2,7 +2,6 @@
 
 {
   lib,
-  buildPackages,
   rustPlatform,
   stdenv,
   craneLib ? null,
@@ -19,9 +18,6 @@ let
       fileset = lib.fileset.unions [
         ../Cargo.toml
         ../Cargo.lock
-        ../about.toml
-        ../scripts/notices.py
-        ../scripts/test-notices.py
         ../crates/cellrate
         ../src
         ../tests
@@ -82,30 +78,11 @@ let
         { echo "$bin has an executable stack"; exit 1; }
     done
   '';
-
-  # The compiler and vendored Cargo sources are still available here.
-  # Extract musl's notices from the same source archive as the static libc.
-  notices = lib.optionalAttrs stdenv.hostPlatform.isStatic {
-    nativeBuildInputs = [
-      buildPackages.cargo-about
-      buildPackages.python3
-    ];
-    postInstall = ''
-      export MUSL_COPYRIGHT="$TMPDIR/musl.COPYRIGHT"
-      tar -xOf ${stdenv.cc.libc.src} musl-${stdenv.cc.libc.version}/COPYRIGHT > "$MUSL_COPYRIGHT"
-      mkdir -p "$out/share/doc/dhcp4"
-      python3 scripts/notices.py \
-        --target ${stdenv.hostPlatform.rust.rustcTarget} --musl "$MUSL_COPYRIGHT" \
-        "$out/share/doc/dhcp4/THIRD_PARTY_NOTICES.tar.gz"
-      python3 scripts/test-notices.py
-    '';
-  };
 in
 if craneLib == null then
   rustPlatform.buildRustPackage (
     common
     // hardeningCheck
-    // notices
     // {
       cargoLock.lockFile = ../Cargo.lock;
       cargoTestFlags = testFlags;
@@ -116,7 +93,6 @@ else
   craneLib.buildPackage (
     common
     // hardeningCheck
-    // notices
     // {
       cargoArtifacts = craneLib.buildDepsOnly (
         common
