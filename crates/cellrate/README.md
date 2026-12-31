@@ -1,47 +1,78 @@
 # cellrate
 
-`cellrate` is a fixed-capacity rate limiter for Rust. It implements the
-Generic Cell Rate Algorithm (GCRA) with no runtime dependencies, background
-workers or periodic cleanup. It is an unpublished crate in the dhcp4 workspace.
+`cellrate` limits requests across a service, per client, or both. It uses
+the Generic Cell Rate Algorithm (GCRA) to enforce a sustained rate and a
+burst limit. Each decision uses elapsed time, so the limiter needs no
+background threads or cleanup timers.
 
-## Limit one stream
+The crate supports weighted requests, refunds, fixed-size key tables and
+async retries with a caller-supplied timer. It has no runtime dependencies,
+forbids unsafe Rust and works without `std` or an allocator.
 
-Create the limiter once and share it across requests. This example admits
-up to 100 requests immediately and restores one unit every 10 ms.
+## Installation
+
+Add `cellrate` to your project.
+
+```sh
+cargo add cellrate --git https://github.com/jg-byte/dhcp4.git
+```
+
+Cargo finds `cellrate` in the repository and builds it independently of the
+DHCP programs. You can also edit `Cargo.toml` directly.
+
+```toml
+[dependencies]
+cellrate = { git = "https://github.com/jg-byte/dhcp4.git", version = "0.1.0" }
+```
+
+| Cargo feature | Default | Provides |
+| --- | --- | --- |
+| `std` | On | Thread-safe `RateLimiter` and `Sharded` with a monotonic clock. |
+| `async-retry` | On | Runtime-independent `retry` and, with `std`, `acquire` on both shared limiters. |
+
+For `no_std`, add `default-features = false` to the dependency. The core
+stores budgets inline and takes elapsed time from the caller. Enable
+`features = ["async-retry"]` to use `retry` without `std`.
+
+## Quick start
+
+A failed upstream service can generate thousands of identical log messages.
+At startup, create a limiter with `let limit = RateLimiter::try_new_per_second(5)?;`.
+Pass `&limit` to each worker. Together they can log five messages immediately,
+then one every 200 ms.
 
 ```rust
-use cellrate::RateLimiter;
+use std::io;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let limiter = RateLimiter::try_new_per_second(100)?;
-    if limiter.allow()? {
-        println!("request admitted");
+use cellrate::{RateLimiter, Rejection};
+
+pub fn log_connection_error(limit: &RateLimiter, error: &io::Error) -> Result<(), Rejection> {
+    if limit.allow()? {
+        eprintln!("upstream connection failed: {error}");
     }
     Ok(())
 }
 ```
 
+Creating a new limiter for each error would reset the burst.
+
 | Operation | When capacity is exhausted | When the lock is busy |
 | --- | --- | --- |
-| `allow()?` | Return `false` for a single unit. | Wait for the lock. |
-| `try_charge(cost)` | Return the retry delay for a charge that can fit. | Return `Contended`. |
+| `allow()` | Return `Ok(false)`. | Wait for the lock. |
+| `try_charge(cost)` | Return `RetryAfter(delay)` for a charge that can fit. | Return `Contended`. |
 | `acquire(cost, sleep).await` | Sleep until the next attempt. | Back off for 1 ms and retry. |
 
-### Choose the burst
+### Set the burst independently
 
-The rate controls sustained throughput. The burst controls how much work
-can pass at once. With the default burst, 100 requests at time zero and
-another 99 over the next 990 ms can all pass. To space requests at least
-10 ms apart, set the burst to one.
+A rate of 100 requests per second permits a burst of 100 by default. To
+space requests at least 10 ms apart, set the burst to one.
 
 ```rust
-use cellrate::{Quota, RateLimiter};
+use cellrate::{InvalidQuota, Quota, RateLimiter};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn upstream_limit() -> Result<RateLimiter, InvalidQuota> {
     let quota = Quota::try_new_per_second(100)?.with_burst(1)?;
-    let limiter = RateLimiter::new(quota);
-    assert!(limiter.allow()?);
-    Ok(())
+    Ok(RateLimiter::new(quota))
 }
 ```
 
@@ -65,43 +96,45 @@ requested rate. For a custom interval, use `Quota::new`.
 | Await capacity | `acquire` | Pass an async sleep function. Pending requests reserve no credit. |
 | Customize retries | `retry` | Choose a timer, backoff and stopping condition. |
 
-Both Cargo features are enabled by default. `std` provides `RateLimiter`
-and `Sharded`. `async-retry` provides `retry` and adds `acquire` to the
-thread-safe limiters. The only development dependency is `proptest`.
+## Limit downloads per account
 
-For `no_std`, set `default-features = false`. The core uses inline storage
-and accepts elapsed time from the caller. Enable `async-retry` independently
-to use `retry` without a standard library or allocator.
-
-## Charge a client and a service together
-
-A 100 ms interval restores ten units per second. A burst of four admits
-two requests of cost two immediately after an idle period.
+A download service can give each authenticated account its own quota.
+This example uses the `http` crate to distinguish a client over quota
+(429) from a service that cannot check the quota (503).
 
 ```rust
-use core::num::NonZeroU32;
-use core::time::Duration;
+use cellrate::{InvalidQuota, Quota, Sharded};
+use http::StatusCode;
 
-use cellrate::{Budget, Quota, Rejection};
+pub type DownloadLimits = Sharded<u64, 16, 64>;
 
-let interval = Duration::from_millis(100);
-let burst = NonZeroU32::new(4).expect("the burst is positive");
-let quota = Quota::new(interval, burst).expect("four intervals fit");
-let mut client = Budget::new(quota);
-let mut service = Budget::new(quota);
-let cost = NonZeroU32::new(2).expect("the cost is positive");
-let now = Duration::ZERO;
-
-for _ in 0..2 {
-    Budget::try_charge_all([&mut client, &mut service], now, cost).expect("within burst");
+pub fn download_limits() -> Result<DownloadLimits, InvalidQuota> {
+    let quota = Quota::try_new_per_second(10)?.with_burst(2)?;
+    Ok(DownloadLimits::new(quota))
 }
-assert_eq!(client.check(now, cost), Err(Rejection::RetryAfter(interval * 2)));
+
+pub fn check_download(limits: &DownloadLimits, account_id: u64) -> Result<(), StatusCode> {
+    match limits.allow(account_id) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(StatusCode::TOO_MANY_REQUESTS),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
 ```
 
-Use the same origin for every budget in a group. The group stages one
-duration per budget on the stack. Exclusive borrows prevent an intervening
-charge during the decision. The caller tracks refunds. Refunding the same
-work twice can give back credit for other work.
+Share the table across request handlers. Each of its 16 shards holds 64
+accounts. If a new account maps to a shard with no empty or idle slots,
+`allow` returns `Rejection::Full` even if another shard has space.
+
+## Combine quotas
+
+A service can enforce both a per-client quota and a global quota with
+`Budget::try_charge_all`. For example, a batch of 20 uploads can spend 20
+units from both budgets in one operation. If either budget rejects the
+batch, both keep their previous balance.
+
+Use the same clock origin for all budgets in a group. The caller tracks
+refunds. Refunding the same work twice can give back credit for other work.
 
 An explicit zero interval in `Quota::new` disables limiting. A burst or
 cost cannot be zero. An unrepresentable burst duration fails at construction.
@@ -167,10 +200,34 @@ returns an error even when calling `allow`.
 
 ## Async retry
 
-Pass the application's timer directly. A Tokio application can call
-`limiter.acquire(1, tokio::time::sleep).await?`. The limiter holds no lock
-while waiting. It checks capacity again after each wake. Dropping a pending
-future spends nothing. Refunds and quota changes do not wake sleeping tasks.
+A link checker can wait for capacity before checking each URL.
+Pass the same limiter to every worker that checks the same host. This
+example uses `reqwest` and Tokio's `time` feature.
+
+```rust
+use cellrate::{RateLimiter, Rejection};
+use reqwest::Client;
+use tokio::time;
+
+pub async fn check_links(
+    client: &Client,
+    limit: &RateLimiter,
+    urls: &[&str],
+) -> Result<(), Rejection> {
+    for &url in urls {
+        limit.acquire(1, time::sleep).await?;
+        match client.head(url).send().await {
+            Ok(response) => println!("{url} {}", response.status()),
+            Err(error) => eprintln!("{url} {error}"),
+        }
+    }
+    Ok(())
+}
+```
+
+The limiter releases the lock before sleeping and checks capacity again
+after each wake. Dropping a pending future spends nothing. Refunds and
+quota changes do not wake sleeping tasks.
 
 The shared limiters measure elapsed time with `std::time::Instant`. For
 virtual time, use `Budget` with `retry` and supply both the clock and timer
@@ -187,7 +244,7 @@ Another request can win the race after a timer wakes.
 
 ## Verification
 
-Run from the repository root.
+Run these checks from the repository root.
 
 ```sh
 cargo test --locked -p cellrate --no-default-features
@@ -206,3 +263,7 @@ and quota changes. These proofs cover the model. Tests exercise the Rust
 implementation and concurrent callers.
 [Kani](src/proofs.rs) checks the Rust implementation over the bounds of each
 harness. Miri checks the executed paths for undefined behavior.
+
+## License
+
+[GPL-3.0-only](https://github.com/jg-byte/dhcp4/blob/main/LICENSE)
