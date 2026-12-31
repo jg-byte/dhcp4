@@ -30,10 +30,12 @@ make kani
 make fuzz
 ```
 
-`make kani` needs Podman and runs one solver at a time to limit memory use. Set
-`CONTAINER_ENGINE=docker` to use Docker, `KANI_JOBS` to run more solvers and
-`KANI_MEMORY_LIMIT` to cap the container's memory. To run one proof, use
-`./scripts/kani.sh --harness NAME`. The comment on each proof states its limits.
+`make kani` requires Git, Python 3.11 or later and Podman. The first run
+caches the [Kani runner](https://github.com/jg-byte/actions/tree/main/kani)
+pinned in [full.yml](workflows/full.yml). Run one proof with
+`./scripts/kani.sh --harness NAME`. Set `CONTAINER_ENGINE=docker` to use
+Docker, `KANI_JOBS` to run more than one solver or `KANI_MEMORY_LIMIT` to
+cap container memory.
 
 `make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/VERIFICATION.md#kani-and-miri),
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
@@ -44,10 +46,9 @@ for kernel operations and exhaustive tests.
 default features and uses the `no_std` core. Run `make prove-cellrate`
 with Z3 to check the rate equations.
 
-`make test` lists what it skipped, shows each failure with the command to run it
-again, and ends with a table. To run one test, use `cargo test NAME`. A test that
-lacks privileges prints `ok` there: add `-- --show-output` to see why it was
-skipped.
+`make test` uses Cargo's native output. Run `cargo test NAME -- --show-output`
+to see why a test skipped a privileged operation. CI reports skipped tests
+separately and includes rerun commands for failures.
 
 The [Linux network tests](workflows/ci.yml) run the real client, server
 and helpers on virtual Ethernet links. On Linux with rootless Podman, `iproute2`
@@ -134,11 +135,12 @@ workflow require the [Nix build](workflows/nix.yml) to pass. It checks the licen
 bundles for both release targets.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
-releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
-container check runs when its own image or scripts change. Changes to a
-workspace crate's `src/proofs.rs` also run Kani. Changes to the full
-workflow run both. Container jobs require rootless Podman. Only `main` saves the
-Nix store and verifier image. Pull requests restore the store from `main`.
+releases. They add Nix, Kani and fuzz target compilation.
+Pull requests run Kani for changes to the launcher or a crate's `src/proofs.rs`
+and build fuzz targets for changes to the fuzz image or script. Changes to
+the full workflow run both checks.
+Container jobs require rootless Podman. Pull requests can restore the Nix
+store and verifier image from `main`. Only `main` writes these caches.
 
 [Dependency checks](workflows/deny.yml) run daily and on dependency changes.
 In public repositories, [CodeQL](workflows/codeql.yml) scans Rust and GitHub
