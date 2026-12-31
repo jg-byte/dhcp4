@@ -20,4 +20,6 @@ if [[ ! -d "$cache/.git" ]] ||
     git -C "$cache" fetch -q --depth=1 https://github.com/jg-byte/actions.git "$revision"
     git -C "$cache" checkout -q --detach "$revision"
 fi
+# The offline verifier needs Cargo's Git checkout as well as the registry.
+export CARGO_CACHE_VOLUME=${CARGO_CACHE_VOLUME:-dhcp4-kani-cargo}
 exec "$cache/kani/run.sh" "$@"

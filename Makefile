@@ -6,7 +6,7 @@ AST_GREP = pnpm --package=@ast-grep/cli@0.51.4 dlx ast-grep
 STYLE_CONFIG = scripts/style/sgconfig.yml
 RUSTFMT_FLAGS = --config imports_granularity=Module,group_imports=StdExternalCrate,format_macro_matchers=true,hex_literal_case=Lower
 
-.PHONY: build build-static test test-veth test-musl fmt check-fmt style style-review test-style check lint doc check-configs check-examples kani prove-cellrate fuzz miri asan clean
+.PHONY: build build-static test test-veth test-musl fmt check-fmt style style-review test-style check lint doc check-configs check-examples kani fuzz miri asan clean
 
 build:
 	cargo build --locked
@@ -15,7 +15,7 @@ build-static:
 	cargo build --release --locked --target $(MUSL_TARGET)
 
 test:
-	@$(CARGO_TEST_REPORT) cargo test --locked --features cellrate/std,cellrate/async-retry
+	@$(CARGO_TEST_REPORT) cargo test --locked
 
 # Runs the network tests, or those matching TEST, with rootless Podman.
 test-veth: export TEST_REPORT_TITLE = Network tests
@@ -37,7 +37,7 @@ fmt check-fmt:
 style: STYLE_FILTER = --min-severity warning
 style style-review:
 	$(AST_GREP) scan --config $(STYLE_CONFIG) $(STYLE_FILTER) \
-		--report-style short $(wildcard build.rs src crates tests benches examples fuzz/fuzz_targets)
+		--report-style short $(wildcard build.rs src tests benches examples fuzz/fuzz_targets)
 
 test-style:
 	$(AST_GREP) test --config $(STYLE_CONFIG) --skip-snapshot-tests
@@ -46,11 +46,9 @@ check: lint doc test-style style-review
 
 lint:
 	cargo clippy --locked --all-targets --all-features -- -D warnings
-	cargo check --locked -p cellrate --lib --no-default-features
-	cargo check --locked -p cellrate --lib --no-default-features --features async-retry
 
 doc:
-	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib --features cellrate/std,cellrate/async-retry
+	RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib
 
 check-configs:
 	@cargo build --locked --bins -q; failed=0; \
@@ -67,17 +65,12 @@ check-examples: check-configs
 kani:
 	./scripts/kani.sh
 
-# Require a satisfiable model and no counterexample. Reject unknown or partial results.
-prove-cellrate:
-	@result=$$(z3 -smt2 crates/cellrate/proofs/budget.smt2) && \
-		printf '%s\n' "$$result" && test "$$result" = "$$(printf 'sat\nunsat')"
-
 fuzz:
 	./scripts/fuzz.sh build
 
 miri:
 	MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check -Zmiri-disable-isolation" \
-		$(NIGHTLY_CARGO) miri test --locked --lib --features cellrate/std,cellrate/async-retry
+		$(NIGHTLY_CARGO) miri test --locked --lib
 
 asan:
 	RUSTFLAGS="-Zsanitizer=address" cargo +nightly test --locked --lib --target "$$(rustc -vV | awk '/host:/ { print $$2 }')"

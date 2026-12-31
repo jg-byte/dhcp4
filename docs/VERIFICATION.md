@@ -70,10 +70,9 @@ updates can fail independently.
 
 ## Reproduction
 
-The [cellrate checks](../crates/cellrate/README.md#verification) cover
-per-key and grouped admission. Run `make prove-cellrate` with Z3 to check
-the arithmetic model. The [Rust properties](../crates/cellrate/tests/properties.rs)
-compare generated histories with an independent token bucket.
+The [server tests](../src/server/rate_limit/local_rate_limiter/tests.rs)
+exercise per-MAC and pool limits together. [Flowlimit](https://github.com/jg-byte/flowlimit#verification)
+checks the underlying rate arithmetic with Z3, Kani and property tests.
 
 [Client properties](../src/client/session/properties.rs) compare generated
 lease histories with a model of the last successful installation and check

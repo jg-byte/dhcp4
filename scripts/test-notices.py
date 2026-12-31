@@ -42,9 +42,16 @@ class NoticeTests(unittest.TestCase):
                 self.assertEqual(files["musl/COPYRIGHT"], musl.read_bytes())
                 self.assertIn(b"Rust Standard Library", files["rust/COPYRIGHT-library.html"])
                 self.assertIn(b"SQLite ", files["index.txt"])
-                covered = {path.split("/")[1] for path in files if path.endswith("/MIT.txt")
-                           and path.startswith("crates/")}
+                covered = {
+                    path.split("/")[1] for path in files
+                    if path.startswith("crates/") and path.endswith(("/MIT.txt", "/GPL-3.0-only.txt"))
+                }
                 self.assertEqual(covered, external_packages(target))
+                flowlimit = [
+                    data for name, data in files.items()
+                    if name.startswith("crates/flowlimit-") and name.endswith("/GPL-3.0-only.txt")
+                ]
+                self.assertEqual(flowlimit, [files["LICENSE"]])
                 self.assertTrue(any(name.endswith("/Unicode-3.0.txt") for name in files
                                     if name.startswith("crates/unicode-ident-")))
                 notices.write_bundle(self.path / arch, files)

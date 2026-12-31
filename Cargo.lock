@@ -31,13 +31,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellrate"
-version = "0.1.0"
-dependencies = [
- "proptest",
-]
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -111,8 +104,8 @@ dependencies = [
 name = "dhcp4"
 version = "0.4.0"
 dependencies = [
- "cellrate",
  "clap",
+ "flowlimit",
  "libc",
  "proptest",
  "rusqlite",
@@ -150,6 +143,11 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "flowlimit"
+version = "0.1.0"
+source = "git+https://github.com/jg-byte/flowlimit.git?rev=89aa4739841e2ed3be094c6ca34fcee1d7c71b56#89aa4739841e2ed3be094c6ca34fcee1d7c71b56"
 
 [[package]]
 name = "getrandom"

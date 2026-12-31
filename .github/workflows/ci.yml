@@ -96,9 +96,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Install the musl C compiler and Z3
+      - name: Install the musl C compiler
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools z3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,7 +115,7 @@ jobs:
         id: pnpm
         if: ${{ !cancelled() }}
         uses: jg-byte/actions/setup-pnpm@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
-      - name: Test the Rust style rules and scan the workspace
+      - name: Test the Rust style rules and scan the crate
         if: ${{ !cancelled() && steps.pnpm.outcome == 'success' }}
         run: make test-style style-review STYLE_FILTER=--format=github
       - name: Run Clippy
@@ -124,9 +124,6 @@ jobs:
       - name: Run Clippy for musl
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
-      - name: Verify the cellrate model
-        if: ${{ !cancelled() }}
-        run: make prove-cellrate
       - name: Build documentation
         if: ${{ !cancelled() }}
         run: make doc
