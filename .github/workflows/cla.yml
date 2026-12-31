@@ -1,0 +1,35 @@
+name: Contributor agreement
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Open pull request number to recheck
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  check:
+    name: Check acceptance comments
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && github.event.issue.state == 'open')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Serialize prompts and status updates for each pull request.
+    concurrency:
+      group: cla-${{ github.event.number || github.event.issue.number || inputs.number }}
+    steps:
+      - uses: jg-byte/actions/cla@e00d96d8a9660f4a5ca73b72ee61e09d24a63e35
+        with:
+          agreement: docs/CLA.md
+          pull-request: ${{ github.event.number || github.event.issue.number || inputs.number }}

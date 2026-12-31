@@ -1,16 +1,25 @@
 # Contributing to dhcp4
 
-Thank you for your interest in contributing to `dhcp4`.
+[Open an issue](https://github.com/jg-byte/dhcp4/issues/new/choose) to report a bug
+or suggest a feature. For network problems, include a minimal configuration
+and use synthetic addresses and client IDs.
+[Report vulnerabilities privately](SECURITY.md).
 
-## Contributor License Agreement
+## Pull requests
 
-To sign the [Contributor License Agreement](../docs/CLA.md), tick its box in your pull
-request. A maintainer checks this before merging. The agreement keeps the project
-available under [GPL-3.0-only](../LICENSE) as well as commercial licensing.
+Describe the change and how you tested it. For protocol changes, include
+a regression test or a packet example when possible.
 
-## Commits
+Every commit must be [cryptographically signed](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
+Use `git commit -S` or enable signing by default with `git config commit.gpgsign true`.
 
-Sign your commits. `main` accepts only signed commits.
+### First contribution
+
+You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
+maintainer sublicense your work under open-source and proprietary terms.
+GitHub Actions prompts you on your first pull request. If you agree,
+post `/cla accept v1.0` as a new comment. Each co-author accepts from
+their own account. You only need to do this once per version.
 
 ## Local Checks
 
@@ -183,3 +192,19 @@ reuse a matching tag and never moves an existing tag.
 Public releases require the verified archives and provenance bundles for both
 x86-64 and ARM64. Private releases include source and generated
 notes only.
+
+## Maintainer review
+
+The **Contributor agreement** check identifies the PR author, commit
+authors and co-authors. It verifies unedited commands by account ID on
+this PR and earlier PRs in this repository. The repository owner and
+Dependabot on its own updates are exempt.
+
+If the original comment is missing or edited, ask the author to post
+the command again. To recheck a PR, run the **Contributor agreement**
+workflow with its number.
+
+Before merging, confirm that the author list is complete and review any
+third-party licenses for both open-source and proprietary distribution.
+Ask authors to submit patches from issues through a pull request. Update
+the agreement version and acceptance command together when the terms change.
