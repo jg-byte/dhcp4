@@ -13,3 +13,13 @@ fn finds_an_accounts_own_group() {
         assert!(Account::find_in(passwd, refused).is_err(), "{refused}");
     }
 }
+
+#[test]
+fn service_accounts_reject_ids_that_would_skip_a_privilege_drop() {
+    let invalid = u32::MAX;
+    let passwd = format!(
+        "bad-user:x:{invalid}:985::/:/bin/false\nbad-group:x:992:{invalid}::/:/bin/false\n"
+    );
+    assert!(Account::find_in(&passwd, invalid).is_err());
+    assert!(Account::find_in(&passwd, 992).is_err());
+}

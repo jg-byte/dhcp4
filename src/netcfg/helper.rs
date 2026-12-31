@@ -308,6 +308,7 @@ fn keep_only_net_admin() -> io::Result<()> {
 /// socket, running as another user than `netHelper.helperUid`, no
 /// `CAP_NET_ADMIN`, or an interface that cannot be found.
 pub fn run_with(options: &ClientOptions) -> Result<(), Box<dyn Error>> {
+    options.validate()?;
     // First, before anything else opens a descriptor that could land on fd 3.
     let inherited = activation::inherited()?.ok_or(NO_LISTENER)?;
     serve(options, inherited)

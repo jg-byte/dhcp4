@@ -55,6 +55,12 @@ impl Account {
         if uid == 0 || gid == 0 {
             return Err(format!("the account with user ID {uid} belongs to root"));
         }
+        // setresuid and setresgid leave an ID unchanged for (uid_t)-1 or (gid_t)-1.
+        if uid == u32::MAX || gid == u32::MAX {
+            return Err(format!(
+                "invalid service account UID {uid} or GID {gid} in {PASSWD}"
+            ));
+        }
         Ok(Self { uid, gid })
     }
 

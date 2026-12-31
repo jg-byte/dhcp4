@@ -57,8 +57,8 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// Connecting or reading failed, or the helper is another user's, or
-    /// changes another interface or metric.
+    /// The settings are invalid, the connection failed, or the helper's user,
+    /// interface or metric differs from the configured value.
     pub fn connect(helper: &NetHelper, ifindex: IfIndex, metric: NonZeroU32) -> io::Result<Self> {
         if rustix::process::getuid().as_raw() != helper.client_uid {
             return Err(io::Error::new(
@@ -66,6 +66,9 @@ impl Remote {
                 "dhcp4c must run as netHelper.clientUid",
             ));
         }
+        helper
+            .validate()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let channel = seqpacket::connect_path_crediting(&helper.socket, TIMEOUT)?;
         let mut buf = [0; HELLO_LEN + 1];
         let (received, sender) = channel.recv_with_sender(&mut buf)?.ok_or_else(timed_out)?;
