@@ -44,14 +44,25 @@ impl Account {
     }
 
     fn find_in(passwd: &str, uid: u32) -> Result<Self, String> {
-        let gid = passwd
-            .lines()
-            .find_map(|line| {
-                let mut ids = line.split(':').skip(2).map(str::parse::<u32>);
-                (ids.next()?.ok()? == uid).then(|| ids.next()?.ok())
-            })
-            .flatten()
-            .ok_or_else(|| format!("no account with user ID {uid} in {PASSWD}"))?;
+        for line in passwd.lines() {
+            // The first four fields are name, password, UID and primary GID.
+            let mut fields = line.split(':');
+            let account_uid: Option<u32> = fields.nth(2).and_then(|field| field.parse().ok());
+            if account_uid != Some(uid) {
+                continue;
+            }
+
+            // A malformed entry must not fall through to another account with the same UID.
+            let gid = fields
+                .next()
+                .and_then(|field| field.parse().ok())
+                .ok_or_else(|| format!("invalid primary GID for user ID {uid} in {PASSWD}"))?;
+            return Self::try_new(uid, gid);
+        }
+        Err(format!("no account with user ID {uid} in {PASSWD}"))
+    }
+
+    fn try_new(uid: u32, gid: u32) -> Result<Self, String> {
         if uid == 0 || gid == 0 {
             return Err(format!("the account with user ID {uid} belongs to root"));
         }

@@ -20,6 +20,25 @@ fn finds_an_accounts_own_group() {
 }
 
 #[test]
+fn malformed_primary_group_stops_at_the_first_matching_account() {
+    for entry in [
+        "bad:x:992",
+        "bad:x:992:",
+        "bad:x:992:invalid",
+        "bad:x:992:4294967296",
+    ] {
+        let passwd = format!("{entry}\nother:x:992:985::/:/bin/false\n");
+        let error = Account::find_in(&passwd, 992).expect_err("invalid group");
+        assert!(
+            error.contains("invalid primary GID"),
+            "{entry} produced {error}"
+        );
+        let missing = Account::find_in(&passwd, 993).expect_err("missing account");
+        assert!(missing.contains("no account"), "{missing}");
+    }
+}
+
+#[test]
 fn service_accounts_reject_ids_that_would_skip_a_privilege_drop() {
     let invalid = u32::MAX;
     let passwd = format!(
