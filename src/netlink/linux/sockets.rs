@@ -100,8 +100,10 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
         return Err(mismatch("not a UDP socket".into()));
     }
     // Before the address: connecting also narrows the local address.
-    if net::getpeername(&fd).is_ok() {
-        return Err(mismatch("connected to a single peer".into()));
+    match net::getpeername(&fd) {
+        Err(Errno::NOTCONN) => {}
+        Ok(_) => return Err(mismatch("connected to a single peer".into())),
+        Err(e) => return Err(e.into()),
     }
     let expected = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
     let local = SocketAddrV4::try_from(net::getsockname(&fd)?)
@@ -223,10 +225,13 @@ pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::
     })
 }
 
-/// Check that `fd` carries exactly the receive filter `expected`, locked, so
-/// that it cannot be removed, replaced, or escaped by rebinding the socket.
+/// Check that `fd` carries exactly the receive filter `expected` and that
+/// it cannot be removed or replaced.
 fn check_locked_filter(fd: &OwnedFd, expected: &[FilterInsn]) -> io::Result<()> {
     let mismatch = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_owned());
+    // A launcher may still hold another descriptor for this socket. Only
+    // trust a program read after the kernel has made the filter immutable.
+    let locked = sys::filter_locked(fd.as_fd())?;
     let filter = sys::socket_filter(fd.as_fd())?;
     if filter.is_empty() {
         return Err(mismatch("has no receive filter (SO_ATTACH_FILTER)"));
@@ -234,7 +239,7 @@ fn check_locked_filter(fd: &OwnedFd, expected: &[FilterInsn]) -> io::Result<()> 
     if filter != expected {
         return Err(mismatch("unexpected receive filter"));
     }
-    if !sys::filter_locked(fd.as_fd())? {
+    if !locked {
         return Err(mismatch(
             "its receive filter is not locked (SO_LOCK_FILTER)",
         ));
@@ -432,3 +437,6 @@ impl BoundPacketSocket {
         net::send(&self.fd, frame, SendFlags::empty()).map_err(io::Error::from)
     }
 }
+
+#[cfg(test)]
+mod tests;

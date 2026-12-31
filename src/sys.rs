@@ -45,8 +45,8 @@ pub(crate) fn random_u32() -> io::Result<u32> {
 /// ARM64 kernels that enforce control-flow integrity.
 pub(crate) fn boot_time() -> io::Result<Duration> {
     let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
+        tv_sec: -1,
+        tv_nsec: -1,
     };
     // SAFETY: `ts` is writable for the duration of the call.
     if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) } != 0 {
@@ -121,6 +121,8 @@ pub(crate) fn bind_to_device(fd: BorrowedFd<'_>, iface: &IfaceName) -> io::Resul
 
 /// The device `fd` is bound to with `SO_BINDTODEVICE`, or an empty name if none.
 pub(crate) fn bound_device(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
+    use std::ffi::CStr;
+
     let mut buf = [0u8; libc::IFNAMSIZ];
     let mut len = libc::socklen_t::try_from(buf.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "IFNAMSIZ out of range"))?;
@@ -138,17 +140,21 @@ pub(crate) fn bound_device(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    let name = &buf[..usize::try_from(len).unwrap_or(0).min(buf.len())];
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    Ok(name[..end].to_vec())
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let written = usize::try_from(len).map_err(io::Error::other)?;
+    let bytes = buf.get(..written).ok_or(io::ErrorKind::InvalidData)?;
+    let name = CStr::from_bytes_with_nul(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(name.to_bytes().to_vec())
 }
 
 /// The interface index `fd` is bound to (`SO_BINDTODEVICE` or `SO_BINDTOIFINDEX`),
 /// or 0 if none.
 pub(crate) fn bound_ifindex(fd: BorrowedFd<'_>) -> io::Result<u32> {
-    let mut index: libc::c_int = 0;
-    let mut len = libc::socklen_t::try_from(size_of::<libc::c_int>())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "c_int too large"))?;
+    let mut index: libc::c_int = -1;
+    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+    let mut len = size;
     // SAFETY: `fd` is a live descriptor; `index` is writable for `len` bytes and
     // `len` is a valid in/out length the kernel updates to the bytes written.
     let rc = unsafe {
@@ -162,6 +168,9 @@ pub(crate) fn bound_ifindex(fd: BorrowedFd<'_>) -> io::Result<u32> {
     };
     if rc < 0 {
         return Err(io::Error::last_os_error());
+    }
+    if len != size {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     u32::try_from(index)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative interface index"))
@@ -204,15 +213,18 @@ pub(crate) fn packet_name(fd: BorrowedFd<'_>) -> io::Result<PacketName> {
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    let written = usize::try_from(len).unwrap_or(0).min(size);
+    let written = usize::try_from(len).map_err(io::Error::other)?;
     let header = std::mem::offset_of!(libc::sockaddr_ll, sll_addr);
-    if written < header || libc::c_int::from(sll.sll_family) != libc::AF_PACKET {
+    if written > size || written != header + usize::from(sll.sll_halen) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if libc::c_int::from(sll.sll_family) != libc::AF_PACKET {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not an AF_PACKET socket address",
         ));
     }
-    let mac = (sll.sll_halen == 6 && written >= header + 6).then(|| {
+    let mac = (sll.sll_halen == 6).then(|| {
         let a = sll.sll_addr;
         [a[0], a[1], a[2], a[3], a[4], a[5]]
     });
@@ -350,8 +362,9 @@ pub(crate) fn lock_filter(fd: BorrowedFd<'_>) -> io::Result<()> {
 
 /// Whether `fd`'s filter is locked (`SO_LOCK_FILTER`).
 pub(crate) fn filter_locked(fd: BorrowedFd<'_>) -> io::Result<bool> {
-    let mut value: libc::c_int = 0;
-    let mut len = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+    let mut value: libc::c_int = -1;
+    let size = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+    let mut len = size;
     // SAFETY: `fd` is live; `value` is writable for `len` bytes.
     let rc = unsafe {
         libc::getsockopt(
@@ -365,7 +378,14 @@ pub(crate) fn filter_locked(fd: BorrowedFd<'_>) -> io::Result<bool> {
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(value != 0)
+    if len != size {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
 }
 
 /// The classic BPF program attached to `fd`, empty if none.
@@ -390,6 +410,9 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
     if wanted == 0 {
         return Ok(Vec::new());
     }
+    if wanted > usize::try_from(libc::BPF_MAXINSNS).map_err(io::Error::other)? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let empty = libc::sock_filter {
         code: 0,
         jt: 0,
@@ -411,7 +434,9 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    program.truncate(usize::try_from(count).unwrap_or(0));
+    if usize::try_from(count).map_err(io::Error::other)? != wanted {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok(program
         .iter()
         .map(|insn| FilterInsn {
