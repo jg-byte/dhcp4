@@ -30,18 +30,22 @@ proprietary licenses.
 Recipients receive copyright permissions under the license accompanying
 their copy of dhcp4.
 
-## Patents
+## Patent license
 
-You grant the maintainer and recipients of dhcp4 a perpetual, worldwide,
-nonexclusive, royalty-free patent license to make, have made, use, offer
-for sale, sell, import and otherwise transfer dhcp4. This grant covers
-only claims you can license that your contribution necessarily infringes
-alone or in combination with the project as it stood when you submitted it.
+You grant the maintainer and each recipient of dhcp4 a perpetual,
+worldwide, nonexclusive, irrevocable, royalty-free patent license to
+make, have made, use, offer for sale, sell, import and otherwise
+transfer dhcp4.
 
-This patent license is irrevocable with one exception. If a licensee files
-a lawsuit, cross-claim or counterclaim alleging direct or contributory
-patent infringement by your contribution or dhcp4, the patent licenses
-you grant that licensee under this agreement terminate on filing.
+The license covers only patent claims that you have the right to license
+and that your contribution necessarily infringes, either alone or in
+combination with dhcp4 as it existed when you submitted the contribution.
+
+### Termination for patent litigation
+
+A licensee's patent rights under this agreement terminate when that
+licensee files a lawsuit, cross-claim or counterclaim alleging direct or
+contributory patent infringement by dhcp4 or by your contribution.
 
 ## Transfer
 
@@ -57,11 +61,12 @@ for a particular purpose.
 
 ## Acceptance
 
-On each pull request, every external author, including each co-author,
-accepts by posting the following statement as a new, unedited comment
-from their own GitHub account.
+Accept once per version of this agreement. On your first dhcp4 pull
+request, post the following statement as a new, unedited comment from
+your own GitHub account. Each co-author accepts individually.
 
 > I accept the dhcp4 Contributor License Agreement v1.0.
 
-Your acceptance covers your contributions in that pull request. Changes
-to this agreement leave rights already granted in effect.
+Your acceptance covers that pull request and your future contributions to
+dhcp4 under this version. Revised terms require separate acceptance
+and leave rights already granted in effect.

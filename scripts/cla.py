@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check the current PR conversation against the authors GitHub identifies."""
+"""Check each external author's acceptance of the current agreement."""
 
 import json
 import os
@@ -22,7 +22,7 @@ query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
           commit {
             authors(first: 100) {
               totalCount
-              nodes { user { id } }
+              nodes { user { id login } }
             }
           }
         }
@@ -51,7 +51,7 @@ def github(*args):
     return json.loads(subprocess.check_output(["gh", *args]))
 
 
-def pages(query, repository, number, head):
+def pages(query, repository, number, head=None):
     owner, repo = repository.split("/")
     results = github(
         "api",
@@ -67,13 +67,13 @@ def pages(query, repository, number, head):
         raise RuntimeError("GitHub returned no pages.")
     for page in results:
         project = page["data"]["repository"]
-        if project["pullRequest"]["headRefOid"] != head:
+        if head is not None and project["pullRequest"]["headRefOid"] != head:
             raise RuntimeError("PR changed during the check. Check the latest revision.")
         yield project
 
 
 def required_authors(projects):
-    authors = set()
+    authors = {}
     exempt = set()
     for project in projects:
         pr = project["pullRequest"]
@@ -83,7 +83,7 @@ def required_authors(projects):
         exempt.add(project["owner"]["id"])
         if author["__typename"] == "Bot" and author["login"] == "dependabot":
             exempt.add(author["id"])
-        authors.add(author["id"])
+        authors[author["id"]] = author["login"]
         if not pr["commits"]["nodes"]:
             raise ValueError("No commits found on the pull request.")
         for node in pr["commits"]["nodes"]:
@@ -92,12 +92,13 @@ def required_authors(projects):
             if not entries["nodes"] or len(entries["nodes"]) != entries["totalCount"]:
                 raise ValueError("GitHub did not return all commit authors.")
             for entry in entries["nodes"]:
-                if not entry["user"]:
+                user = entry["user"]
+                if not user:
                     raise ValueError("Link each commit author's email to a GitHub account.")
-                authors.add(entry["user"]["id"])
+                authors[user["id"]] = user["login"]
     if not authors:
         raise ValueError("GitHub returned no authors.")
-    return authors - exempt
+    return {account: login for account, login in authors.items() if account not in exempt}
 
 
 def acceptances(projects):
@@ -108,6 +109,41 @@ def acceptances(projects):
                 continue
             if author := comment["author"]:
                 yield author["id"]
+
+
+def missing_authors(repository, number, head):
+    authors = required_authors(pages(AUTHORS, repository, number, head))
+    if not authors:
+        return set()
+
+    accepted = set(acceptances(pages(COMMENTS, repository, number, head)))
+    checked = {number}
+    for account, login in authors.items():
+        if account in accepted:
+            continue
+        # Search can match a different person's comment on the same PR.
+        # Only an original comment from the account's stable ID counts.
+        candidates = github(
+            "search",
+            "prs",
+            f'"{STATEMENT}"',
+            f"--repo={repository}",
+            f"--commenter={login}",
+            "--match=comments",
+            "--sort=created",
+            "--order=asc",
+            "--limit=1000",
+            "--json=number",
+        )
+        for candidate in candidates:
+            previous = candidate["number"]
+            if previous in checked:
+                continue
+            checked.add(previous)
+            accepted.update(acceptances(pages(COMMENTS, repository, previous)))
+            if account in accepted:
+                break
+    return authors.keys() - accepted
 
 
 def check(repository, number):
@@ -139,16 +175,13 @@ def check(repository, number):
 
     report("pending", "Checking contributor acceptance")
     try:
-        missing = required_authors(pages(AUTHORS, repository, number, head))
-        if missing:
-            comments = pages(COMMENTS, repository, number, head)
-            missing.difference_update(acceptances(comments))
+        missing = missing_authors(repository, number, head)
     except ValueError as error:
         report("failure", str(error))
         return
 
     if missing:
-        report("failure", f"Each external author must comment: {STATEMENT}")
+        report("failure", f'First contribution? Post "{STATEMENT}" as a new PR comment.')
     else:
         report("success", "No outstanding contributor agreements")
 

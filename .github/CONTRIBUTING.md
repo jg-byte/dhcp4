@@ -10,21 +10,19 @@ and use synthetic addresses and client IDs.
 Describe the change and how you tested it. For protocol changes, include
 a regression test or a packet example when possible.
 
-You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
-maintainer distribute and sublicense your work under open-source and
-proprietary licenses.
+Every commit must be [cryptographically signed](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
+Use `git commit -S` or enable signing by default with `git config commit.gpgsign true`.
 
-To accept, post the following comment on each pull request. Each external
-author, including each co-author, posts it from their own account.
+### First contribution
+
+You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
+maintainer sublicense your work under open-source and proprietary terms.
+If you agree, post this comment on your first pull request.
 
 > I accept the dhcp4 Contributor License Agreement v1.0.
 
-Use the PR conversation. The check ignores edited comments and code
-reviews. If you make a typo, post a new comment.
-
-## Commits
-
-Sign your commits. `main` accepts only signed commits.
+Each co-author accepts once from their own account. The check recognizes
+your comment on later dhcp4 pull requests under the same terms.
 
 ## Local Checks
 
@@ -198,11 +196,13 @@ notes only.
 
 ## Maintainer review
 
-The `Contributor agreement` status checks the pull request author and all
-commit authors, including `Co-authored-by` entries. The repository owner
-and Dependabot on its own updates are exempt. New commits and changes to
-the conversation trigger a fresh check. To recheck an existing PR, run
-the **Contributor agreement** workflow with its PR number.
+The `Contributor agreement` check looks for an unedited acceptance comment
+from each external author, including `Co-authored-by` entries. It checks
+this pull request first, then earlier pull requests in this repository.
+The owner and Dependabot on its own updates are exempt.
+
+If a previous comment is missing or edited, ask for a fresh comment.
+To recheck a PR, run the **Contributor agreement** workflow with its number.
 
 Before merging, confirm that the author list is complete and review any
 third-party licenses for both open-source and proprietary distribution.
