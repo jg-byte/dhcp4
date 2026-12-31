@@ -14,9 +14,13 @@ fn finds_an_accounts_own_group() {
             gid: Gid::from_raw(985),
         })
     );
-    for refused in [0, 7, 985] {
-        assert!(Account::find_in(passwd, refused).is_err(), "{refused}");
-    }
+    assert!(Account::find_in(passwd, 0).is_err(), "root must be refused");
+    assert!(
+        Account::find_in(passwd, 7).is_err(),
+        "root's group must be refused"
+    );
+    let missing = Account::find_in(passwd, 985).expect_err("a group ID cannot identify a user");
+    assert!(missing.contains("no account"), "expected a missing account");
 }
 
 #[test]
@@ -31,10 +35,8 @@ fn malformed_primary_group_stops_at_the_first_matching_account() {
         let error = Account::find_in(&passwd, 992).expect_err("invalid group");
         assert!(
             error.contains("invalid primary GID"),
-            "{entry} produced {error}"
+            "the first matching account must report a malformed primary group"
         );
-        let missing = Account::find_in(&passwd, 993).expect_err("missing account");
-        assert!(missing.contains("no account"), "{missing}");
     }
 }
 
