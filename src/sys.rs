@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The system calls that need `unsafe`: clocks, random numbers, sockets and
-//! their options, credentials, signals and seccomp. Every other module in
-//! `dhcp4` denies `unsafe_code`.
+//! Linux system calls for clocks, sockets, credentials, signals and seccomp.
+//! Use safe rustix APIs where available. The libc calls here cover Linux
+//! options and data layouts the safe APIs cannot express.
 #![expect(unsafe_code)]
 
 use std::io;
 use std::marker::PhantomData;
-use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::time::Duration;
@@ -45,13 +44,14 @@ pub(crate) fn random_u32() -> io::Result<u32> {
 /// Use libc's typed entry point. The rustix vDSO dispatch traps on
 /// ARM64 kernels that enforce control-flow integrity.
 pub(crate) fn boot_time() -> io::Result<Duration> {
-    let mut ts = MaybeUninit::uninit();
-    // SAFETY: clock_gettime writes one complete timespec on success.
-    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, ts.as_mut_ptr()) } != 0 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is writable for the duration of the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the call above succeeded.
-    let ts = unsafe { ts.assume_init() };
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid CLOCK_BOOTTIME");
     let secs = u64::try_from(ts.tv_sec).map_err(|_| invalid())?;
     let nanos = u32::try_from(ts.tv_nsec).map_err(|_| invalid())?;
@@ -167,6 +167,18 @@ pub(crate) fn bound_ifindex(fd: BorrowedFd<'_>) -> io::Result<u32> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative interface index"))
 }
 
+fn empty_packet_address() -> libc::sockaddr_ll {
+    libc::sockaddr_ll {
+        sll_family: 0,
+        sll_protocol: 0,
+        sll_ifindex: 0,
+        sll_hatype: 0,
+        sll_pkttype: 0,
+        sll_halen: 0,
+        sll_addr: [0; 8],
+    }
+}
+
 /// What `getsockname` reports for an `AF_PACKET` socket (see `packet(7)`).
 pub(crate) struct PacketName {
     /// The interface it is bound to, or 0 if none.
@@ -185,16 +197,13 @@ pub(crate) fn packet_name(fd: BorrowedFd<'_>) -> io::Result<PacketName> {
     let size = size_of::<libc::sockaddr_ll>();
     let mut len = libc::socklen_t::try_from(size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sockaddr_ll too large"))?;
-    let mut sll = MaybeUninit::<libc::sockaddr_ll>::zeroed();
+    let mut sll = empty_packet_address();
     // SAFETY: `fd` is a live descriptor; `sll` is writable for `len` bytes and
     // `len` is a valid in/out length the kernel updates to the address length.
-    let rc = unsafe { libc::getsockname(fd.as_raw_fd(), sll.as_mut_ptr().cast(), &raw mut len) };
+    let rc = unsafe { libc::getsockname(fd.as_raw_fd(), (&raw mut sll).cast(), &raw mut len) };
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: an all-zero `sockaddr_ll` is valid (integer fields only), and the
-    // kernel wrote at most `size` bytes of a `sockaddr_ll` over it.
-    let sll = unsafe { sll.assume_init() };
     let written = usize::try_from(len).unwrap_or(0).min(size);
     let header = std::mem::offset_of!(libc::sockaddr_ll, sll_addr);
     if written < header || libc::c_int::from(sll.sll_family) != libc::AF_PACKET {
@@ -265,13 +274,14 @@ pub(crate) fn bind_packet_iface(
             "invalid interface index 0",
         ));
     }
-    // SAFETY: an all-zero `sockaddr_ll` is valid: it has only integer fields.
-    let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
-    sll.sll_family = libc::sa_family_t::try_from(libc::AF_PACKET)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "AF_PACKET out of range"))?;
-    sll.sll_protocol = protocol_be;
-    sll.sll_ifindex = i32::try_from(ifindex)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ifindex exceeds i32::MAX"))?;
+    let sll = libc::sockaddr_ll {
+        sll_family: libc::sa_family_t::try_from(libc::AF_PACKET)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "AF_PACKET out of range"))?,
+        sll_protocol: protocol_be,
+        sll_ifindex: i32::try_from(ifindex)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "ifindex exceeds i32::MAX"))?,
+        ..empty_packet_address()
+    };
     // SAFETY: `fd` is an open `AF_PACKET` socket; `&raw const sll` points to a
     // valid initialized `libc::sockaddr_ll` of size `len`.
     let rc = unsafe { libc::bind(fd.as_raw_fd(), (&raw const sll).cast(), len) };
@@ -469,30 +479,45 @@ pub(crate) fn enable_packet_auxdata(fd: BorrowedFd<'_>) -> io::Result<()> {
 /// Linux reports PID 0 when the peer is in a sibling PID namespace. Keep
 /// the kernel's signed pid_t in libc::ucred: rustix::UCred requires a nonzero Pid.
 pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<u32> {
-    let mut cred = MaybeUninit::<libc::ucred>::uninit();
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let size = libc::socklen_t::try_from(size_of::<libc::ucred>()).map_err(io::Error::other)?;
     let mut len = size;
     // SAFETY: getsockopt writes at most size bytes to the live ucred. Only
     // inspect the result after a successful, full-length write.
-    unsafe {
-        if libc::getsockopt(
+    let rc = unsafe {
+        libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
             libc::SO_PEERCRED,
-            cred.as_mut_ptr().cast(),
+            (&raw mut cred).cast(),
             &raw mut len,
-        ) < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        if len != size {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(cred.assume_init().uid)
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
     }
+    if len != size {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(cred.uid)
+}
+
+// SAFETY: CMSG_LEN(0) only calculates the aligned header size.
+const CONTROL_HEADER_LEN: usize = unsafe { libc::CMSG_LEN(0) } as usize;
+
+// musl's msghdr has private padding fields, so a struct literal cannot
+// initialize it on both libc targets.
+fn empty_message() -> libc::msghdr {
+    // SAFETY: All fields are integers or raw pointers that may be null.
+    unsafe { std::mem::zeroed() }
 }
 
 /// Read the sender of a SOCK_SEQPACKET message across PID namespaces.
+/// As in [`peer_uid`], the sender's PID can be zero.
 /// Only accept complete credentials. Close any unsolicited descriptors.
 pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize, Option<u32>)> {
     // Align for cmsghdr and reserve only the space needed for credentials.
@@ -502,59 +527,72 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
         iov_len: buf.len(),
     };
     let mut control = [0usize; WORDS];
-    // SAFETY: the iovec and aligned control storage outlive recvmsg. Linux
-    // constructs the headers and delivers owned fds for SCM_RIGHTS. Inspect
-    // only complete kernel-supplied payloads within the returned control data.
-    unsafe {
-        let mut msg: libc::msghdr = std::mem::zeroed();
-        msg.msg_iov = &raw mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        #[allow(clippy::useless_conversion)]
-        {
-            msg.msg_controllen = std::mem::size_of_val(&control)
-                .try_into()
-                .map_err(io::Error::other)?;
-        }
-        let n = usize::try_from(libc::recvmsg(
+    let mut msg = empty_message();
+    msg.msg_iov = &raw mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    #[allow(clippy::useless_conversion)]
+    {
+        msg.msg_controllen = std::mem::size_of_val(&control)
+            .try_into()
+            .map_err(io::Error::other)?;
+    }
+    // SAFETY: The iovec and both writable buffers stay live for the call.
+    // The control buffer is word-aligned and its length is in bytes.
+    let received = unsafe {
+        libc::recvmsg(
             fd.as_raw_fd(),
             &raw mut msg,
             libc::MSG_TRUNC | libc::MSG_CMSG_CLOEXEC,
-        ))
-        .map_err(|_| io::Error::last_os_error())?;
-        let mut sender = None;
-        let mut invalid = msg.msg_flags & libc::MSG_CTRUNC != 0;
-        let mut hdr = libc::CMSG_FIRSTHDR(&raw const msg);
-        while !hdr.is_null() {
-            let data = libc::CMSG_DATA(hdr);
-            #[allow(
-                clippy::unnecessary_cast,
-                reason = "socklen_t on musl, size_t on glibc"
-            )]
-            let len = (*hdr).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
-            match ((*hdr).cmsg_level, (*hdr).cmsg_type) {
-                (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) if len == size_of::<libc::ucred>() => {
-                    sender = Some(data.cast::<libc::ucred>().read_unaligned().uid);
-                }
-                (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
-                    invalid = true;
-                    for index in 0..len / size_of::<libc::c_int>() {
-                        drop(OwnedFd::from_raw_fd(
-                            data.add(index * size_of::<libc::c_int>())
-                                .cast::<libc::c_int>()
-                                .read_unaligned(),
-                        ));
-                    }
-                }
-                _ => {}
+        )
+    };
+    let n = usize::try_from(received).map_err(|_| io::Error::last_os_error())?;
+
+    // Even a truncated message can deliver descriptors that we must close.
+    let mut sender = None;
+    let mut invalid = msg.msg_flags & libc::MSG_CTRUNC != 0;
+    // SAFETY: recvmsg populated `msg` and its aligned control buffer.
+    let mut hdr = unsafe { libc::CMSG_FIRSTHDR(&raw const msg) };
+    // SAFETY: The CMSG helpers return null or an aligned header in `control`,
+    // which stays live and unchanged throughout the loop.
+    while let Some(header) = unsafe { hdr.as_ref() } {
+        // SAFETY: `hdr` points to a complete kernel-supplied header.
+        let data = unsafe { libc::CMSG_DATA(hdr) };
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "socklen_t on musl, size_t on glibc"
+        )]
+        let len = (header.cmsg_len as usize)
+            .checked_sub(CONTROL_HEADER_LEN)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        match (header.cmsg_level, header.cmsg_type) {
+            (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) if len == size_of::<libc::ucred>() => {
+                // SAFETY: The kernel supplied exactly one complete ucred.
+                let credentials = unsafe { data.cast::<libc::ucred>().read_unaligned() };
+                sender = Some(credentials.uid);
             }
-            hdr = libc::CMSG_NXTHDR(&raw const msg, hdr);
+            (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+                invalid = true;
+                // SAFETY: Linux reported the bytes it copied into the live
+                // control buffer. The payload need not be aligned for c_int.
+                let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+                let (slots, _) = bytes.as_chunks::<{ size_of::<libc::c_int>() }>();
+                for &slot in slots {
+                    let raw = libc::c_int::from_ne_bytes(slot);
+                    // SAFETY: Each complete SCM_RIGHTS entry transfers ownership
+                    // of a new descriptor. We consume each entry exactly once.
+                    drop(unsafe { OwnedFd::from_raw_fd(raw) });
+                }
+            }
+            _ => {}
         }
-        if invalid {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok((n, sender))
+        // SAFETY: `hdr` belongs to this message and its length came from Linux.
+        hdr = unsafe { libc::CMSG_NXTHDR(&raw const msg, hdr) };
     }
+    if invalid {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((n, sender))
 }
 
 /// Linux delivers PACKET_AUXDATA in the first control message. Use typed
@@ -598,9 +636,7 @@ impl PacketControl {
 }
 
 const _: () = {
-    // SAFETY: CMSG_LEN(0) only calculates the aligned header size.
-    let header = unsafe { libc::CMSG_LEN(0) } as usize;
-    assert!(std::mem::offset_of!(PacketControl, data) == header);
+    assert!(std::mem::offset_of!(PacketControl, data) == CONTROL_HEADER_LEN);
     assert!(
         size_of::<PacketControl>() >= PacketControl::LENGTH.next_multiple_of(size_of::<usize>())
     );
@@ -613,8 +649,7 @@ pub(crate) fn recv_packet(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usi
         iov_len: buf.len(),
     };
     let mut control = PacketControl::empty();
-    // SAFETY: zero is valid for an empty msghdr.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut msg = empty_message();
     msg.msg_iov = &raw mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = (&raw mut control).cast();

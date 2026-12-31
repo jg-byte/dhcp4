@@ -214,8 +214,10 @@ fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
 
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 
-    for count in [1, 16] {
+    // A complete credential must not hide truncated descriptor data.
+    for (count, pass_credentials) in [(1, false), (16, false), (1, true)] {
         let (tx, rx) = channels();
+        rustix::net::sockopt::set_socket_passcred(&rx, pass_credentials).unwrap();
         let (offered, peer) = channels();
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(16))];
         let mut control = SendAncillaryBuffer::new(&mut space);
@@ -228,10 +230,11 @@ fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         // EOF is observable only after the last copy of the socket has closed.
         assert_eq!(peer.recv(&mut [0]).unwrap(), Some(Received::Closed));
+        let sender = pass_credentials.then(|| rustix::process::getuid().as_raw());
         assert!(tx.send(b"ok").unwrap());
         assert_eq!(
             rx.recv_with_sender(&mut [0; 2]).unwrap(),
-            Some((Received::Message(2), None))
+            Some((Received::Message(2), sender))
         );
     }
 }
