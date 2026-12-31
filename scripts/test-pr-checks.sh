@@ -33,7 +33,7 @@ expect_checks '' docs/CONFIGURATION.md
 expect_checks 'codeql=true' src/server.rs
 expect_checks 'codeql=true' fuzz/Cargo.lock
 expect_checks 'codeql=true' .github/workflows/ci.yml
-expect_checks 'codeql=true' .github/actions/cargo-cache/action.yml
+expect_checks 'codeql=true' .github/actions/example/action.yml
 expect_checks 'codeql=true nix=true' .github/actions/rootless/action.yml
 expect_checks 'codeql=true nix=true' .github/actions/static/action.yml
 expect_checks 'nix=true' rust-toolchain.toml
