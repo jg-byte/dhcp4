@@ -58,23 +58,12 @@ jobs:
             git show "$BASE:Cargo.toml" > "$RUNNER_TEMP/base-Cargo.toml"
             python3 scripts/check-version.py "$RUNNER_TEMP/base-Cargo.toml"
           fi
-      - name: Download actionlint and verify its checksum
-        env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o actionlint.tar.gz \
-            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  actionlint.tar.gz" | sha256sum --check
-          tar -xzf actionlint.tar.gz actionlint
+      - uses: jg-byte/actions/actionlint@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Lint and test
         run: |
           shellcheck scripts/*.sh
           python3 -m py_compile scripts/*.py
           bash scripts/test-pr-checks.sh
-          python3 scripts/test-test-report.py
-          "$RUNNER_TEMP/actionlint"
 
   codeql:
     needs: scripts
@@ -115,25 +104,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Reuse compiled dependencies
-        uses: ./.github/actions/cargo-cache
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Check formatting
         run: |
           make check-fmt || {
             echo "::error title=Formatting::Run 'make fmt' and commit the result."
             exit 1
           }
-      - name: Test the Rust style rules and scan the workspace
+      - name: Set up pnpm
+        id: pnpm
         if: ${{ !cancelled() }}
-        env:
-          VERSION: 12.30.1
-          SHA256: 49bb526fbc273538be733746d044ac016f20b12c74bf57dd35f5296c433ca2c2
-        run: |
-          tools=$(mktemp -d "$RUNNER_TEMP/pnpm.XXXXXXXX")
-          curl -fsSL --retry 3 -o "$tools/pnpm.tar.gz" \
-            "https://github.com/pnpm/pnpm/releases/download/v$VERSION/pnpm-linux-x64.tar.gz"
-          echo "$SHA256  $tools/pnpm.tar.gz" | sha256sum --check
-          tar -xzf "$tools/pnpm.tar.gz" -C "$tools"
-          PATH="$tools:$PATH" make test-style style-review STYLE_FILTER=--format=github
+        uses: jg-byte/actions/setup-pnpm@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
+      - name: Test the Rust style rules and scan the workspace
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' }}
+        run: make test-style style-review STYLE_FILTER=--format=github
       - name: Run Clippy
         if: ${{ !cancelled() }}
         run: make lint
@@ -157,7 +141,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Reuse compiled dependencies
-        uses: ./.github/actions/cargo-cache
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
+      - uses: jg-byte/actions/cargo-test@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Run the tests
         run: make test
       - name: Check the example configurations
@@ -179,11 +164,12 @@ jobs:
         shell: bash
         run: sudo install -d -m 755 -o "$USER" "$CARGO_TARGET_DIR"
       - name: Reuse compiled dependencies
-        uses: ./.github/actions/cargo-cache
+        uses: jg-byte/actions/cargo-cache@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
         with:
           target: /srv/dhcp4-target
       - name: Require rootless Podman
-        uses: ./.github/actions/rootless
+        uses: jg-byte/actions/rootless-podman@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
+      - uses: jg-byte/actions/cargo-test@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd
       - name: Run the network tests
         # Podman maps the service IDs before setpriv locks down the test process.
         shell: bash

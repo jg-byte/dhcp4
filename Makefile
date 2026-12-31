@@ -15,15 +15,15 @@ build-static:
 	cargo build --release --locked --target $(MUSL_TARGET)
 
 test:
-	python3 scripts/test-report.py -- cargo test --locked --features cellrate/std,cellrate/async-retry
+	@$(CARGO_TEST_REPORT) cargo test --locked --features cellrate/std,cellrate/async-retry
 
 # Runs the network tests, or those matching TEST, with rootless Podman.
+test-veth: export TEST_REPORT_TITLE = Network tests
+test-veth: export TEST_REPORT_RERUN = make test-veth TEST={test}
 test-veth:
 	DHCP4_REQUIRE_PRIVILEGED_TESTS=1 \
 	CARGO_TARGET_$(shell rustc -vV | awk '/host:/ { print $$2 }' | tr a-z- A-Z_)_RUNNER='podman unshare unshare --net --mount --pid --fork --mount-proc setpriv --no-new-privs' \
-		python3 scripts/test-report.py --title "Network tests" \
-		--rerun "make test-veth TEST={test}" -- \
-		cargo test --locked --test linux_veth $(TEST)
+		$(CARGO_TEST_REPORT) cargo test --locked --test linux_veth $(TEST)
 
 test-musl:
 	cargo test --locked --target $(MUSL_TARGET)
