@@ -137,3 +137,27 @@ message: Use stable Rust features.
 rule:
   kind: attribute
   has: { kind: identifier, regex: '^feature$' }
+---
+id: unsafe-outside-sys
+language: Rust
+severity: error
+files: ['src/**/*.rs']
+ignores: ['src/sys/**/*.rs']
+message: Keep unsafe code exceptions in the private sys leaf modules.
+rule:
+  kind: attribute
+  all:
+    - has: { kind: identifier, regex: '^(allow|expect|warn)$', stopBy: end }
+    - has: { kind: identifier, regex: '^unsafe_code$', stopBy: end }
+---
+id: sys-unsafe-reason
+language: Rust
+severity: error
+files: ['src/sys/**/*.rs']
+message: Explain why this file needs unsafe code in its own file-level expect attribute.
+rule:
+  kind: source_file
+  has: { kind: unsafe_block, stopBy: end }
+  not:
+    has:
+      pattern: '#![expect(unsafe_code, reason = $REASON)]'

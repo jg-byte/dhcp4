@@ -155,10 +155,13 @@ fn peer_and_message_uids_survive_pid_namespaces() {
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(peer.uid, uid);
         sockopt::set_socket_passcred(&peer.channel, true).unwrap();
-        assert_eq!(
-            peer.channel.recv_with_sender(&mut [0; 1]).unwrap(),
-            Some((Received::Message(1), Some(uid)))
-        );
+        let message = peer
+            .channel
+            .recv_with_sender(&mut [0; 1])
+            .unwrap()
+            .expect("client message");
+        assert_eq!(message.status, Received::Message(1));
+        assert_eq!(message.sender_uid, Some(uid));
         return;
     }
     if !netns_available() {
@@ -1634,6 +1637,14 @@ fn supervised_arp_launcher() {
         return;
     };
     let config = dir.join("server.json");
+    // Grant the capabilities needed to open sockets even though the launcher
+    // provides them. Both services must drop the surplus before serving.
+    let service = |uid, caps, bin| {
+        let args = as_account(uid, caps, bin);
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]).arg("--config").arg(&config);
+        cmd
+    };
     if let Ok(mode) = std::env::var("DHCP4_ARP_WORKER") {
         let index: IfIndex = fs::read_to_string("/sys/class/net/br-s/ifindex")
             .unwrap()
@@ -1645,8 +1656,7 @@ fn supervised_arp_launcher() {
             arp.attach_locked_filter(&dhcp4::raw::ARP_FILTER).unwrap();
         }
         let arp = OwnedFd::from(arp.bind_ifindex(index, None).unwrap());
-        let mut cmd = unprivileged(HELPER_UID);
-        cmd.arg(ARP_HELPER_BIN).arg("--config").arg(config);
+        let cmd = service(HELPER_UID, ARP_STARTS_WITH, ARP_HELPER_BIN);
         panic!(
             "exec dhcp4arp: {}",
             fixtures::exec_activated(cmd, &[("arp.br-s", arp)])
@@ -1670,8 +1680,7 @@ fn supervised_arp_launcher() {
         ("arp-ipc", listen("arp")),
         ("control", listen("control")),
     ];
-    let mut cmd = unprivileged(CLIENT_UID);
-    cmd.arg(DHCPD_BIN).arg("--config").arg(config);
+    let cmd = service(CLIENT_UID, SERVER_STARTS_WITH, DHCPD_BIN);
     panic!("exec dhcp4d: {}", fixtures::exec_activated(cmd, &sockets));
 }
 
@@ -1782,6 +1791,24 @@ fn check_inventory(control: &Path) {
     assert_eq!(names_denied, denied);
 }
 
+fn write_supervised_arp_config(dir: &Path) {
+    let config = serde_json::json!({
+        "control": true, "allowReservationReload": true,
+        "inventoryUid": INVENTORY_UID,
+        "arpProbe": true,
+        "arpHelper": { "socket": dir.join("arp"), "helperUid": HELPER_UID, "serverUid": CLIENT_UID },
+        "pools": [{
+            "preserveClientName": true, "iface": "br-s", "server": "10.200.41.1", "cidr": "10.200.41.0/24",
+            "lease": "60s", "start": "10.200.41.10", "end": "10.200.41.12"
+        }]
+    });
+    fs::write(
+        dir.join("server.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn supervised_arp_helper_can_restart_without_the_server() {
     use std::os::unix::fs::PermissionsExt;
@@ -1796,21 +1823,7 @@ fn supervised_arp_helper_can_restart_without_the_server() {
     fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o755)).unwrap();
     let path = tmp.0.join("arp");
     let control = tmp.0.join("control");
-    let config = serde_json::json!({
-        "control": true, "allowReservationReload": true,
-        "inventoryUid": INVENTORY_UID,
-        "arpProbe": true,
-        "arpHelper": { "socket": path, "helperUid": HELPER_UID, "serverUid": CLIENT_UID },
-        "pools": [{
-            "preserveClientName": true, "iface": "br-s", "server": "10.200.41.1", "cidr": "10.200.41.0/24",
-            "lease": "60s", "start": "10.200.41.10", "end": "10.200.41.12"
-        }]
-    });
-    fs::write(
-        tmp.0.join("server.json"),
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
+    write_supervised_arp_config(&tmp.0);
 
     let start = |name: &'static str| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
@@ -1859,6 +1872,8 @@ fn supervised_arp_helper_can_restart_without_the_server() {
 
     let mut helper = start("dhcp4arp");
     wait("ready");
+    assert_confined(server.pid(), CLIENT_UID, 0);
+    assert_confined(helper.pid(), HELPER_UID, 0);
     let mut first = client("c1");
     assert_eq!(
         poll_until("first lease", || ipv4_cidr_in("c1", "veth-c1")),
@@ -1956,11 +1971,14 @@ fn net_helper_probe() {
     let connect = || {
         let channel = seqpacket::connect_path_crediting(Path::new(&path), POLL_TIMEOUT).unwrap();
         let mut buf = [0; 64];
-        let Some((Received::Message(len), sender)) = channel.recv_with_sender(&mut buf).unwrap()
-        else {
-            panic!("no greeting");
+        let greeting = channel
+            .recv_with_sender(&mut buf)
+            .unwrap()
+            .expect("helper greeting");
+        let Received::Message(len) = greeting.status else {
+            panic!("expected a complete greeting, got {:?}", greeting.status);
         };
-        assert_eq!(sender, Some(HELPER_UID));
+        assert_eq!(greeting.sender_uid, Some(HELPER_UID));
         let hello = Hello::decode(&buf[..len]).unwrap();
         assert_eq!(hello.metric.get(), 1024);
         channel
@@ -2101,12 +2119,12 @@ fn check_net_helper_refusals(socket: &Path, settings: &[&str]) {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(
-        stderr.contains(&format!(
-            "is served by user {HELPER_UID}, not dhcp4net's user 65532"
-        )),
-        "{stderr}"
-    );
+    let (_, reason) = stderr
+        .split_once(socket.to_str().unwrap())
+        .expect("helper socket path");
+    assert!(reason.contains("could not authenticate dhcp4net as netHelper.helperUid"));
+    assert!(!reason.contains(&helper_uid));
+    assert!(!reason.contains("65532"));
 }
 
 #[test]

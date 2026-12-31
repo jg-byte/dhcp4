@@ -4,7 +4,7 @@
 //! from the network. Started as root, it also switches to its service account.
 
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::{fs, io};
 
@@ -31,8 +31,8 @@ const EVERYONE_ELSE: u32 = 0o007;
 /// The user and group a daemon started as root switches to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Account {
-    uid: u32,
-    gid: u32,
+    uid: Uid,
+    gid: Gid,
 }
 
 impl Account {
@@ -44,24 +44,44 @@ impl Account {
     }
 
     fn find_in(passwd: &str, uid: u32) -> Result<Self, String> {
-        let gid = passwd
-            .lines()
-            .find_map(|line| {
-                let mut ids = line.split(':').skip(2).map(str::parse::<u32>);
-                (ids.next()?.ok()? == uid).then(|| ids.next()?.ok())
-            })
-            .flatten()
-            .ok_or_else(|| format!("no account with user ID {uid} in {PASSWD}"))?;
+        for line in passwd.lines() {
+            // The first four fields are name, password, UID and primary GID.
+            let mut fields = line.split(':');
+            let account_uid: Option<u32> = fields.nth(2).and_then(|field| field.parse().ok());
+            if account_uid != Some(uid) {
+                continue;
+            }
+
+            // A malformed entry must not fall through to another account with the same UID.
+            let gid = fields
+                .next()
+                .and_then(|field| field.parse().ok())
+                .ok_or_else(|| format!("invalid primary GID for user ID {uid} in {PASSWD}"))?;
+            return Self::try_new(uid, gid);
+        }
+        Err(format!("no account with user ID {uid} in {PASSWD}"))
+    }
+
+    fn try_new(uid: u32, gid: u32) -> Result<Self, String> {
         if uid == 0 || gid == 0 {
             return Err(format!("the account with user ID {uid} belongs to root"));
         }
-        Ok(Self { uid, gid })
+        // setresuid and setresgid leave an ID unchanged for (uid_t)-1 or (gid_t)-1.
+        if uid == u32::MAX || gid == u32::MAX {
+            return Err(format!(
+                "invalid service account UID {uid} or GID {gid} in {PASSWD}"
+            ));
+        }
+        Ok(Self {
+            uid: Uid::from_raw(uid),
+            gid: Gid::from_raw(gid),
+        })
     }
 
     /// Create the directory `path` for this account if it does not exist.
     pub(crate) fn create_dir(self, path: &Path, mode: u32) -> io::Result<()> {
         if create_dir(path, mode)? {
-            std::os::unix::fs::chown(path, Some(self.uid), Some(self.gid))?;
+            rustix::fs::chown(path, Some(self.uid), Some(self.gid))?;
         }
         Ok(())
     }
@@ -69,19 +89,23 @@ impl Account {
     /// Switch the calling thread to this account for good, keeping only the
     /// capabilities in `kept`.
     pub(crate) fn switch(self, kept: CapabilitySet) -> io::Result<()> {
-        let (uid, gid) = (Uid::from_raw(self.uid), Gid::from_raw(self.gid));
+        let startup = thread::capabilities(None)?.effective.intersection(kept);
         thread::set_thread_groups(&[])?;
-        thread::set_thread_res_gid(gid, gid, gid)?;
+        thread::set_thread_res_gid(self.gid, self.gid, self.gid)?;
         thread::set_keep_capabilities(true)?;
-        thread::set_thread_res_uid(uid, uid, uid)?;
+        thread::set_thread_res_uid(self.uid, self.uid, self.uid)?;
         thread::set_keep_capabilities(false)?;
-        keep_only(kept)
+        // Switching away from root cleared the effective set. Restore only
+        // the startup capabilities retained across the UID change.
+        apply_capabilities(startup)
     }
 }
 
 /// Create the directory `path` with exactly `mode`, and return whether it was
 /// missing.
 fn create_dir(path: &Path, mode: u32) -> io::Result<bool> {
+    use std::os::unix::fs::DirBuilderExt;
+
     match fs::DirBuilder::new().mode(mode).create(path) {
         Ok(()) => {
             fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
@@ -120,7 +144,7 @@ pub(crate) fn parent(file: &Path) -> &Path {
 /// The directory is not this user's alone, something else is at `path`, another
 /// process is listening there, or the kernel refused a step.
 pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
-    use std::os::unix::fs::FileTypeExt as _;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     let dir = parent(path);
     let user = rustix::process::geteuid();
@@ -186,17 +210,25 @@ pub(crate) fn listen(path: &Path, peer: u32) -> io::Result<OwnedFd> {
 ///
 /// The kernel refused a change.
 pub(crate) fn keep_only(kept: CapabilitySet) -> io::Result<()> {
-    let kept = thread::capabilities(None)?.permitted.intersection(kept);
+    // Never enable a capability the launcher left inactive.
+    apply_capabilities(thread::capabilities(None)?.effective.intersection(kept))
+}
+
+fn apply_capabilities(kept: CapabilitySet) -> io::Result<()> {
+    let expected = CapabilitySets {
+        effective: kept,
+        permitted: kept,
+        inheritable: CapabilitySet::empty(),
+    };
     thread::clear_ambient_capability_set()?;
-    thread::set_capabilities(
-        None,
-        CapabilitySets {
-            effective: kept,
-            permitted: kept,
-            inheritable: CapabilitySet::empty(),
-        },
-    )?;
+    thread::set_capabilities(None, expected)?;
     thread::set_no_new_privs(true)?;
+    if thread::capabilities(None)? != expected || !thread::no_new_privs()? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "could not verify capabilities and no_new_privs",
+        ));
+    }
     Ok(())
 }
 

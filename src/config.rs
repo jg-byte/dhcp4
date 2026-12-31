@@ -294,6 +294,21 @@ pub struct NetHelper {
     pub helper_uid: u32,
 }
 
+impl NetHelper {
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        if self.client_uid == self.helper_uid {
+            return Err(ConfigError::NetHelperSameUser);
+        }
+        check_helper(
+            &self.socket,
+            "netHelper.socket",
+            self.client_uid,
+            self.helper_uid,
+            "netHelper",
+        )
+    }
+}
+
 impl ClientOptions {
     /// Use the interface MAC and keep all lease state in memory.
     #[must_use]
@@ -338,16 +353,7 @@ impl ClientOptions {
             check_state_paths(state, lease)?;
         }
         if let Some(helper) = &self.net_helper {
-            if helper.client_uid == helper.helper_uid {
-                return Err(ConfigError::NetHelperSameUser);
-            }
-            check_helper(
-                &helper.socket,
-                "netHelper.socket",
-                helper.client_uid,
-                helper.helper_uid,
-                "netHelper",
-            )?;
+            helper.validate()?;
         }
         Ok(())
     }

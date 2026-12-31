@@ -61,18 +61,18 @@ impl PacketSocket {
     /// Receive a frame into `buf` and return its DHCP message, or `None` if
     /// it does not hold one.
     pub fn recv_dhcp<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<&'a [u8]>> {
-        let (n, partial) = self.sock.recv_with_checksum_status(buf)?;
-        let Some(packet) = buf[..n]
-            .get(ETH_HEADER_LEN..)
-            .filter(|_| buf[12..14] == ETHERTYPE_IPV4)
-        else {
+        let received = self.sock.recv_with_checksum_status(buf)?;
+        let Some((ethernet, packet)) = received.bytes.split_at_checked(ETH_HEADER_LEN) else {
             return Ok(None);
         };
+        if !ethernet.ends_with(&ETHERTYPE_IPV4) {
+            return Ok(None);
+        }
         Ok(frame::unwrap_received(
             packet,
             Some(DHCP_SERVER_PORT),
             DHCP_CLIENT_PORT,
-            partial,
+            received.checksum_pending,
         ))
     }
 
