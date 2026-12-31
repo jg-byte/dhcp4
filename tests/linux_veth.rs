@@ -155,10 +155,13 @@ fn peer_and_message_uids_survive_pid_namespaces() {
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(peer.uid, uid);
         sockopt::set_socket_passcred(&peer.channel, true).unwrap();
-        assert_eq!(
-            peer.channel.recv_with_sender(&mut [0; 1]).unwrap(),
-            Some((Received::Message(1), Some(uid)))
-        );
+        let message = peer
+            .channel
+            .recv_with_sender(&mut [0; 1])
+            .unwrap()
+            .expect("client message");
+        assert_eq!(message.status, Received::Message(1));
+        assert_eq!(message.sender_uid, Some(uid));
         return;
     }
     if !netns_available() {
@@ -1968,11 +1971,14 @@ fn net_helper_probe() {
     let connect = || {
         let channel = seqpacket::connect_path_crediting(Path::new(&path), POLL_TIMEOUT).unwrap();
         let mut buf = [0; 64];
-        let Some((Received::Message(len), sender)) = channel.recv_with_sender(&mut buf).unwrap()
-        else {
-            panic!("no greeting");
+        let greeting = channel
+            .recv_with_sender(&mut buf)
+            .unwrap()
+            .expect("helper greeting");
+        let Received::Message(len) = greeting.status else {
+            panic!("expected a complete greeting, got {:?}", greeting.status);
         };
-        assert_eq!(sender, Some(HELPER_UID));
+        assert_eq!(greeting.sender_uid, Some(HELPER_UID));
         let hello = Hello::decode(&buf[..len]).unwrap();
         assert_eq!(hello.metric.get(), 1024);
         channel

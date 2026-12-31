@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use super::{Channel, Received};
+use super::{Channel, Received, ReceivedMessage};
 
 #[test]
 fn channels_can_move_between_threads() {
@@ -138,7 +138,10 @@ fn named_helper_channel_requires_the_configured_listener_and_attaches_credential
         let uid = rustix::process::getuid().as_raw();
         assert_eq!(
             channel.recv_with_sender(&mut buf).unwrap(),
-            Some((Received::Message(5), Some(uid)))
+            Some(ReceivedMessage {
+                status: Received::Message(5),
+                sender_uid: Some(uid),
+            })
         );
     }
 }
@@ -193,20 +196,37 @@ fn credentials_are_kernel_supplied_and_preserve_message_boundaries() {
     assert!(a.send(b"123").unwrap());
     assert_eq!(
         b.recv_with_sender(&mut buf).unwrap(),
-        Some((Received::Message(3), None))
+        Some(ReceivedMessage {
+            status: Received::Message(3),
+            sender_uid: None,
+        })
     );
     rustix::net::sockopt::set_socket_passcred(b.as_fd(), true).unwrap();
     assert!(a.send(b"1234").unwrap());
     assert_eq!(
         b.recv_with_sender(&mut buf).unwrap(),
-        Some((Received::Oversized, Some(uid)))
+        Some(ReceivedMessage {
+            status: Received::Oversized,
+            sender_uid: Some(uid),
+        })
     );
     assert!(a.send(b"xyz").unwrap());
     assert_eq!(
         b.recv_with_sender(&mut buf).unwrap(),
-        Some((Received::Message(3), Some(uid)))
+        Some(ReceivedMessage {
+            status: Received::Message(3),
+            sender_uid: Some(uid),
+        })
     );
     assert_eq!(&buf, b"xyz");
+    drop(a);
+    assert_eq!(
+        b.recv_with_sender(&mut buf).unwrap(),
+        Some(ReceivedMessage {
+            status: Received::Closed,
+            sender_uid: None,
+        })
+    );
 }
 
 #[test]
@@ -233,11 +253,14 @@ fn unexpected_descriptors_are_rejected_and_closed_even_on_truncation() {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         // EOF is observable only after the last copy of the socket has closed.
         assert_eq!(peer.recv(&mut [0]).unwrap(), Some(Received::Closed));
-        let sender = pass_credentials.then(|| rustix::process::getuid().as_raw());
+        let sender_uid = pass_credentials.then(|| rustix::process::getuid().as_raw());
         assert!(tx.send(b"ok").unwrap());
         assert_eq!(
             rx.recv_with_sender(&mut [0; 2]).unwrap(),
-            Some((Received::Message(2), sender))
+            Some(ReceivedMessage {
+                status: Received::Message(2),
+                sender_uid,
+            })
         );
     }
 }

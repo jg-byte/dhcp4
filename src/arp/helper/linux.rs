@@ -75,16 +75,16 @@ impl Helper {
         let Some(uid) = self.server_uid else {
             return self.channel.recv(buf);
         };
-        let Some((message, sender)) = self.channel.recv_with_sender(buf)? else {
+        let Some(message) = self.channel.recv_with_sender(buf)? else {
             return Ok(None);
         };
-        if message != Received::Closed && sender != Some(uid) {
+        if message.status != Received::Closed && message.sender_uid != Some(uid) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "wrong dhcp4d sender UID",
             ));
         }
-        Ok(Some(message))
+        Ok(Some(message.status))
     }
 
     /// Take `dhcp4d`'s requests, at most [`MAX_BATCH`] of them.

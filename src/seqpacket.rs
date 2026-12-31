@@ -19,10 +19,8 @@ use rustix::process::Uid;
 
 use crate::sys;
 
-/// A connected message socket: one end of the pair a launcher made for
-/// `dhcp4d` and the ARP helper, or a management connection. Nonblocking,
-/// unless made by [`connect_path`]: each call either completes or says it
-/// would block.
+/// A connected Unix message socket. [`connect_path`] and [`connect_path_crediting`]
+/// set send and receive timeouts. Adopted and accepted channels are nonblocking.
 #[derive(Debug)]
 pub struct Channel {
     fd: OwnedFd,
@@ -49,6 +47,16 @@ impl Received {
     }
 }
 
+/// The outcome of a receive and the credentials attached to that message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReceivedMessage {
+    /// Whether the message fit in the buffer or the channel closed.
+    pub status: Received,
+    /// The sender's kernel-reported user ID, if credentials were attached.
+    pub sender_uid: Option<u32>,
+}
+
 impl AsFd for Channel {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
@@ -70,25 +78,29 @@ impl Channel {
         }
     }
 
-    /// As [`Channel::recv`], and the real user of the process that sent the
-    /// message, which the kernel attaches on a channel made by
-    /// [`connect_path_crediting`]. A process cannot claim another user's
-    /// identity there without `CAP_SETUID`.
+    /// Receive one message and its sender's user ID. Use [`connect_path_crediting`]
+    /// to request credentials from the first message onward.
+    ///
+    /// Returns `None` if the call would block or timed out. A message without
+    /// credentials has [`ReceivedMessage::sender_uid`] set to `None`.
     ///
     /// # Errors
     ///
-    /// The error from receiving.
-    pub fn recv_with_sender(&self, buf: &mut [u8]) -> io::Result<Option<(Received, Option<u32>)>> {
-        let message = match sys::recv_with_sender(self.fd.as_fd(), buf) {
-            Ok(message) => message,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
-                return Ok(Some((Received::Closed, None)));
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let received = Received::from_len(message.len, buf.len());
-        Ok(Some((received, message.sender.map(Uid::as_raw))))
+    /// The receive failed, the credentials were invalid, or the sender passed
+    /// unexpected file descriptors.
+    pub fn recv_with_sender(&self, buf: &mut [u8]) -> io::Result<Option<ReceivedMessage>> {
+        match sys::recv_with_sender(self.fd.as_fd(), buf) {
+            Ok(message) => Ok(Some(ReceivedMessage {
+                status: Received::from_len(message.len, buf.len()),
+                sender_uid: message.sender.map(Uid::as_raw),
+            })),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Some(ReceivedMessage {
+                status: Received::Closed,
+                sender_uid: None,
+            })),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Send `message` whole. `Ok(false)` if the channel is full, so it was not
@@ -212,7 +224,7 @@ pub(crate) fn adopt_listener_at(fd: OwnedFd, path: &Path) -> io::Result<Listener
 ///
 /// The error from creating, configuring or connecting the socket.
 pub fn connect_path(path: &Path, timeout: Duration) -> io::Result<Channel> {
-    connect_channel(path, Some(timeout), false)
+    connect_channel(path, Some(timeout), SenderCredentials::Omit)
 }
 
 /// As [`connect_path`], asking the kernel to attach the sender's credentials
@@ -227,23 +239,33 @@ pub fn connect_path(path: &Path, timeout: Duration) -> io::Result<Channel> {
 ///
 /// The error from creating, configuring or connecting the socket.
 pub fn connect_path_crediting(path: &Path, timeout: Duration) -> io::Result<Channel> {
-    connect_channel(path, Some(timeout), true)
+    connect_channel(path, Some(timeout), SenderCredentials::Request)
 }
 
 /// Connect an event-loop channel with credentials attached from the first message.
 pub(crate) fn connect_nonblocking_crediting(path: &Path) -> io::Result<Channel> {
-    connect_channel(path, None, true)
+    connect_channel(path, None, SenderCredentials::Request)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SenderCredentials {
+    Omit,
+    Request,
 }
 
 // Event-loop callers poll nonblocking descriptors. Synchronous callers
 // bound both sends and receives by the supplied timeout.
-fn connect_channel(path: &Path, timeout: Option<Duration>, passcred: bool) -> io::Result<Channel> {
+fn connect_channel(
+    path: &Path,
+    timeout: Option<Duration>,
+    credentials: SenderCredentials,
+) -> io::Result<Channel> {
     let mut flags = SocketFlags::CLOEXEC;
     if timeout.is_none() {
         flags |= SocketFlags::NONBLOCK;
     }
     let fd = net::socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
-    if passcred {
+    if credentials == SenderCredentials::Request {
         // Enable before connecting so even the first message carries a UID.
         sockopt::set_socket_passcred(&fd, true)?;
     }

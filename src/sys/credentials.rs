@@ -56,7 +56,7 @@ pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<Uid> {
 
 /// Metadata returned with one `SOCK_SEQPACKET` message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReceivedMessage {
+pub(crate) struct MessageMetadata {
     /// Full message length, even when the caller's buffer was too small.
     pub(crate) len: usize,
     /// Absent when Linux did not attach credentials.
@@ -66,7 +66,7 @@ pub(crate) struct ReceivedMessage {
 /// Read a `SOCK_SEQPACKET` message and its sender across PID namespaces.
 /// As in [`peer_uid`], the sender's PID can be zero.
 /// Only accept complete credentials. Close any unsolicited descriptors.
-pub(crate) fn recv_with_sender(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<ReceivedMessage> {
+pub(crate) fn recv_with_sender(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<MessageMetadata> {
     // Align for cmsghdr and reserve only the space needed for credentials.
     const WORDS: usize = rustix::cmsg_space!(ScmCredentials(1)).div_ceil(size_of::<usize>());
     let mut payload = libc::iovec {
@@ -98,12 +98,26 @@ pub(crate) fn recv_with_sender(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result
     };
     let len = usize::try_from(received).map_err(|_| io::Error::last_os_error())?;
 
+    // SAFETY: recvmsg succeeded, the aligned control buffer is still live,
+    // and this is the only consumer of the descriptors it received.
+    let sender = unsafe { take_sender(&message) }?;
+    Ok(MessageMetadata { len, sender })
+}
+
+/// Read the sender and close any unsolicited descriptors before reporting an error.
+///
+/// # Safety
+///
+/// `message` must come from a successful `recvmsg` with its aligned control
+/// buffer still live and unchanged. The caller transfers exclusive ownership
+/// of all received descriptors to this function.
+unsafe fn take_sender(message: &libc::msghdr) -> io::Result<Option<Uid>> {
     // Even a truncated message can deliver descriptors that we must close.
     let mut sender = None;
     let mut invalid = message.msg_flags & libc::MSG_CTRUNC != 0;
     // SAFETY: recvmsg populated `message` and its aligned control buffer.
-    let mut header_ptr = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
-    // SAFETY: The CMSG helpers return null or an aligned header in `control`,
+    let mut header_ptr = unsafe { libc::CMSG_FIRSTHDR(message) };
+    // SAFETY: The CMSG helpers return null or an aligned header in the buffer,
     // which stays live and unchanged throughout the loop.
     while let Some(header) = unsafe { header_ptr.as_ref() } {
         // SAFETY: `header_ptr` points to a complete kernel-supplied header.
@@ -140,15 +154,12 @@ pub(crate) fn recv_with_sender(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result
             _ => {}
         }
         // SAFETY: `header_ptr` belongs to this message and its length came from Linux.
-        header_ptr = unsafe { libc::CMSG_NXTHDR(&raw const message, header_ptr) };
+        header_ptr = unsafe { libc::CMSG_NXTHDR(message, header_ptr) };
     }
     if invalid {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(ReceivedMessage {
-        len,
-        sender: sender.map(credential_uid).transpose()?,
-    })
+    sender.map(credential_uid).transpose()
 }
 
 #[cfg(test)]
