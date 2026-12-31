@@ -101,11 +101,15 @@ works with:
 | `dhcp4d` | `CAP_NET_BIND_SERVICE` | Nothing |
 | `dhcp4arp` | `CAP_NET_RAW` | Nothing |
 
-Each daemon drops the rest before it reads anything from the network, and sets
-`no_new_privs` so it cannot regain them. If a launcher
-[passes the sockets in](#socket-activation), `dhcp4net`, or `dhcp4c` without it, still
-needs `CAP_NET_ADMIN`. The others need nothing. `dhcp4d` and `dhcp4arp` then
-leave any capabilities as they are, so grant none.
+Each daemon drops unneeded capabilities and sets `no_new_privs` before
+processing packets. Startup fails if the daemon cannot verify those settings.
+Launchers that restrict system calls must allow `capget`, `capset` and `prctl`
+during startup.
+
+With [socket activation](#socket-activation), only the process configuring
+the interface needs `CAP_NET_ADMIN`. That is `dhcp4net` or, without a helper,
+`dhcp4c`. All other daemons drop every capability, including any granted by
+the launcher.
 
 ### Without root
 

@@ -1,16 +1,25 @@
 # Contributing to dhcp4
 
-Thank you for your interest in contributing to `dhcp4`.
+[Open an issue](https://github.com/jg-byte/dhcp4/issues/new/choose) to report a bug
+or suggest a feature. For network problems, include a minimal configuration
+and use synthetic addresses and client IDs.
+[Report vulnerabilities privately](SECURITY.md).
 
-## Contributor License Agreement
+## Pull requests
 
-To sign the [Contributor License Agreement](../docs/CLA.md), tick its box in your pull
-request. A maintainer checks this before merging. The agreement keeps the project
-available under [GPL-3.0-only](../LICENSE) as well as commercial licensing.
+Describe the change and how you tested it. For protocol changes, include
+a regression test or a packet example when possible.
 
-## Commits
+Every commit must be [cryptographically signed](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
+Use `git commit -S` or enable signing by default with `git config commit.gpgsign true`.
 
-Sign your commits. `main` accepts only signed commits.
+### First contribution
+
+You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
+maintainer sublicense your work under open-source and proprietary terms.
+GitHub Actions prompts you on your first pull request. If you agree,
+post `/cla accept v1.0` as a new comment. Each co-author accepts from
+their own account. You only need to do this once per version.
 
 ## Local Checks
 
@@ -30,10 +39,12 @@ make kani
 make fuzz
 ```
 
-`make kani` needs Podman and runs one solver at a time to limit memory use. Set
-`CONTAINER_ENGINE=docker` to use Docker, `KANI_JOBS` to run more solvers and
-`KANI_MEMORY_LIMIT` to cap the container's memory. To run one proof, use
-`./scripts/kani.sh --harness NAME`. The comment on each proof states its limits.
+`make kani` requires Git, Python 3.11 or later and Podman. The first run
+caches the [Kani runner](https://github.com/jg-byte/actions/tree/main/kani)
+pinned in [full.yml](workflows/full.yml). Run one proof with
+`./scripts/kani.sh --harness NAME`. Set `CONTAINER_ENGINE=docker` to use
+Docker, `KANI_JOBS` to run more than one solver or `KANI_MEMORY_LIMIT` to
+cap container memory.
 
 `make fuzz` compiles the [fuzz targets](../fuzz/README.md). For [Miri](../docs/VERIFICATION.md#kani-and-miri),
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
@@ -44,10 +55,9 @@ for kernel operations and exhaustive tests.
 default features and uses the `no_std` core. Run `make prove-cellrate`
 with Z3 to check the rate equations.
 
-`make test` lists what it skipped, shows each failure with the command to run it
-again, and ends with a table. To run one test, use `cargo test NAME`. A test that
-lacks privileges prints `ok` there: add `-- --show-output` to see why it was
-skipped.
+`make test` uses Cargo's native output. Run `cargo test NAME -- --show-output`
+to see why a test skipped a privileged operation. CI reports skipped tests
+separately and includes rerun commands for failures.
 
 The [Linux network tests](workflows/ci.yml) run the real client, server
 and helpers on virtual Ethernet links. On Linux with rootless Podman, `iproute2`
@@ -95,9 +105,21 @@ a trait has a generic or dynamic caller. Prefer ordinary Rust to macros. Keep
 When adding a rule, include both matching and nonmatching examples in
 [`scripts/style/tests`](../scripts/style/tests).
 
-- **`unsafe` isolation**: `unsafe_code = "deny"` is enforced crate-wide except
-  in `src/sys.rs`. Keep all new code outside `src/sys.rs` free of `unsafe`, and
-  document safety invariants for any change to `src/sys.rs`.
+### Linux system calls
+
+Prefer safe standard library or `rustix` APIs. The workspace denies
+`unsafe_code` by default. Under `src/`, keep necessary exceptions in private
+[`sys` leaf modules](../src/sys/). Limit [`src/sys.rs`](../src/sys.rs)
+to module declarations and safe re-exports.
+
+Each file that needs `unsafe` must explain why in its own
+`#![expect(unsafe_code, reason = "...")]`. Put `#[deny(unsafe_code)]` on child
+test module declarations so tests need their own exception. Keep each block
+to one unsafe operation and document its invariants in a preceding
+`// SAFETY:` comment.
+
+### Source files and tests
+
 - **SPDX headers**: Include an `SPDX-License-Identifier: GPL-3.0-only` header
   on new Rust, Nix, and shell files.
 - **Verification**: Bug fixes should include a regression test. Prefer unit
@@ -117,15 +139,17 @@ network behavior, scripts and workflows. These checks also run on pushes to
 skipped tests. Compiled dependencies are reused between runs.
 
 [Path filters](../scripts/pr-checks.sh) select additional checks. Changes to
-the flake, `nix/`, the Rust version or dependencies run the [Nix build](workflows/nix.yml).
-Its result is separate from the required status.
+the flake, `nix/`, the Rust version, dependencies, license inputs or release
+workflow require the [Nix build](workflows/nix.yml) to pass. It checks the license
+bundles for both release targets.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
-releases. They add Nix, Kani and fuzz target compilation. On pull requests, each
-container check runs when its own image or scripts change. Changes to a
-workspace crate's `src/proofs.rs` also run Kani. Changes to the full
-workflow run both. Container jobs require rootless Podman. Only `main` saves the
-Nix store and verifier image. Pull requests restore the store from `main`.
+releases. They add Nix, Kani and fuzz target compilation.
+Pull requests run Kani for changes to the launcher or a crate's `src/proofs.rs`
+and build fuzz targets for changes to the fuzz image or script. Changes to
+the full workflow run both checks.
+Container jobs require rootless Podman. Pull requests can restore the Nix
+store and verifier image from `main`. Only `main` writes these caches.
 
 [Dependency checks](workflows/deny.yml) run daily and on dependency changes.
 In public repositories, [CodeQL](workflows/codeql.yml) scans Rust and GitHub
@@ -134,11 +158,24 @@ Actions weekly and on relevant changes.
 ## Releases
 
 Run `nix build .#static` to build static musl binaries in `result/bin/`.
-For releases with binaries, verify each download before installing it.
-For example, to verify `dhcp4d` on x86-64, run
+The same build generates and verifies
+`result/share/doc/dhcp4/THIRD_PARTY_NOTICES/`. Its `index.txt` lists
+the target's Cargo dependencies, including build dependencies and procedural
+macros. The build also collects the bundled SQLite version, musl's copyright
+notice from the pinned source archive and the compiler's standard library notices.
+
+Crane packages the notices separately from compilation, so changes to
+[about.toml](../about.toml) or the notice scripts reuse the binaries.
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) runs offline
+against the same vendored sources. The build checks its coverage against
+`cargo tree`. Review any new license terms before updating `about.toml`.
+
+Run `nix build .#archive` to package the tested binaries and notices together.
+The build extracts the archive and compares both directories with the
+static package. Verify a published x86-64 archive before extracting it.
 
 ```sh
-gh attestation verify dhcp4d-x86_64-linux --repo jg-byte/dhcp4
+gh attestation verify dhcp4-x86_64-linux.tar.gz --repo jg-byte/dhcp4
 ```
 
 To cut a release, increase the package version in `Cargo.toml` using
@@ -152,5 +189,22 @@ the Actions menu or with `gh workflow run release.yml --ref main`. The workflow
 runs the full CI suite on that commit before tagging it as `vX.Y.Z`. It can
 reuse a matching tag and never moves an existing tag.
 
-Public releases require the static Linux binaries and provenance bundles for
-both x86-64 and ARM64. Private releases include source and generated notes only.
+Public releases require the verified archives and provenance bundles for both
+x86-64 and ARM64. Private releases include source and generated
+notes only.
+
+## Maintainer review
+
+The **Contributor agreement** check identifies the PR author, commit
+authors and co-authors. It verifies unedited commands by account ID on
+this PR and earlier PRs in this repository. The repository owner and
+Dependabot on its own updates are exempt.
+
+If the original comment is missing or edited, ask the author to post
+the command again. To recheck a PR, run the **Contributor agreement**
+workflow with its number.
+
+Before merging, confirm that the author list is complete and review any
+third-party licenses for both open-source and proprietary distribution.
+Ask authors to submit patches from issues through a pull request. Update
+the agreement version and acceptance command together when the terms change.

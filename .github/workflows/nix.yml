@@ -16,21 +16,5 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require rootless Podman
-        uses: ./.github/actions/rootless
-      - name: Restore and save the Nix store
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/nix
-          key: nix-user-${{ runner.arch }}-${{ hashFiles('scripts/ci-nix.sh') }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
-      - name: Restore the Nix store
-        if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/nix
-          key: nix-user-${{ runner.arch }}-${{ hashFiles('scripts/ci-nix.sh') }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
-          # After an update, start from the store that main saved before it.
-          restore-keys: nix-user-${{ runner.arch }}-${{ hashFiles('scripts/ci-nix.sh') }}-
-      - name: Build and test the release programs
-        run: bash scripts/ci-nix.sh flake check -L
+      - name: Check the static package
+        uses: jg-byte/actions/nix-archive@3fafd55abf790ad36d6c27b3e5f9476d7a5f48cd

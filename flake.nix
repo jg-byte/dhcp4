@@ -35,14 +35,19 @@
             craneLib = (inputs.crane.mkLib final).overrideToolchain (
               p: p.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml
             );
+            package = inputs.self.lib.packageFor final {
+              inherit rustPlatform craneLib;
+            };
           in
           {
             dhcp4-rust = rust;
             dhcp4-rustPlatform = rustPlatform;
 
-            dhcp4 = inputs.self.lib.packageFor final {
-              inherit rustPlatform craneLib;
-            };
+            dhcp4 =
+              if final.stdenv.hostPlatform.isStatic then
+                final.callPackage ./nix/static.nix { inherit package craneLib; }
+              else
+                package;
           };
 
         lib.packageFor =
@@ -81,6 +86,19 @@
 
           package = pkgs.dhcp4;
           staticPackage = pkgs.pkgsStatic.dhcp4;
+          name = "dhcp4-${system}";
+          archive = pkgs.runCommand "${name}.tar.gz" { } ''
+            for program in dhcp4c dhcp4d dhcp4arp dhcp4net dhcp4ctl; do
+              test -x "${staticPackage}/bin/$program"
+            done
+            test -s ${staticPackage}/share/doc/dhcp4/THIRD_PARTY_NOTICES/index.txt
+
+            tar -C ${staticPackage} --sort=name --owner=0 --group=0 --mtime=@0 \
+              --mode=u+rwX,go+rX,go-w --transform='s,^,${name}/,' -cf - bin share | gzip -n > "$out"
+            tar -xzf "$out"
+            diff -r ${staticPackage}/bin ${name}/bin
+            diff -r ${staticPackage}/share ${name}/share
+          '';
         in
         {
           packages.default = package;
@@ -88,7 +106,8 @@
           packages.static = staticPackage;
 
           # CI builds and tests the glibc build with Cargo; check only what releases ship.
-          checks.static = staticPackage;
+          packages.archive = archive;
+          checks.archive = archive;
 
           devShells.miri = pkgs.mkShell {
             packages = [

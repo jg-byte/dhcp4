@@ -16,7 +16,7 @@ use rustix::net::{
 
 use crate::netlink::{IfIndex, IfaceName};
 use crate::raw::FilterInsn;
-use crate::sys;
+use crate::sys::{self, PacketName, ReceivedPacket};
 use crate::wire::{RX_BUF_LEN, UnicastMac};
 // A datagram that fills the extra byte was either oversized or truncated.
 pub(crate) const UDP_RX_BUF_LEN: usize = RX_BUF_LEN + 1;
@@ -34,6 +34,18 @@ pub(crate) fn recv_dhcp_udp<'a>(
     Ok(admitted.then(|| (&buffer[..len], source)))
 }
 
+fn open_dhcp_udp() -> io::Result<OwnedFd> {
+    let fd = net::socket_with(
+        AddressFamily::INET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        Some(ipproto::UDP),
+    )?;
+    sockopt::set_socket_reuseaddr(&fd, true)?;
+    sockopt::set_socket_broadcast(&fd, true)?;
+    Ok(fd)
+}
+
 /// Create a UDP socket bound to `0.0.0.0:<port>` on a specific interface.
 ///
 /// Sets `SO_REUSEADDR`, `SO_BROADCAST`, and `SO_BINDTODEVICE` **before**
@@ -44,14 +56,7 @@ pub fn bind_iface_udp(
     port: u16,
     timeout: Option<Duration>,
 ) -> io::Result<UdpSocket> {
-    let fd = net::socket_with(
-        AddressFamily::INET,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
-        Some(ipproto::UDP),
-    )?;
-    sockopt::set_socket_reuseaddr(&fd, true)?;
-    sockopt::set_socket_broadcast(&fd, true)?;
+    let fd = open_dhcp_udp()?;
     sys::bind_to_device(fd.as_fd(), iface)?;
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
     net::bind(&fd, &addr)?;
@@ -66,17 +71,14 @@ pub fn bind_iface_udp(
 /// `SO_BINDTOIFINDEX`, so it stays on that interface whatever it is renamed
 /// to and is never moved to another interface given its name.
 pub fn bind_ifindex_udp(ifindex: IfIndex, port: u16) -> io::Result<UdpSocket> {
-    let fd = net::socket_with(
-        AddressFamily::INET,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
-        Some(ipproto::UDP),
-    )?;
-    sockopt::set_socket_reuseaddr(&fd, true)?;
-    sockopt::set_socket_broadcast(&fd, true)?;
+    let fd = open_dhcp_udp()?;
     sys::bind_to_ifindex(fd.as_fd(), ifindex)?;
     net::bind(&fd, &SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
     Ok(UdpSocket::from(fd))
+}
+
+fn mismatch(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, what)
 }
 
 /// Adopt an inherited (socket-activated) descriptor for `iface`, after checking it
@@ -87,7 +89,6 @@ pub fn bind_ifindex_udp(ifindex: IfIndex, port: u16) -> io::Result<UdpSocket> {
 ///
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<UdpSocket> {
-    let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
     match sockopt::socket_domain(&fd) {
         Ok(AddressFamily::INET) => {}
         Ok(_) => return Err(mismatch("not an IPv4 socket".into())),
@@ -100,8 +101,10 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
         return Err(mismatch("not a UDP socket".into()));
     }
     // Before the address: connecting also narrows the local address.
-    if net::getpeername(&fd).is_ok() {
-        return Err(mismatch("connected to a single peer".into()));
+    match net::getpeername(&fd) {
+        Err(Errno::NOTCONN) => {}
+        Ok(_) => return Err(mismatch("connected to a single peer".into())),
+        Err(e) => return Err(e.into()),
     }
     let expected = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
     let local = SocketAddrV4::try_from(net::getsockname(&fd)?)
@@ -110,7 +113,7 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
         return Err(mismatch(format!("bound to {local}, expected {expected}")));
     }
     let device = sys::bound_device(fd.as_fd())?;
-    if device != iface.as_str().as_bytes() {
+    if device != iface.as_bytes() {
         let bound = if device.is_empty() {
             "no device".to_owned()
         } else {
@@ -133,15 +136,8 @@ pub fn adopt_iface_udp(fd: OwnedFd, iface: &IfaceName, port: u16) -> io::Result<
 ///
 /// The error from inspecting `sock`.
 pub fn bound_ifindex(sock: impl AsFd) -> io::Result<Option<IfIndex>> {
-    Ok(IfIndex::new(sys::bound_ifindex(sock.as_fd())?))
+    sys::bound_ifindex(sock.as_fd())
 }
-
-/// `ETH_P_ARP`: the one protocol an adopted ARP socket may receive.
-const ETH_P_ARP: u16 = 0x0806;
-/// `ETH_P_IP`: IPv4.
-const ETH_P_IP: u16 = 0x0800;
-/// `ARPHRD_ETHER`: Ethernet, the only link ARP probing runs on.
-const ARPHRD_ETHER: u16 = 1;
 
 /// An `AF_PACKET` socket that receives only ARP, on one Ethernet interface.
 pub struct ArpSocket {
@@ -170,6 +166,48 @@ impl ArpSocket {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PacketProtocol {
+    Arp,
+    Ipv4,
+}
+
+fn inspect_raw_packet_socket(
+    fd: BorrowedFd<'_>,
+    ifindex: IfIndex,
+    protocol: PacketProtocol,
+) -> io::Result<PacketName> {
+    match sockopt::socket_domain(fd) {
+        Ok(AddressFamily::PACKET) => {}
+        Ok(_) => return Err(mismatch("not a packet (AF_PACKET) socket".into())),
+        Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
+        Err(e) => return Err(e.into()),
+    }
+    if sockopt::socket_type(fd)? != SocketType::RAW {
+        return Err(mismatch("not a raw (SOCK_RAW) packet socket".into()));
+    }
+    let name = sys::packet_name(fd)?;
+    let (expected, label) = match protocol {
+        PacketProtocol::Arp => (libc::ETH_P_ARP, "ARP"),
+        PacketProtocol::Ipv4 => (libc::ETH_P_IP, "IPv4"),
+    };
+    if i32::from(name.protocol) != expected {
+        return Err(mismatch(format!(
+            "receives protocol {:#06x}, expected {label} ({expected:#06x})",
+            name.protocol
+        )));
+    }
+    let Some(bound) = name.ifindex else {
+        return Err(mismatch("not bound to an interface".into()));
+    };
+    if bound != ifindex {
+        return Err(mismatch(format!(
+            "bound to interface index {bound}, expected {ifindex}"
+        )));
+    }
+    Ok(name)
+}
+
 /// Adopt `fd` as the ARP socket for `iface`, whose index is `ifindex`, after checking
 /// it is what a launcher creates for `dhcp4d`: `socket(AF_PACKET, SOCK_RAW,
 /// htons(ETH_P_ARP))`, bound to that interface, which must be Ethernet. Take
@@ -183,32 +221,8 @@ impl ArpSocket {
 ///
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::Result<ArpSocket> {
-    let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    match sockopt::socket_domain(&fd) {
-        Ok(AddressFamily::PACKET) => {}
-        Ok(_) => return Err(mismatch("not a packet (AF_PACKET) socket".into())),
-        Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
-        Err(e) => return Err(e.into()),
-    }
-    if sockopt::socket_type(&fd)? != SocketType::RAW {
-        return Err(mismatch("not a raw (SOCK_RAW) packet socket".into()));
-    }
-    let name = sys::packet_name(fd.as_fd())?;
-    if name.protocol != ETH_P_ARP {
-        return Err(mismatch(format!(
-            "receives protocol {:#06x}, expected ARP ({ETH_P_ARP:#06x})",
-            name.protocol
-        )));
-    }
-    let Some(bound) = u32::try_from(name.ifindex).ok().and_then(IfIndex::new) else {
-        return Err(mismatch("not bound to an interface".into()));
-    };
-    if bound != ifindex {
-        return Err(mismatch(format!(
-            "bound to interface index {bound}, expected {ifindex} ({iface})"
-        )));
-    }
-    if name.hatype != ARPHRD_ETHER {
+    let name = inspect_raw_packet_socket(fd.as_fd(), ifindex, PacketProtocol::Arp)?;
+    if name.hardware_type != libc::ARPHRD_ETHER {
         return Err(mismatch(format!("{iface} is not an Ethernet interface")));
     }
     let mac = name
@@ -223,20 +237,22 @@ pub fn adopt_iface_arp(fd: OwnedFd, iface: &IfaceName, ifindex: IfIndex) -> io::
     })
 }
 
-/// Check that `fd` carries exactly the receive filter `expected`, locked, so
-/// that it cannot be removed, replaced, or escaped by rebinding the socket.
-fn check_locked_filter(fd: &OwnedFd, expected: &[FilterInsn]) -> io::Result<()> {
-    let mismatch = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_owned());
-    let filter = sys::socket_filter(fd.as_fd())?;
+/// Check that `fd` carries exactly the receive filter `expected` and that
+/// it cannot be removed or replaced.
+fn check_locked_filter(fd: BorrowedFd<'_>, expected: &[FilterInsn]) -> io::Result<()> {
+    // A launcher may still hold another descriptor for this socket. Only
+    // trust a program read after the kernel has made the filter immutable.
+    let locked = sys::filter_locked(fd)?;
+    let filter = sys::socket_filter(fd)?;
     if filter.is_empty() {
-        return Err(mismatch("has no receive filter (SO_ATTACH_FILTER)"));
+        return Err(mismatch("has no receive filter (SO_ATTACH_FILTER)".into()));
     }
     if filter != expected {
-        return Err(mismatch("unexpected receive filter"));
+        return Err(mismatch("unexpected receive filter".into()));
     }
-    if !sys::filter_locked(fd.as_fd())? {
+    if !locked {
         return Err(mismatch(
-            "its receive filter is not locked (SO_LOCK_FILTER)",
+            "its receive filter is not locked (SO_LOCK_FILTER)".into(),
         ));
     }
     Ok(())
@@ -251,30 +267,8 @@ fn check_locked_filter(fd: &OwnedFd, expected: &[FilterInsn]) -> io::Result<()> 
 ///
 /// `InvalidInput` describing the first mismatch, or the error from inspecting `fd`.
 pub fn adopt_client_packet(fd: OwnedFd, ifindex: IfIndex) -> io::Result<BoundPacketSocket> {
-    let mismatch = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    match sockopt::socket_domain(&fd) {
-        Ok(AddressFamily::PACKET) => {}
-        Ok(_) => return Err(mismatch("not a packet (AF_PACKET) socket".into())),
-        Err(Errno::NOTSOCK) => return Err(mismatch("not a socket".into())),
-        Err(e) => return Err(e.into()),
-    }
-    if sockopt::socket_type(&fd)? != SocketType::RAW {
-        return Err(mismatch("not a raw (SOCK_RAW) packet socket".into()));
-    }
-    let name = sys::packet_name(fd.as_fd())?;
-    if name.protocol != ETH_P_IP {
-        return Err(mismatch(format!(
-            "receives protocol {:#06x}, expected IPv4 ({ETH_P_IP:#06x})",
-            name.protocol
-        )));
-    }
-    if u32::try_from(name.ifindex).ok() != Some(ifindex.get()) {
-        return Err(mismatch(format!(
-            "bound to interface index {}, expected {ifindex}",
-            name.ifindex
-        )));
-    }
-    check_locked_filter(&fd, &crate::raw::DHCP_CLIENT_FILTER)?;
+    inspect_raw_packet_socket(fd.as_fd(), ifindex, PacketProtocol::Ipv4)?;
+    check_locked_filter(fd.as_fd(), &crate::raw::DHCP_CLIENT_FILTER)?;
     Ok(BoundPacketSocket { fd })
 }
 
@@ -290,7 +284,7 @@ pub fn adopt_filtered_arp(
     iface: &IfaceName,
     ifindex: IfIndex,
 ) -> io::Result<ArpSocket> {
-    check_locked_filter(&fd, &crate::raw::ARP_FILTER)?;
+    check_locked_filter(fd.as_fd(), &crate::raw::ARP_FILTER)?;
     adopt_iface_arp(fd, iface, ifindex)
 }
 
@@ -352,7 +346,7 @@ impl UnboundPacketSocket {
         ifindex: IfIndex,
         timeout: Option<Duration>,
     ) -> io::Result<BoundPacketSocket> {
-        sys::bind_packet_iface(self.fd.as_fd(), ifindex.get(), self.protocol_be)?;
+        sys::bind_packet_iface(self.fd.as_fd(), ifindex, self.protocol_be)?;
         if timeout.is_some() {
             sockopt::set_socket_timeout(&self.fd, Timeout::Recv, timeout)
                 .map_err(io::Error::from)?;
@@ -386,7 +380,10 @@ impl BoundPacketSocket {
         sys::enable_packet_auxdata(self.fd.as_fd())
     }
 
-    pub(crate) fn recv_with_checksum_status(&self, buf: &mut [u8]) -> io::Result<(usize, bool)> {
+    pub(crate) fn recv_with_checksum_status<'buffer>(
+        &self,
+        buf: &'buffer mut [u8],
+    ) -> io::Result<ReceivedPacket<'buffer>> {
         sys::recv_packet(self.fd.as_fd(), buf)
     }
 
@@ -432,3 +429,6 @@ impl BoundPacketSocket {
         net::send(&self.fd, frame, SendFlags::empty()).map_err(io::Error::from)
     }
 }
+
+#[cfg(test)]
+mod tests;

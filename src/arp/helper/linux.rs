@@ -75,16 +75,16 @@ impl Helper {
         let Some(uid) = self.server_uid else {
             return self.channel.recv(buf);
         };
-        let Some((message, sender)) = self.channel.recv_with_sender(buf)? else {
+        let Some(message) = self.channel.recv_with_sender(buf)? else {
             return Ok(None);
         };
-        if message != Received::Closed && sender != Some(uid) {
+        if message.status != Received::Closed && message.sender_uid != Some(uid) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "wrong dhcp4d sender UID",
             ));
         }
-        Ok(Some(message))
+        Ok(Some(message.status))
     }
 
     /// Take `dhcp4d`'s requests, at most [`MAX_BATCH`] of them.
@@ -213,6 +213,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 }
 
 /// Run until `dhcp4d` closes the channel, `SIGTERM` or `SIGINT`, or failure.
+/// Drop all capabilities on the calling thread before connecting to the server.
 ///
 /// # Errors
 ///
@@ -260,6 +261,8 @@ fn start(options: Options, inherited: Option<Vec<Inherited>>) -> Result<(), Box<
         let server_uid = endpoint.server_uid;
         return probe(options, arp, channel, Some(server_uid)).map_err(Into::into);
     };
+    privileges::keep_only(CapabilitySet::empty())
+        .map_err(|e| format!("dropping capabilities: {e}"))?;
     let (roles, fds): (Vec<_>, Vec<_>) = inherited.into_iter().unzip();
     let layout = options::layout(&roles, &options)?;
     let mut fds: Vec<Option<OwnedFd>> = fds.into_iter().map(Some).collect();

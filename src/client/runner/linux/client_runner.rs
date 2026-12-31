@@ -522,6 +522,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 /// Run on a single-threaded process until SIGTERM, SIGINT or failure.
 /// SIGUSR1 requests early renewal. Other threads, if present, must already
 /// block all three signals.
+/// With inherited sockets, drop all capabilities on the calling thread
+/// except `CAP_NET_ADMIN` when configuring the interface directly.
 pub fn run_with(args: &ClientOptions) -> Result<(), Box<dyn Error>> {
     args.validate()?;
     // First, before anything else opens a descriptor that could land on fd 3.
@@ -564,6 +566,14 @@ fn run_as(args: &ClientOptions, identity: Identity) -> Result<(), Box<dyn Error>
 const RUN_DIR_MODE: u32 = 0o755;
 
 fn serve(args: &ClientOptions, inherited: Option<Vec<Inherited>>) -> Result<(), Box<dyn Error>> {
+    if inherited.is_some() {
+        let kept = if args.net_helper.is_some() {
+            CapabilitySet::empty()
+        } else {
+            CapabilitySet::NET_ADMIN
+        };
+        privileges::keep_only(kept)?;
+    }
     let shutdown = Shutdown::try_new()?;
     let renewals = Renewals::try_new()?;
     // Open each file's directory once; later access goes through it.

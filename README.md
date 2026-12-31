@@ -35,10 +35,10 @@ a caller-supplied clock and transport.
 
 ## Privileges
 
-Capabilities each daemon needs when it opens its own sockets. It is designed to drop
-the rest before reading any packet. With
+Each daemon drops unneeded capabilities before processing packets. With
 [sockets passed in](docs/DEPLOYMENT.md#socket-activation), `dhcp4d` and `dhcp4arp`
-need no capabilities and do not drop any they are given.
+drop all capabilities. The table shows the requirements when daemons open
+their own sockets.
 
 | Daemon | To start | While running |
 | --- | --- | --- |
@@ -61,8 +61,16 @@ Details: [deployment guide](docs/DEPLOYMENT.md#privileges).
 - Linux 5.18 or later
 - 64-bit only: x86-64, ARM64 or RISC-V (RISC-V is not tested)
 
-Download a binary from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest),
-or install from source with [Rust 1.100.1 or later](Cargo.toml) and a C compiler
+Download `dhcp4-<arch>-linux.tar.gz` from the [latest release](https://github.com/jg-byte/dhcp4/releases/latest).
+Each archive includes the programs in `bin/` and their license notices in
+`share/doc/dhcp4/THIRD_PARTY_NOTICES/`. For example, on x86-64, run
+
+```sh
+tar -xzf dhcp4-x86_64-linux.tar.gz
+dhcp4-x86_64-linux/bin/dhcp4c --help
+```
+
+To install from source, use [Rust 1.100.1 or later](Cargo.toml) and a C compiler
 for the target platform. Cargo builds the bundled SQLite library.
 
 ```sh
@@ -99,5 +107,10 @@ Installation and start commands: [examples](examples/README.md).
 - [RFC 7844 privacy baseline and coverage](docs/RFC-7844.md)
 - [Verification and fault handling](docs/VERIFICATION.md)
 - [Compare with udhcp and dnsmasq](docs/COMPARISON.md)
-- Contributions are welcome: see [Contributing](.github/CONTRIBUTING.md)
 - [Report a vulnerability](.github/SECURITY.md) · [GPL-3.0-only](LICENSE)
+
+## Contributing
+
+- [Report a bug or suggest a feature](https://github.com/jg-byte/dhcp4/issues/new/choose)
+- [Local checks and commit signing](.github/CONTRIBUTING.md)
+- [Contributor license agreement](docs/CLA.md)
