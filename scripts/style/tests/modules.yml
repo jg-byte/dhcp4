@@ -79,3 +79,27 @@ valid:
   - '#![warn(missing_docs)]'
 invalid:
   - '#![feature(specialization)]'
+---
+id: unsafe-outside-sys
+valid:
+  - '#![forbid(unsafe_code)]'
+  - '#[deny(unsafe_code)] mod tests;'
+  - '#[expect(dead_code)] fn example() {}'
+  - '#[allow(unused, reason = "unsafe_code")] fn example() {}'
+invalid:
+  - '#![allow(unsafe_code)]'
+  - '#![expect(unsafe_code, reason = "system calls")]'
+  - '#[warn(dead_code, unsafe_code)] mod helpers;'
+  - '#[cfg_attr(test, allow(unsafe_code))] mod helpers;'
+---
+id: sys-unsafe-reason
+valid:
+  - 'fn safe() {}'
+  - |
+    #![expect(unsafe_code, reason = "Read kernel metadata")]
+    fn read() { unsafe { read_metadata() } }
+invalid:
+  - 'fn read() { unsafe { read_metadata() } }'
+  - '#![allow(unsafe_code)] fn read() { unsafe { read_metadata() } }'
+  - '#![expect(unsafe_code)] fn read() { unsafe { read_metadata() } }'
+  - '#[expect(unsafe_code, reason = "local")] fn read() { unsafe { read_metadata() } }'
