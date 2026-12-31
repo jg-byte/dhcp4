@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use cellrate::{Budget, Quota};
+use flowlimit::{Budget, Quota};
 
 use crate::server::MonoTime;
 

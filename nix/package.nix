@@ -8,6 +8,11 @@
 }:
 
 let
+  # Both vendoring backends use the same source hash, keyed differently.
+  lock = builtins.fromTOML (builtins.readFile ../Cargo.lock);
+  flowlimit = lib.findFirst (pkg: pkg.name == "flowlimit") (throw "missing flowlimit") lock.package;
+  flowlimitHash = "sha256-8cywdsNrophoIvo137lgCIQs5i/XPgRjSnuOkd+JJjc=";
+
   common = {
     pname = "dhcp4";
     passthru.inventoryVersion = 1;
@@ -18,7 +23,6 @@ let
       fileset = lib.fileset.unions [
         ../Cargo.toml
         ../Cargo.lock
-        ../crates/cellrate
         ../src
         ../tests
         # Tests check the example files, including the copies in the README.
@@ -84,18 +88,29 @@ if craneLib == null then
     common
     // hardeningCheck
     // {
-      cargoLock.lockFile = ../Cargo.lock;
+      cargoLock = {
+        lockFile = ../Cargo.lock;
+        outputHashes."flowlimit-${flowlimit.version}" = flowlimitHash;
+      };
       cargoTestFlags = testFlags;
     }
   )
 else
-  # Dependencies build in their own derivation, which changes only with Cargo.lock.
+  let
+    vendored = common // {
+      cargoVendorDir = craneLib.vendorCargoDeps {
+        inherit (common) src;
+        cargoLockParsed = lock;
+        outputHashes.${flowlimit.source} = flowlimitHash;
+      };
+    };
+  in
   craneLib.buildPackage (
-    common
+    vendored
     // hardeningCheck
     // {
       cargoArtifacts = craneLib.buildDepsOnly (
-        common
+        vendored
         // {
           # Skip the default `cargo check`: the package build does not use its output.
           buildPhaseCargoCommand = "cargoWithProfile build --locked";

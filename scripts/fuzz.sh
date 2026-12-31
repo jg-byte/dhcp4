@@ -11,7 +11,7 @@
 #
 # Set CONTAINER_ENGINE=docker for Docker. The fuzz crate lives at fuzz/ and is
 # detached from the main crate; cargo-fuzz is invoked from the repository root.
-# Deps are cached in a named registry volume.
+# Cache registry and Git sources for the offline build.
 set -euo pipefail
 
 action=${1:-build}
@@ -38,7 +38,8 @@ fi
 # source. A fuzzing session can update its corpus and save crash artifacts.
 run() {
   "$engine" run --rm --cap-drop=all --security-opt=no-new-privileges --security-opt label=disable \
-    -v "$registry:/usr/local/cargo/registry" -v "$crate_root:/src:ro" \
+    -v "$registry:/usr/local/cargo/registry" -v dhcp4-fuzz-git:/usr/local/cargo/git \
+    -v "$crate_root:/src:ro" \
     -w /src -e CARGO_TARGET_DIR=/tmp/target -e RUSTUP_TOOLCHAIN="$nightly" \
     "$@"
 }

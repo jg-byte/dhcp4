@@ -50,10 +50,11 @@ cap container memory.
 use `nix develop .#miri --command make miri` on Linux. Keep the native run
 for kernel operations and exhaustive tests.
 
-`make test` exercises the thread-safe and async APIs in
-[`cellrate`](../crates/cellrate/README.md). The DHCP server disables the
-default features and uses the `no_std` core. Run `make prove-cellrate`
-with Z3 to check the rate equations.
+The server uses the `no_std` core of [Flowlimit](https://github.com/jg-byte/flowlimit).
+The first Cargo build fetches the Git revision pinned in `Cargo.toml`.
+When updating it, refresh both Cargo lockfiles and `flowlimitHash` in
+[`nix/package.nix`](../nix/package.nix). Review any license changes before
+updating the checksum in [`about.toml`](../about.toml).
 
 `make test` uses Cargo's native output. Run `cargo test NAME -- --show-output`
 to see why a test skipped a privileged operation. CI reports skipped tests
@@ -78,7 +79,7 @@ targets.
 
 `make check` and the CI lint job run the [ast-grep rules](../scripts/style/rules)
 and their regression tests. Install pnpm to run the pinned CLI locally.
-The scan covers workspace crates, tests, examples, benchmarks and fuzz targets.
+The scan covers the crate, tests, examples, benchmarks and fuzz targets.
 Errors fail the check. GitHub annotates warnings and review notes separately.
 
 | Command | What it checks |
@@ -107,7 +108,7 @@ When adding a rule, include both matching and nonmatching examples in
 
 ### Linux system calls
 
-Prefer safe standard library or `rustix` APIs. The workspace denies
+Prefer safe standard library or `rustix` APIs. The crate denies
 `unsafe_code` by default. Under `src/`, keep necessary exceptions in private
 [`sys` leaf modules](../src/sys/). Limit [`src/sys.rs`](../src/sys.rs)
 to module declarations and safe re-exports.
@@ -145,7 +146,7 @@ bundles for both release targets.
 
 [Full checks](workflows/full.yml) run every Monday, on manual runs and before
 releases. They add Nix, Kani and fuzz target compilation.
-Pull requests run Kani for changes to the launcher or a crate's `src/proofs.rs`
+Pull requests run Kani for changes to the launcher or a `proofs.rs` file under `src/`
 and build fuzz targets for changes to the fuzz image or script. Changes to
 the full workflow run both checks.
 Container jobs require rootless Podman. Pull requests can restore the Nix

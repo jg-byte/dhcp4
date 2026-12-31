@@ -2,6 +2,17 @@
 accepted = ["MIT", "Unicode-3.0"]
 ignore-dev-dependencies = true
 
-# The bundle includes the workspace's GPL license separately.
+# The bundle includes dhcp4's GPL license separately.
 [private]
 ignore = true
+
+[flowlimit]
+accepted = ["GPL-3.0-only"]
+
+# Verify the original license text instead of using cargo-about's SPDX fallback.
+[flowlimit.clarify]
+license = "GPL-3.0-only"
+
+[[flowlimit.clarify.files]]
+path = "LICENSE"
+checksum = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"

@@ -7,6 +7,7 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "BSD-2-Clause", "MIT", "Unicode-3.0"]
 confidence-threshold = 0.93
+exceptions = [{ crate = "flowlimit", allow = ["GPL-3.0-only"] }]
 
 [licenses.private]
 ignore = true
@@ -18,3 +19,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/jg-byte/flowlimit.git"]
+required-git-spec = "rev"

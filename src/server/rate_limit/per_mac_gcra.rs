@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use cellrate::Buckets;
+use flowlimit::Buckets;
 
 use super::Gcra;
 use crate::server::MonoTime;

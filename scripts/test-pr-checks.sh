@@ -42,8 +42,8 @@ expect_checks 'nix=true' about.toml
 expect_checks 'nix=true' LICENSE
 expect_checks 'codeql=true nix=true' .github/workflows/release.yml
 expect_checks 'codeql=true deny=true nix=true' Cargo.lock
-expect_checks 'codeql=true deny=true nix=true' crates/cellrate/Cargo.toml
-expect_checks 'codeql=true kani=true' crates/cellrate/src/proofs.rs
+expect_checks 'codeql=true deny=true nix=true' Cargo.toml
+expect_checks 'codeql=true kani=true' src/server/proofs.rs
 expect_checks 'deny=true' deny.toml
 expect_checks 'kani=true' scripts/kani.sh
 expect_checks 'fuzz=true' scripts/Containerfile.fuzz
