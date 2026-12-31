@@ -723,43 +723,66 @@ impl AsFd for Renewals {
     }
 }
 
+fn signal_set(signals: &[libc::c_int]) -> io::Result<libc::sigset_t> {
+    // SAFETY: Linux sigset_t contains only unsigned integers. Initialize
+    // even the words that libc leaves untouched.
+    let mut set = unsafe { std::mem::zeroed() };
+    // SAFETY: The set is live and exclusively borrowed for each call.
+    if unsafe { libc::sigemptyset(&raw mut set) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for &signal in signals {
+        // SAFETY: sigaddset validates the signal and writes to the initialized set.
+        if unsafe { libc::sigaddset(&raw mut set, signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(set)
+}
+
+/// Apply a mask to the calling thread and return its previous mask.
+fn change_mask(how: libc::c_int, set: &libc::sigset_t) -> io::Result<libc::sigset_t> {
+    let mut previous = *set;
+    // SAFETY: The two masks are initialized and do not overlap.
+    let rc = unsafe { libc::pthread_sigmask(how, set, &raw mut previous) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc));
+    }
+    Ok(previous)
+}
+
 impl SignalFd {
     fn watch(signals: &[libc::c_int]) -> io::Result<Self> {
-        // SAFETY: initialized Linux signal sets, used only on this thread.
-        // Block before creating the fd so signals during setup stay pending.
-        unsafe {
-            let mut set = std::mem::zeroed();
-            let mut previous = std::mem::zeroed();
-            if libc::sigemptyset(&raw mut set) != 0
-                || signals
-                    .iter()
-                    .any(|&signal| libc::sigaddset(&raw mut set, signal) != 0)
-            {
-                return Err(io::Error::last_os_error());
+        // Block first so signals arriving while signalfd opens stay pending.
+        let mut set = signal_set(signals)?;
+        let previous = change_mask(libc::SIG_BLOCK, &set)?;
+        let fd = Self::open(&set).inspect_err(|_| {
+            let _ = change_mask(libc::SIG_SETMASK, &previous);
+        })?;
+
+        // On drop, unblock only the signals this guard blocked.
+        for &signal in signals {
+            // SAFETY: sigaddset validated the signal and the saved mask is live.
+            if unsafe { libc::sigismember(&raw const previous, signal) } == 1 {
+                // SAFETY: signalfd has copied the mask, so we can edit our copy.
+                unsafe { libc::sigdelset(&raw mut set, signal) };
             }
-            let rc = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, &raw mut previous);
-            if rc != 0 {
-                return Err(io::Error::from_raw_os_error(rc));
-            }
-            let fd = libc::signalfd(-1, &raw const set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK);
-            if fd < 0 {
-                let error = io::Error::last_os_error();
-                libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
-                return Err(error);
-            }
-            // The client has two disjoint masks. Restore only the bits we
-            // changed, regardless of which guard drops first.
-            for &signal in signals {
-                if libc::sigismember(&raw const previous, signal) == 1 {
-                    libc::sigdelset(&raw mut set, signal);
-                }
-            }
-            Ok(Self {
-                fd: OwnedFd::from_raw_fd(fd),
-                unblock: set,
-                thread: PhantomData,
-            })
         }
+        Ok(Self {
+            fd,
+            unblock: set,
+            thread: PhantomData,
+        })
+    }
+
+    fn open(set: &libc::sigset_t) -> io::Result<OwnedFd> {
+        // SAFETY: signalfd reads the initialized set only during this call.
+        let fd = unsafe { libc::signalfd(-1, set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Passing -1 created a fresh descriptor owned by this process.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
     fn drain(&self) -> io::Result<bool> {
@@ -779,14 +802,7 @@ impl SignalFd {
 impl Drop for SignalFd {
     fn drop(&mut self) {
         let _ = self.drain();
-        // SAFETY: the mask was saved on this thread and remains valid.
-        unsafe {
-            libc::pthread_sigmask(
-                libc::SIG_UNBLOCK,
-                &raw const self.unblock,
-                std::ptr::null_mut(),
-            );
-        }
+        let _ = change_mask(libc::SIG_UNBLOCK, &self.unblock);
     }
 }
 

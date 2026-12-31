@@ -2,7 +2,7 @@
 
 use std::io;
 
-use super::{PacketControl, Renewals, Shutdown};
+use super::{PacketControl, Renewals, Shutdown, SignalFd};
 
 #[test]
 fn checksum_offload_requires_a_complete_packet_and_control_message() {
@@ -61,15 +61,27 @@ fn packet_receive_discards_truncated_payload_before_reading_auxdata() {
 }
 
 fn blocked(signal: i32) -> bool {
-    // SAFETY: query only the calling thread's mask into initialized storage.
-    unsafe {
-        let mut mask = std::mem::zeroed();
-        assert_eq!(
-            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut mask),
-            0
-        );
-        libc::sigismember(&raw const mask, signal) == 1
-    }
+    let mut mask = super::signal_set(&[]).expect("empty signal mask");
+    // SAFETY: A null input queries only this thread and mask is writable.
+    let rc = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut mask) };
+    assert_eq!(rc, 0);
+    // SAFETY: The query populated mask and callers pass valid signal numbers.
+    unsafe { libc::sigismember(&raw const mask, signal) == 1 }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support pthread_sigmask and signalfd")]
+fn shutdown_preserves_a_previously_blocked_signal() {
+    let signals = [libc::SIGINT, libc::SIGTERM];
+    let before = signals.map(blocked);
+    let outer = SignalFd::watch(&[libc::SIGINT]).expect("block SIGINT");
+    let shutdown = Shutdown::try_new().expect("watch both shutdown signals");
+    assert_eq!(signals.map(blocked), [true, true]);
+
+    drop(shutdown);
+    assert_eq!(signals.map(blocked), [true, before[1]]);
+    drop(outer);
+    assert_eq!(signals.map(blocked), before);
 }
 
 #[test]
