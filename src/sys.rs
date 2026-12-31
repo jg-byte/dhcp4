@@ -5,11 +5,11 @@
 //! options and data layouts the safe APIs cannot express.
 #![expect(unsafe_code)]
 
-use std::io;
 use std::marker::PhantomData;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 use std::time::Duration;
+use std::{io, ptr};
 
 use rustix::io::{Errno, FdFlags};
 use rustix::process::Uid;
@@ -323,9 +323,13 @@ pub(crate) fn bind_packet_iface(
     }
 }
 
-/// Attach the classic BPF program `filter` to `fd`.
-pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Result<()> {
-    let mut program: Vec<libc::sock_filter> = filter
+/// Own the instruction buffer until the kernel has copied the program.
+fn with_filter_program(
+    filter: &[FilterInsn],
+    install: impl FnOnce(&libc::sock_fprog) -> io::Result<()>,
+) -> io::Result<()> {
+    let len = u16::try_from(filter.len()).map_err(io::Error::other)?;
+    let mut instructions: Vec<libc::sock_filter> = filter
         .iter()
         .map(|insn| libc::sock_filter {
             code: insn.code,
@@ -334,26 +338,33 @@ pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Re
             k: insn.k,
         })
         .collect();
-    let fprog = libc::sock_fprog {
-        len: u16::try_from(program.len()).map_err(io::Error::other)?,
-        filter: program.as_mut_ptr(),
-    };
-    // SAFETY: `fd` is a live socket and `fprog` points to `program`, which
-    // outlives the call, during which the kernel copies the filter.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_ATTACH_FILTER,
-            (&raw const fprog).cast(),
-            u32::try_from(size_of::<libc::sock_fprog>()).map_err(io::Error::other)?,
-        )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
+    install(&libc::sock_fprog {
+        len,
+        filter: instructions.as_mut_ptr(),
+    })
+}
+
+/// Attach the classic BPF program `filter` to `fd`.
+pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Result<()> {
+    with_filter_program(filter, |program| {
+        let len =
+            libc::socklen_t::try_from(size_of::<libc::sock_fprog>()).map_err(io::Error::other)?;
+        // SAFETY: The descriptor is live. The kernel copies the header and
+        // its instructions while both are borrowed by this call.
+        let rc = unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_ATTACH_FILTER,
+                ptr::from_ref(program).cast(),
+                len,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(())
-    }
+    })
 }
 
 /// Prevent removal or replacement of the socket's filter.
@@ -382,7 +393,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
             libc::SO_GET_FILTER,
-            std::ptr::null_mut(),
+            ptr::null_mut(),
             &raw mut count,
         )
     };
@@ -807,38 +818,25 @@ impl Drop for SignalFd {
 /// (`SECCOMP_FILTER_FLAG_TSYNC`). The caller must already have set
 /// `no_new_privs`.
 pub(crate) fn install_seccomp(program: &[FilterInsn]) -> io::Result<()> {
-    const SECCOMP_SET_MODE_FILTER: libc::c_uint = 1;
-    const SECCOMP_FILTER_FLAG_TSYNC: libc::c_uint = 1;
-    let mut filter: Vec<libc::sock_filter> = program
-        .iter()
-        .map(|insn| libc::sock_filter {
-            code: insn.code,
-            jt: insn.jt,
-            jf: insn.jf,
-            k: insn.k,
-        })
-        .collect();
-    let fprog = libc::sock_fprog {
-        len: u16::try_from(filter.len()).map_err(io::Error::other)?,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: `fprog` points to `filter`, which outlives the call, during
-    // which the kernel copies the program.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_seccomp,
-            SECCOMP_SET_MODE_FILTER,
-            SECCOMP_FILTER_FLAG_TSYNC,
-            &raw const fprog,
-        )
-    };
-    match rc {
-        0 => Ok(()),
-        rc if rc < 0 => Err(io::Error::last_os_error()),
-        tid => Err(io::Error::other(format!(
-            "thread {tid} could not take the seccomp filter"
-        ))),
-    }
+    with_filter_program(program, |filter| {
+        // SAFETY: The header and its instructions stay live until seccomp
+        // finishes copying the program. The kernel retains no pointers.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_TSYNC,
+                ptr::from_ref(filter),
+            )
+        };
+        match rc {
+            0 => Ok(()),
+            rc if rc < 0 => Err(io::Error::last_os_error()),
+            tid => Err(io::Error::other(format!(
+                "thread {tid} could not take the seccomp filter"
+            ))),
+        }
+    })
 }
 
 #[cfg(test)]
