@@ -17,12 +17,9 @@ Use `git commit -S` or enable signing by default with `git config commit.gpgsign
 
 You keep your copyright. The [contributor agreement](../docs/CLA.md) lets the
 maintainer sublicense your work under open-source and proprietary terms.
-If you agree, post this comment on your first pull request.
-
-> I accept the dhcp4 Contributor License Agreement v1.0.
-
-Each co-author accepts once from their own account. The check recognizes
-your comment on later dhcp4 pull requests under the same terms.
+GitHub Actions prompts you on your first pull request. If you agree,
+post `/cla accept v1.0` as a new comment. Each co-author accepts from
+their own account. You only need to do this once per version.
 
 ## Local Checks
 
@@ -196,15 +193,16 @@ notes only.
 
 ## Maintainer review
 
-The `Contributor agreement` check looks for an unedited acceptance comment
-from each external author, including `Co-authored-by` entries. It checks
-this pull request first, then earlier pull requests in this repository.
-The owner and Dependabot on its own updates are exempt.
+The **Contributor agreement** check identifies the PR author, commit
+authors and co-authors. It verifies unedited commands by account ID on
+this PR and earlier PRs in this repository. The repository owner and
+Dependabot on its own updates are exempt.
 
-If a previous comment is missing or edited, ask for a fresh comment.
-To recheck a PR, run the **Contributor agreement** workflow with its number.
+If the original comment is missing or edited, ask the author to post
+the command again. To recheck a PR, run the **Contributor agreement**
+workflow with its number.
 
 Before merging, confirm that the author list is complete and review any
 third-party licenses for both open-source and proprietary distribution.
 Ask authors to submit patches from issues through a pull request. Update
-the agreement version and acceptance text together when the terms change.
+the agreement version and acceptance command together when the terms change.

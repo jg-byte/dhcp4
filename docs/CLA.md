@@ -61,12 +61,14 @@ for a particular purpose.
 
 ## Acceptance
 
-Accept once per version of this agreement. On your first dhcp4 pull
-request, post the following statement as a new, unedited comment from
-your own GitHub account. Each co-author accepts individually.
+To accept this agreement, post the following command as a new, unedited
+comment on a dhcp4 pull request from your own GitHub account.
 
-> I accept the dhcp4 Contributor License Agreement v1.0.
+```text
+/cla accept v1.0
+```
 
-Your acceptance covers that pull request and your future contributions to
+Each author, including each co-author, accepts once per version. Your
+acceptance covers that pull request and your future contributions to
 dhcp4 under this version. Revised terms require separate acceptance
 and leave rights already granted in effect.
