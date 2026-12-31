@@ -476,14 +476,25 @@ pub(crate) fn enable_packet_auxdata(fd: BorrowedFd<'_>) -> io::Result<()> {
     }
 }
 
+// Linux uses (uid_t)-1 and (gid_t)-1 for missing peer credentials.
+// An untouched output buffer must never identify the peer as root.
+const INVALID_CREDENTIALS: libc::ucred = libc::ucred {
+    pid: -1,
+    uid: libc::uid_t::MAX,
+    gid: libc::gid_t::MAX,
+};
+
+fn credential_uid(cred: libc::ucred) -> io::Result<u32> {
+    if cred.pid < 0 || cred.uid == INVALID_CREDENTIALS.uid || cred.gid == INVALID_CREDENTIALS.gid {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(cred.uid)
+}
+
 /// Linux reports PID 0 when the peer is in a sibling PID namespace. Keep
 /// the kernel's signed pid_t in libc::ucred: rustix::UCred requires a nonzero Pid.
 pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<u32> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
+    let mut cred = INVALID_CREDENTIALS;
     let size = libc::socklen_t::try_from(size_of::<libc::ucred>()).map_err(io::Error::other)?;
     let mut len = size;
     // SAFETY: getsockopt writes at most size bytes to the live ucred. Only
@@ -503,7 +514,7 @@ pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<u32> {
     if len != size {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(cred.uid)
+    credential_uid(cred)
 }
 
 // SAFETY: CMSG_LEN(0) only calculates the aligned header size.
@@ -566,10 +577,13 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
             .checked_sub(CONTROL_HEADER_LEN)
             .ok_or(io::ErrorKind::InvalidData)?;
         match (header.cmsg_level, header.cmsg_type) {
-            (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) if len == size_of::<libc::ucred>() => {
-                // SAFETY: The kernel supplied exactly one complete ucred.
-                let credentials = unsafe { data.cast::<libc::ucred>().read_unaligned() };
-                sender = Some(credentials.uid);
+            (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) => {
+                if len != size_of::<libc::ucred>() || sender.is_some() {
+                    invalid = true;
+                } else {
+                    // SAFETY: The kernel supplied exactly one complete ucred.
+                    sender = Some(unsafe { data.cast::<libc::ucred>().read_unaligned() });
+                }
             }
             (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
                 invalid = true;
@@ -592,7 +606,7 @@ pub(crate) fn recv_uid(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<(usize,
     if invalid {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok((n, sender))
+    Ok((n, sender.map(credential_uid).transpose()?))
 }
 
 /// Linux delivers PACKET_AUXDATA in the first control message. Use typed
