@@ -18,6 +18,15 @@ use rustix::rand::{self, GetRandomFlags};
 use crate::netlink::{IfIndex, IfaceName};
 use crate::raw::FilterInsn;
 
+/// For libc calls that return 0 on success or -1 with `errno` set on failure.
+fn check_libc_status(status: libc::c_int) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn fill_random(mut buf: &mut [u8]) -> io::Result<()> {
     while !buf.is_empty() {
         match rand::getrandom(&mut *buf, GetRandomFlags::empty()) {
@@ -50,9 +59,7 @@ pub(crate) fn boot_time() -> io::Result<Duration> {
         tv_nsec: -1,
     };
     // SAFETY: `ts` is writable for the duration of the call.
-    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc_status(unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) })?;
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid CLOCK_BOOTTIME");
     let secs = u64::try_from(ts.tv_sec).map_err(|_| invalid())?;
     let nanos = u32::try_from(ts.tv_nsec).map_err(|_| invalid())?;
@@ -91,7 +98,7 @@ impl IntegerOption {
         let mut len = size;
         // SAFETY: Each option writes at most one integer. Both the output
         // and its byte count remain writable for the duration of the call.
-        let rc = unsafe {
+        check_libc_status(unsafe {
             libc::getsockopt(
                 fd.as_raw_fd(),
                 level,
@@ -99,10 +106,7 @@ impl IntegerOption {
                 (&raw mut value).cast(),
                 &raw mut len,
             )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        })?;
         if len != size {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -113,13 +117,9 @@ impl IntegerOption {
         let (level, name) = self.level_and_name();
         let len = libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
         // SAFETY: Each option reads one initialized integer, live throughout the call.
-        let rc = unsafe {
+        check_libc_status(unsafe {
             libc::setsockopt(fd.as_raw_fd(), level, name, (&raw const value).cast(), len)
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        })
     }
 }
 
@@ -144,7 +144,7 @@ pub(crate) fn bind_to_device(fd: BorrowedFd<'_>, iface: &IfaceName) -> io::Resul
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interface name too long"))?;
     // SAFETY: `fd` is a live socket descriptor; `buf` is a valid NUL-terminated
     // interface name buffer of length `len <= IFNAMSIZ`.
-    let rc = unsafe {
+    check_libc_status(unsafe {
         libc::setsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -152,12 +152,7 @@ pub(crate) fn bind_to_device(fd: BorrowedFd<'_>, iface: &IfaceName) -> io::Resul
             buf.as_ptr().cast(),
             len,
         )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    })
 }
 
 /// The device `fd` is bound to with `SO_BINDTODEVICE`, or an empty name if none.
@@ -169,7 +164,7 @@ pub(crate) fn bound_device(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "IFNAMSIZ out of range"))?;
     // SAFETY: `fd` is a live descriptor; `buf` is writable for `len` bytes and
     // `len` is a valid in/out length the kernel updates to the bytes written.
-    let rc = unsafe {
+    check_libc_status(unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -177,10 +172,7 @@ pub(crate) fn bound_device(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
             buf.as_mut_ptr().cast(),
             &raw mut len,
         )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     if len == 0 {
         return Ok(Vec::new());
     }
@@ -235,10 +227,9 @@ pub(crate) fn packet_name(fd: BorrowedFd<'_>) -> io::Result<PacketName> {
     let mut sll = empty_packet_address();
     // SAFETY: `fd` is a live descriptor; `sll` is writable for `len` bytes and
     // `len` is a valid in/out length the kernel updates to the address length.
-    let rc = unsafe { libc::getsockname(fd.as_raw_fd(), (&raw mut sll).cast(), &raw mut len) };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc_status(unsafe {
+        libc::getsockname(fd.as_raw_fd(), (&raw mut sll).cast(), &raw mut len)
+    })?;
     let written = usize::try_from(len).map_err(io::Error::other)?;
     let header = std::mem::offset_of!(libc::sockaddr_ll, sll_addr);
     if written > size || written != header + usize::from(sll.sll_halen) {
@@ -315,12 +306,7 @@ pub(crate) fn bind_packet_iface(
     };
     // SAFETY: `fd` is an open `AF_PACKET` socket; `&raw const sll` points to a
     // valid initialized `libc::sockaddr_ll` of size `len`.
-    let rc = unsafe { libc::bind(fd.as_raw_fd(), (&raw const sll).cast(), len) };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    check_libc_status(unsafe { libc::bind(fd.as_raw_fd(), (&raw const sll).cast(), len) })
 }
 
 /// Own the instruction buffer until the kernel has copied the program.
@@ -351,7 +337,7 @@ pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Re
             libc::socklen_t::try_from(size_of::<libc::sock_fprog>()).map_err(io::Error::other)?;
         // SAFETY: The descriptor is live. The kernel copies the header and
         // its instructions while both are borrowed by this call.
-        let rc = unsafe {
+        check_libc_status(unsafe {
             libc::setsockopt(
                 fd.as_raw_fd(),
                 libc::SOL_SOCKET,
@@ -359,11 +345,7 @@ pub(crate) fn attach_filter(fd: BorrowedFd<'_>, filter: &[FilterInsn]) -> io::Re
                 ptr::from_ref(program).cast(),
                 len,
             )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        })
     })
 }
 
@@ -388,7 +370,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
     // kernel answers how many there are.
     let mut count: libc::socklen_t = 0;
     // SAFETY: `fd` is live; with a length of 0 the kernel writes only `count`.
-    let rc = unsafe {
+    check_libc_status(unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -396,10 +378,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
             ptr::null_mut(),
             &raw mut count,
         )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     let wanted = usize::try_from(count).map_err(io::Error::other)?;
     if wanted == 0 {
         return Ok(Vec::new());
@@ -416,7 +395,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
     let mut program = vec![empty; wanted];
     // SAFETY: `fd` is live; `program` is writable for `count` instructions,
     // and the kernel writes back how many it copied.
-    let rc = unsafe {
+    check_libc_status(unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -424,10 +403,7 @@ pub(crate) fn socket_filter(fd: BorrowedFd<'_>) -> io::Result<Vec<FilterInsn>> {
             program.as_mut_ptr().cast(),
             &raw mut count,
         )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     if usize::try_from(count).map_err(io::Error::other)? != wanted {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -476,7 +452,7 @@ pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<Uid> {
     let mut len = size;
     // SAFETY: getsockopt writes at most size bytes to the live ucred. Only
     // inspect the result after a successful, full-length write.
-    let rc = unsafe {
+    check_libc_status(unsafe {
         libc::getsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -484,10 +460,7 @@ pub(crate) fn peer_uid(fd: BorrowedFd<'_>) -> io::Result<Uid> {
             (&raw mut cred).cast(),
             &raw mut len,
         )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     if len != size {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -736,14 +709,10 @@ fn signal_set(signals: &[libc::c_int]) -> io::Result<libc::sigset_t> {
     // even the words that libc leaves untouched.
     let mut set = unsafe { std::mem::zeroed() };
     // SAFETY: The set is live and exclusively borrowed for each call.
-    if unsafe { libc::sigemptyset(&raw mut set) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc_status(unsafe { libc::sigemptyset(&raw mut set) })?;
     for &signal in signals {
         // SAFETY: sigaddset validates the signal and writes to the initialized set.
-        if unsafe { libc::sigaddset(&raw mut set, signal) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check_libc_status(unsafe { libc::sigaddset(&raw mut set, signal) })?;
     }
     Ok(set)
 }
@@ -752,11 +721,10 @@ fn signal_set(signals: &[libc::c_int]) -> io::Result<libc::sigset_t> {
 fn change_mask(how: libc::c_int, set: &libc::sigset_t) -> io::Result<libc::sigset_t> {
     let mut previous = *set;
     // SAFETY: The two masks are initialized and do not overlap.
-    let rc = unsafe { libc::pthread_sigmask(how, set, &raw mut previous) };
-    if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
+    match unsafe { libc::pthread_sigmask(how, set, &raw mut previous) } {
+        0 => Ok(previous),
+        errno => Err(io::Error::from_raw_os_error(errno)),
     }
-    Ok(previous)
 }
 
 impl SignalFd {
@@ -821,17 +789,16 @@ pub(crate) fn install_seccomp(program: &[FilterInsn]) -> io::Result<()> {
     with_filter_program(program, |filter| {
         // SAFETY: The header and its instructions stay live until seccomp
         // finishes copying the program. The kernel retains no pointers.
-        let rc = unsafe {
+        match unsafe {
             libc::syscall(
                 libc::SYS_seccomp,
                 libc::SECCOMP_SET_MODE_FILTER,
                 libc::SECCOMP_FILTER_FLAG_TSYNC,
                 ptr::from_ref(filter),
             )
-        };
-        match rc {
+        } {
             0 => Ok(()),
-            rc if rc < 0 => Err(io::Error::last_os_error()),
+            -1 => Err(io::Error::last_os_error()),
             tid => Err(io::Error::other(format!(
                 "thread {tid} could not take the seccomp filter"
             ))),

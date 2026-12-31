@@ -7,6 +7,16 @@ use rustix::process::Uid;
 use super::{INVALID_CREDENTIALS, PacketControl, Renewals, Shutdown, SignalFd};
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri does not support SO_BINDTOIFINDEX")]
+fn socket_option_preserves_errno_for_a_pipe() {
+    use std::os::fd::AsFd;
+
+    let (reader, _writer) = io::pipe().expect("create pipe");
+    let error = super::bound_ifindex(reader.as_fd()).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOTSOCK));
+}
+
+#[test]
 fn filter_length_must_fit_the_kernel_header_before_installation() {
     use crate::raw::ARP_FILTER;
 
@@ -138,11 +148,23 @@ fn packet_receive_discards_truncated_payload_before_reading_auxdata() {
 
 fn blocked(signal: i32) -> bool {
     let mut mask = super::signal_set(&[]).expect("empty signal mask");
-    // SAFETY: A null input queries only this thread and mask is writable.
-    let rc = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut mask) };
-    assert_eq!(rc, 0);
+    assert_eq!(
+        // SAFETY: A null input queries only this thread and mask is writable.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut mask) },
+        0
+    );
     // SAFETY: The query populated mask and callers pass valid signal numbers.
     unsafe { libc::sigismember(&raw const mask, signal) == 1 }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support pthread_sigmask")]
+fn invalid_mask_operation_preserves_the_pthread_error() {
+    let mask = super::signal_set(&[]).expect("empty signal mask");
+    let Err(error) = super::change_mask(-1, &mask) else {
+        panic!("pthread_sigmask accepted an invalid operation");
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
 }
 
 #[test]
