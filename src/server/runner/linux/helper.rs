@@ -54,10 +54,7 @@ impl Helper {
             if peer.uid == *uid {
                 self.channel = Some(peer.channel);
             } else {
-                eprintln!(
-                    "dhcp4d: refused ARP helper UID {} (expected {uid})",
-                    peer.uid
-                );
+                eprintln!("dhcp4d: refused ARP helper, UID does not match arpHelper.helperUid");
             }
         }
         Ok(())

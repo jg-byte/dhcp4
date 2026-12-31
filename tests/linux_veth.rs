@@ -2113,12 +2113,12 @@ fn check_net_helper_refusals(socket: &Path, settings: &[&str]) {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
-    assert!(
-        stderr.contains(&format!(
-            "is served by user {HELPER_UID}, not dhcp4net's user 65532"
-        )),
-        "{stderr}"
-    );
+    let (_, reason) = stderr
+        .split_once(socket.to_str().unwrap())
+        .expect("helper socket path");
+    assert!(reason.contains("could not authenticate dhcp4net as netHelper.helperUid"));
+    assert!(!reason.contains(&helper_uid));
+    assert!(!reason.contains("65532"));
 }
 
 #[test]

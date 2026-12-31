@@ -18,7 +18,7 @@ fn programmatic_settings_cannot_bypass_helper_identity_checks() {
             helper_uid,
         });
         let Err(error) = Network::open(&options, ifindex, None) else {
-            panic!("accepted helper UID {helper_uid}");
+            panic!("accepted an invalid helper identity");
         };
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }

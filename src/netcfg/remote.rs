@@ -74,15 +74,9 @@ impl Remote {
         let (received, sender) = channel.recv_with_sender(&mut buf)?.ok_or_else(timed_out)?;
         let len = message_len(received)?;
         if sender != Some(helper.helper_uid) {
-            let sender =
-                sender.map_or_else(|| "an unknown user".to_owned(), |u| format!("user {u}"));
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} is served by {sender}, not dhcp4net's user {}",
-                    helper.socket.display(),
-                    helper.helper_uid
-                ),
+                "could not authenticate dhcp4net as netHelper.helperUid",
             ));
         }
         let hello = Hello::decode(&buf[..len])
